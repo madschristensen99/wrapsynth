@@ -75,6 +75,10 @@ export const CHAINS = {
         nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
         manifestUrl: './deployment.base.json',
         dexscreenerSlug: 'base',
+        // DexScreener doesn't index the tiny wsXMR/cbBTC UniV3 pool, so link
+        // the token page by token address instead of pool address.
+        // {wsxmr} is replaced with CONTRACTS.wsxmrToken at render time.
+        tradeUrl: 'https://dexscreener.com/base/{wsxmr}',
         collateral: {
             symbol: 'cbBTC',
             decimals: 8,
@@ -102,6 +106,88 @@ export const CHAINS = {
         },
         blockTimeSec: 2,     // Base 2s blocks
         logChunkSize: 9000   // Base public RPCs allow ~10k-block getLogs
+    },
+    ethereum: {
+        key: 'ethereum',
+        chainId: 1,
+        name: 'Ethereum',
+        chainIcon: null,
+        rpcUrls: [
+            'https://ethereum-rpc.publicnode.com',
+            'https://eth.drpc.org'
+        ],
+        explorer: 'https://etherscan.io',
+        explorerName: 'Etherscan',
+        nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
+        manifestUrl: './deployment.ethereum.json',
+        dexscreenerSlug: 'ethereum',
+        collateral: {
+            symbol: 'DAI',
+            decimals: 18,
+            collateralScale: '1',
+            name: 'Dai Stablecoin',
+            icon: null,
+            priceProxy: { coingecko: 'dai' },
+            address: '0x6B175474E89094C44Da98b954EedeAC495271d0F',
+            whatItIs: 'MakerDAO DAI — collateral-backed USD stablecoin held raw by vaults',
+            note: 'DAI is issuer/governance-dependent; it is not a bearer asset like XMR.',
+        },
+        acquire: {
+            gas: [
+                { label: 'Buy ETH (Coinbase)', url: 'https://www.coinbase.com/how-to-buy/ethereum' },
+                { label: 'Swap USDC for ETH on Uniswap', url: 'https://app.uniswap.org/swap?chain=mainnet&inputCurrency=0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48&outputCurrency=ETH' },
+            ],
+            collateral: [
+                { label: 'Buy DAI on Uniswap', url: 'https://app.uniswap.org/swap?chain=mainnet&outputCurrency=0x6B175474E89094C44Da98b954EedeAC495271d0F' },
+            ],
+            wsxmr: [
+                { label: 'Buy wsXMR on Uniswap', url: 'https://app.uniswap.org/swap?chain=mainnet&outputCurrency={wsxmr}' },
+            ],
+            gasHint: 'Minting needs ETH for mainnet gas plus the vault\'s griefing deposit. Mainnet gas can be expensive.',
+        },
+        blockTimeSec: 12,    // Ethereum mainnet ~12s slots
+        logChunkSize: 2000   // conservative getLogs range for public Ethereum RPCs
+    },
+    solana: {
+        key: 'solana',
+        // Non-EVM chain: chainId is a sentinel string, evm:false tells the
+        // app to route wallet/flow logic through js/solana/ instead of viem.
+        chainId: 'solana',
+        evm: false,
+        name: 'Solana Devnet',
+        chainIcon: 'assets/chains/solana.png',
+        rpcUrls: [],        // Solana uses web3.js Connection, not viem transports
+        explorer: 'https://solscan.io',
+        explorerName: 'Solscan',
+        nativeCurrency: { name: 'Solana', symbol: 'SOL', decimals: 9 },
+        manifestUrl: './deployment.solana.json',
+        collateral: {
+            symbol: 'SOL',
+            decimals: 9,
+            collateralScale: '1',
+            name: 'Solana',
+            icon: 'assets/tokens/sol.png',
+            priceProxy: { yahoo: 'SOL-USD', coingecko: 'solana' },
+            // wSOL mint — native SOL wrapped for SPL accounting
+            address: 'So11111111111111111111111111111111111111112',
+            whatItIs: 'Native SOL — vault collateral is held as wrapped SOL',
+            note: 'Devnet deployment — tokens have no real-world value.',
+        },
+        acquire: {
+            gas: [
+                { label: 'Get devnet SOL ( faucet )', url: 'https://faucet.solana.com' },
+            ],
+            collateral: [],
+            wsxmr: [],
+            gasHint: 'Devnet: get free SOL from the faucet. Collateral is native SOL.',
+        },
+        // Solana-specific runtime config — consumed by js/solana/solanaApp.js
+        solana: {
+            cluster: 'devnet',
+            lpServer: 'http://localhost:3002',
+        },
+        blockTimeSec: 0.4,
+        logChunkSize: 0
     }
 };
 
@@ -427,7 +513,9 @@ export const ABIS = {
         'function finalizeBurn(bytes32 requestId, bytes32 secret) external',
         'function revealBurnSecret(bytes32 requestId, bytes32 secret) external',
         'function settleBurn(bytes32 requestId) external',
-        'function claimSlashedCollateral(bytes32 requestId) external',
+        'function claimSlashedCollateral(bytes32 requestId, bytes32 userSecret) external',
+        'function refundCommittedBurn(bytes32 requestId, bytes32 userSecret) external',
+        'function requestBurnWithIssuer(uint256 wsxmrAmount, address lpVault, address issuerVault, address user, bytes32 claimCommitment, bytes32 userPublicKey, bytes32 userViewKey) external returns (bytes32 requestId)',
         'function getUserBurnRequests(address user) external view returns (bytes32[])',
         'function getVaultBurnRequests(address vault) external view returns (bytes32[])',
 
@@ -440,6 +528,7 @@ export const ABIS = {
         'function repayDebt(uint256 wsxmrAmount) external',
         'function setThreshold(uint256 newThreshold) external',
         'function setMaxMintWsxmr(uint256 maxMintWsxmr) external',
+        'function setMaxDebtWsxmr(uint256 maxDebtWsxmr) external',
         'function setMintGriefingDeposit(uint256 deposit) external',
         'function setVaultMarketMetrics(uint16 mintFeeBps, uint16 burnRewardBps) external',
         'function setMinBurnAmount(uint256 minAmount) external',
@@ -451,6 +540,10 @@ export const ABIS = {
         'function vaultList(uint256 index) external view returns (address)',
         'function getPendingReturns(address user, address token) external view returns (uint256)',
         'function hasActiveVault(address lpAddress) external view returns (bool)',
+        'function isVaultLiquidatable(address lpAddress) external view returns (bool)',
+        'function endogenousRiskPool() external view returns (address)',
+        'function endogenousMinLiquidity() external view returns (uint256)',
+        'function protocolCoLPLiquidity() external view returns (uint256)',
 
         // Co-LP operations
         'function userOpenCoLP(address lpVault, uint256 wsxmrAmount, uint256 collateralAmount, uint256 deadline) external returns (uint256 tokenId)',
@@ -523,7 +616,7 @@ export const ABIS = {
         'error VaultHasPositions()',
         'error SlippageExceeded()',
 
-        // Liquidation auction (bonded kicks + Dutch haircut — oracle-free)
+        // Liquidation auction (bonded kicks + Dutch haircut — trigger-gated when endogenous pricing is active)
         'function kick(address lpVault) external',
         'function bid(address lpVault) external',
         'function reauction(address lpVault) external',

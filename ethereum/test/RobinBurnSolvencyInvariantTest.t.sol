@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {IBurnFacet} from "../contracts/interfaces/facets/IBurnFacet.sol";
 import {console} from "forge-std/Test.sol";
 import {RobinhoodMockTestBase} from "./RobinhoodTestBase.sol";
 import {wsXmrStorage} from "../contracts/core/wsXmrStorage.sol";
 import {VaultFacet} from "../contracts/facets/VaultFacet.sol";
 import {MintFacet} from "../contracts/facets/MintFacet.sol";
-import {BurnFacet} from "../contracts/facets/BurnFacet.sol";
 import {LiquidationAuctionFacet} from "../contracts/facets/LiquidationAuctionFacet.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Ed25519} from "../contracts/Ed25519.sol";
@@ -39,7 +39,7 @@ contract BurnSolvencyInvariantTestRobin is RobinhoodMockTestBase {
 
         // Request burn
         vm.prank(user);
-        bytes32 burnId = BurnFacet(address(hub)).requestBurn(minted / 2, lp, user, bytes32(uint256(1)), bytes32(uint256(2)), bytes32(uint256(3)));
+        bytes32 burnId = IBurnFacet(address(hub)).requestBurn(minted / 2, lp, user, bytes32(uint256(1)), bytes32(uint256(2)), bytes32(uint256(3)));
 
         bytes32 burnSecret = bytes32(uint256(0xcafebabe));
         (uint256 bpx, uint256 bpy) = Ed25519.scalarMultBase(uint256(burnSecret));
@@ -48,10 +48,10 @@ contract BurnSolvencyInvariantTestRobin is RobinhoodMockTestBase {
         vm.prank(lp);
         bytes32 lpPublicSpendKey = bytes32(uint256(0x1111111111111111111111111111111111111111111111111111111111111111));
         bytes32 lpPublicViewKey = bytes32(uint256(0x2222222222222222222222222222222222222222222222222222222222222222));
-        BurnFacet(address(hub)).proposeHash(burnId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
+        IBurnFacet(address(hub)).proposeHash(burnId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
 
         vm.prank(user);
-        BurnFacet(address(hub)).confirmMoneroLock(burnId);
+        IBurnFacet(address(hub)).confirmMoneroLock(burnId);
 
         wsXmrStorage.Vault memory vaultBefore = _getVault(lp);
         uint256 sharesBefore = vaultBefore.collateralShares;
@@ -59,7 +59,7 @@ contract BurnSolvencyInvariantTestRobin is RobinhoodMockTestBase {
 
         // Finalize
         vm.prank(lp);
-        BurnFacet(address(hub)).finalizeBurn(burnId, burnSecret);
+        IBurnFacet(address(hub)).finalizeBurn(burnId, burnSecret);
 
         wsXmrStorage.Vault memory vaultAfter = _getVault(lp);
         uint256 sharesAfter = vaultAfter.collateralShares;
@@ -87,7 +87,7 @@ contract BurnSolvencyInvariantTestRobin is RobinhoodMockTestBase {
         (uint256 upkx, uint256 upky) = Ed25519.scalarMultBase(uint256(TEST_USER_SECRET));
         bytes32 userPubKey = bytes32(Ed25519.compressPoint(upkx, upky));
         vm.prank(user);
-        bytes32 burnId = BurnFacet(address(hub)).requestBurn(minted / 2, lp, user, bytes32(uint256(1)), userPubKey, bytes32(uint256(3)));
+        bytes32 burnId = IBurnFacet(address(hub)).requestBurn(minted / 2, lp, user, bytes32(uint256(1)), userPubKey, bytes32(uint256(3)));
 
         bytes32 burnSecret = bytes32(uint256(0xcafebabe));
         (uint256 bpx, uint256 bpy) = Ed25519.scalarMultBase(uint256(burnSecret));
@@ -96,20 +96,20 @@ contract BurnSolvencyInvariantTestRobin is RobinhoodMockTestBase {
         vm.prank(lp);
         bytes32 lpPublicSpendKey = bytes32(uint256(0x1111111111111111111111111111111111111111111111111111111111111111));
         bytes32 lpPublicViewKey = bytes32(uint256(0x2222222222222222222222222222222222222222222222222222222222222222));
-        BurnFacet(address(hub)).proposeHash(burnId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
+        IBurnFacet(address(hub)).proposeHash(burnId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
 
         vm.prank(user);
-        BurnFacet(address(hub)).confirmMoneroLock(burnId);
+        IBurnFacet(address(hub)).confirmMoneroLock(burnId);
 
         wsXmrStorage.Vault memory vaultBefore = _getVault(lp);
         uint256 sharesBefore = vaultBefore.collateralShares;
         uint256 lockedBefore = vaultBefore.lockedCollateral;
 
         // Warp past deadline
-        vm.roll(block.number + 172805);
+        vm.warp(block.timestamp + 172805);
 
         vm.prank(user);
-        BurnFacet(address(hub)).claimSlashedCollateral(burnId, TEST_USER_SECRET);
+        IBurnFacet(address(hub)).claimSlashedCollateral(burnId, TEST_USER_SECRET);
 
         wsXmrStorage.Vault memory vaultAfter = _getVault(lp);
         uint256 sharesAfter = vaultAfter.collateralShares;
@@ -134,17 +134,17 @@ contract BurnSolvencyInvariantTestRobin is RobinhoodMockTestBase {
         uint256 minted = _mintForUser(user, lp);
 
         vm.prank(user);
-        bytes32 burnId = BurnFacet(address(hub)).requestBurn(minted / 2, lp, user, bytes32(uint256(1)), bytes32(uint256(2)), bytes32(uint256(3)));
+        bytes32 burnId = IBurnFacet(address(hub)).requestBurn(minted / 2, lp, user, bytes32(uint256(1)), bytes32(uint256(2)), bytes32(uint256(3)));
 
         wsXmrStorage.Vault memory vaultBefore = _getVault(lp);
         uint256 sharesBefore = vaultBefore.collateralShares;
         uint256 lockedBefore = vaultBefore.lockedCollateral;
 
         // Warp past request timeout
-        vm.roll(block.number + 172805);
+        vm.warp(block.timestamp + 172805);
 
         vm.prank(user);
-        BurnFacet(address(hub)).forceSettleBurn(burnId);
+        IBurnFacet(address(hub)).forceSettleBurn(burnId);
 
         wsXmrStorage.Vault memory vaultAfter = _getVault(lp);
         uint256 sharesAfter = vaultAfter.collateralShares;
@@ -169,17 +169,17 @@ contract BurnSolvencyInvariantTestRobin is RobinhoodMockTestBase {
         uint256 minted = _mintForUser(user, lp);
 
         vm.prank(user);
-        bytes32 burnId = BurnFacet(address(hub)).requestBurn(minted / 2, lp, user, bytes32(uint256(1)), bytes32(uint256(2)), bytes32(uint256(3)));
+        bytes32 burnId = IBurnFacet(address(hub)).requestBurn(minted / 2, lp, user, bytes32(uint256(1)), bytes32(uint256(2)), bytes32(uint256(3)));
 
         wsXmrStorage.Vault memory vaultBefore = _getVault(lp);
         uint256 sharesBefore = vaultBefore.collateralShares;
         uint256 lockedBefore = vaultBefore.lockedCollateral;
 
         // Warp past request timeout
-        vm.roll(block.number + 172805);
+        vm.warp(block.timestamp + 172805);
 
         vm.prank(user);
-        BurnFacet(address(hub)).abortBurn(burnId);
+        IBurnFacet(address(hub)).abortBurn(burnId);
 
         wsXmrStorage.Vault memory vaultAfter = _getVault(lp);
         uint256 sharesAfter = vaultAfter.collateralShares;
@@ -209,7 +209,7 @@ contract BurnSolvencyInvariantTestRobin is RobinhoodMockTestBase {
         bytes32 userPubKey = bytes32(Ed25519.compressPoint(upkx, upky));
 
         vm.prank(user);
-        bytes32 burnId = BurnFacet(address(hub)).requestBurn(minted / 2, lp, user, bytes32(uint256(1)), userPubKey, bytes32(uint256(3)));
+        bytes32 burnId = IBurnFacet(address(hub)).requestBurn(minted / 2, lp, user, bytes32(uint256(1)), userPubKey, bytes32(uint256(3)));
 
         bytes32 burnSecret = bytes32(uint256(0xcafebabe));
         (uint256 bpx, uint256 bpy) = Ed25519.scalarMultBase(uint256(burnSecret));
@@ -218,17 +218,17 @@ contract BurnSolvencyInvariantTestRobin is RobinhoodMockTestBase {
         vm.prank(lp);
         bytes32 lpPublicSpendKey = bytes32(uint256(0x1111111111111111111111111111111111111111111111111111111111111111));
         bytes32 lpPublicViewKey = bytes32(uint256(0x2222222222222222222222222222222222222222222222222222222222222222));
-        BurnFacet(address(hub)).proposeHash(burnId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
+        IBurnFacet(address(hub)).proposeHash(burnId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
 
         wsXmrStorage.Vault memory vaultBefore = _getVault(lp);
         uint256 sharesBefore = vaultBefore.collateralShares;
         uint256 lockedBefore = vaultBefore.lockedCollateral;
 
         // Warp past proposal timeout
-        vm.roll(block.number + 172805);
+        vm.warp(block.timestamp + 172805);
 
         vm.prank(lp);
-        BurnFacet(address(hub)).resolveDeclinedProposal(burnId, userSecret);
+        IBurnFacet(address(hub)).resolveDeclinedProposal(burnId, userSecret);
 
         wsXmrStorage.Vault memory vaultAfter = _getVault(lp);
         uint256 sharesAfter = vaultAfter.collateralShares;
@@ -255,7 +255,7 @@ contract BurnSolvencyInvariantTestRobin is RobinhoodMockTestBase {
         (uint256 upkx, uint256 upky) = Ed25519.scalarMultBase(uint256(TEST_USER_SECRET));
         bytes32 userPubKey = bytes32(Ed25519.compressPoint(upkx, upky));
         vm.prank(user);
-        bytes32 burnId = BurnFacet(address(hub)).requestBurn(minted / 2, lp, user, bytes32(uint256(1)), userPubKey, bytes32(uint256(3)));
+        bytes32 burnId = IBurnFacet(address(hub)).requestBurn(minted / 2, lp, user, bytes32(uint256(1)), userPubKey, bytes32(uint256(3)));
 
         bytes32 burnSecret = bytes32(uint256(0xcafebabe));
         (uint256 bpx, uint256 bpy) = Ed25519.scalarMultBase(uint256(burnSecret));
@@ -264,19 +264,19 @@ contract BurnSolvencyInvariantTestRobin is RobinhoodMockTestBase {
         vm.prank(lp);
         bytes32 lpPublicSpendKey = bytes32(uint256(0x1111111111111111111111111111111111111111111111111111111111111111));
         bytes32 lpPublicViewKey = bytes32(uint256(0x2222222222222222222222222222222222222222222222222222222222222222));
-        BurnFacet(address(hub)).proposeHash(burnId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
+        IBurnFacet(address(hub)).proposeHash(burnId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
 
         vm.prank(user);
-        BurnFacet(address(hub)).confirmMoneroLock(burnId);
+        IBurnFacet(address(hub)).confirmMoneroLock(burnId);
 
         // Warp past deadline
-        vm.roll(block.number + 172805);
+        vm.warp(block.timestamp + 172805);
 
         wsXmrStorage.Vault memory vaultBeforeSlash = _getVault(lp);
         uint256 availableBeforeSlash = vaultBeforeSlash.collateralShares - vaultBeforeSlash.lockedCollateral;
 
         vm.prank(user);
-        BurnFacet(address(hub)).claimSlashedCollateral(burnId, TEST_USER_SECRET);
+        IBurnFacet(address(hub)).claimSlashedCollateral(burnId, TEST_USER_SECRET);
 
         uint256 userPayout = _getPendingReturns(user, address(stata));
         assertGt(userPayout, 0, "User should have received payout");
@@ -329,7 +329,7 @@ contract BurnSolvencyInvariantTestRobin is RobinhoodMockTestBase {
 
         // Create a burn request and commit it
         vm.prank(user);
-        bytes32 burnId = BurnFacet(address(hub)).requestBurn(minted / 2, lp, user, bytes32(uint256(1)), bytes32(uint256(2)), bytes32(uint256(3)));
+        bytes32 burnId = IBurnFacet(address(hub)).requestBurn(minted / 2, lp, user, bytes32(uint256(1)), bytes32(uint256(2)), bytes32(uint256(3)));
 
         bytes32 burnSecret = bytes32(uint256(0xcafebabe));
         (uint256 bpx, uint256 bpy) = Ed25519.scalarMultBase(uint256(burnSecret));
@@ -338,10 +338,10 @@ contract BurnSolvencyInvariantTestRobin is RobinhoodMockTestBase {
         vm.prank(lp);
         bytes32 lpPublicSpendKey = bytes32(uint256(0x1111111111111111111111111111111111111111111111111111111111111111));
         bytes32 lpPublicViewKey = bytes32(uint256(0x2222222222222222222222222222222222222222222222222222222222222222));
-        BurnFacet(address(hub)).proposeHash(burnId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
+        IBurnFacet(address(hub)).proposeHash(burnId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
 
         vm.prank(user);
-        BurnFacet(address(hub)).confirmMoneroLock(burnId);
+        IBurnFacet(address(hub)).confirmMoneroLock(burnId);
 
         // Liquidator is funded below with the vault's exact debt for the bid
 
@@ -350,9 +350,9 @@ contract BurnSolvencyInvariantTestRobin is RobinhoodMockTestBase {
 
         // Kick → settle in-flight burns at auction open → liquidator bids
         _kickVault(liquidator, lp);
-        vm.roll(block.number + hub.KICK_GRACE_BLOCKS() + 1);
+        vm.warp(block.timestamp + hub.KICK_GRACE_BLOCKS() + 1);
         LiquidationAuctionFacet(address(hub)).openAuction(lp);
-        vm.roll(block.number + hub.AUCTION_OPEN_DELAY_BLOCKS() + 1);
+        vm.warp(block.timestamp + hub.AUCTION_OPEN_DELAY_BLOCKS() + 1);
 
         uint256 debtToClear = hub.getVaultDebt(lp);
         deal(address(wsxmr), liquidator, debtToClear);
@@ -386,10 +386,10 @@ contract BurnSolvencyInvariantTestRobin is RobinhoodMockTestBase {
         uint256 minted = _mintForUser(user, lp);
 
         vm.prank(user);
-        bytes32 burnId = BurnFacet(address(hub)).requestBurn(minted / 2, lp, user, bytes32(uint256(1)), bytes32(uint256(2)), bytes32(uint256(3)));
+        bytes32 burnId = IBurnFacet(address(hub)).requestBurn(minted / 2, lp, user, bytes32(uint256(1)), bytes32(uint256(2)), bytes32(uint256(3)));
 
         // Roll past the request timeout
-        vm.roll(block.number + 172805);
+        vm.warp(block.timestamp + 172805);
 
         // LP should NOT be able to propose after deadline
         bytes32 burnSecret = bytes32(uint256(0xcafebabe));
@@ -400,11 +400,11 @@ contract BurnSolvencyInvariantTestRobin is RobinhoodMockTestBase {
         bytes32 lpPublicSpendKey = bytes32(uint256(0x1111111111111111111111111111111111111111111111111111111111111111));
         bytes32 lpPublicViewKey = bytes32(uint256(0x2222222222222222222222222222222222222222222222222222222222222222));
         vm.expectRevert(IErrors.DeadlineExpired.selector);
-        BurnFacet(address(hub)).proposeHash(burnId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
+        IBurnFacet(address(hub)).proposeHash(burnId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
 
         // Holder can now force-settle and receive par
         vm.prank(user);
-        BurnFacet(address(hub)).forceSettleBurn(burnId);
+        IBurnFacet(address(hub)).forceSettleBurn(burnId);
 
         wsXmrStorage.BurnRequest memory req = _getBurnRequest(burnId);
         assertEq(uint256(req.status), uint256(wsXmrStorage.BurnStatus.SLASHED), "Should be SLASHED after force settle");
@@ -451,7 +451,7 @@ contract BurnSolvencyInvariantTestRobin is RobinhoodMockTestBase {
         (uint256 upkx, uint256 upky) = Ed25519.scalarMultBase(uint256(TEST_USER_SECRET));
         bytes32 userPubKey = bytes32(Ed25519.compressPoint(upkx, upky));
         vm.prank(user);
-        bytes32 burnId = BurnFacet(address(hub)).requestBurn(minted / 2, lp, user, bytes32(uint256(1)), userPubKey, bytes32(uint256(3)));
+        bytes32 burnId = IBurnFacet(address(hub)).requestBurn(minted / 2, lp, user, bytes32(uint256(1)), userPubKey, bytes32(uint256(3)));
 
         wsXmrStorage.BurnRequest memory req = _getBurnRequest(burnId);
 
@@ -463,17 +463,17 @@ contract BurnSolvencyInvariantTestRobin is RobinhoodMockTestBase {
         vm.prank(lp);
         bytes32 lpPublicSpendKey = bytes32(uint256(0x1111111111111111111111111111111111111111111111111111111111111111));
         bytes32 lpPublicViewKey = bytes32(uint256(0x2222222222222222222222222222222222222222222222222222222222222222));
-        BurnFacet(address(hub)).proposeHash(burnId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
+        IBurnFacet(address(hub)).proposeHash(burnId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
 
         vm.prank(user);
-        BurnFacet(address(hub)).confirmMoneroLock(burnId);
+        IBurnFacet(address(hub)).confirmMoneroLock(burnId);
 
-        vm.roll(block.number + 172805);
+        vm.warp(block.timestamp + 172805);
 
         wsXmrStorage.Vault memory vaultBefore = _getVault(lp);
 
         vm.prank(user);
-        BurnFacet(address(hub)).claimSlashedCollateral(burnId, TEST_USER_SECRET);
+        IBurnFacet(address(hub)).claimSlashedCollateral(burnId, TEST_USER_SECRET);
 
         uint256 userPayout = _getPendingReturns(user, address(stata));
 
@@ -505,7 +505,7 @@ contract BurnSolvencyInvariantTestRobin is RobinhoodMockTestBase {
         (uint256 upkx, uint256 upky) = Ed25519.scalarMultBase(uint256(TEST_USER_SECRET));
         bytes32 userPubKey = bytes32(Ed25519.compressPoint(upkx, upky));
         vm.prank(user);
-        bytes32 burnId = BurnFacet(address(hub)).requestBurn(minted / 2, lp, user, bytes32(uint256(1)), userPubKey, bytes32(uint256(3)));
+        bytes32 burnId = IBurnFacet(address(hub)).requestBurn(minted / 2, lp, user, bytes32(uint256(1)), userPubKey, bytes32(uint256(3)));
 
         wsXmrStorage.BurnRequest memory req = _getBurnRequest(burnId);
         assertGt(req.rewardCollateral, 0, "test requires a configured burn reward");
@@ -514,14 +514,14 @@ contract BurnSolvencyInvariantTestRobin is RobinhoodMockTestBase {
         (uint256 bpx, uint256 bpy) = Ed25519.scalarMultBase(uint256(burnSecret));
         bytes32 burnSecretHash = keccak256(abi.encodePacked(bpx, bpy));
         vm.prank(lp);
-        BurnFacet(address(hub)).proposeHash(burnId, burnSecretHash, bytes32(uint256(0x1111)), bytes32(uint256(0x2222)));
+        IBurnFacet(address(hub)).proposeHash(burnId, burnSecretHash, bytes32(uint256(0x1111)), bytes32(uint256(0x2222)));
         vm.prank(user);
-        BurnFacet(address(hub)).confirmMoneroLock(burnId);
+        IBurnFacet(address(hub)).confirmMoneroLock(burnId);
 
-        vm.roll(block.number + 172805);
+        vm.warp(block.timestamp + 172805);
 
         vm.prank(user);
-        BurnFacet(address(hub)).claimSlashedCollateral(burnId, TEST_USER_SECRET);
+        IBurnFacet(address(hub)).claimSlashedCollateral(burnId, TEST_USER_SECRET);
 
         uint256 userPayout = _getPendingReturns(user, address(stata));
 
@@ -627,7 +627,7 @@ contract BurnSolvencyInvariantTestRobin is RobinhoodMockTestBase {
 
     function _getBurnRequest(bytes32 burnId) internal returns (wsXmrStorage.BurnRequest memory) {
         (bool success, bytes memory result) = address(hub).call(
-            abi.encodeWithSelector(BurnFacet.getBurnRequest.selector, burnId)
+            abi.encodeWithSelector(IBurnFacet.getBurnRequest.selector, burnId)
         );
         require(success, "hub view call failed");
         return abi.decode(result, (wsXmrStorage.BurnRequest));
@@ -635,7 +635,7 @@ contract BurnSolvencyInvariantTestRobin is RobinhoodMockTestBase {
 
     function _calculateBurnCollateral(address lpVault, uint256 wsxmrAmount) internal returns (uint256 baseLock, uint256 rewardLock) {
         (bool success, bytes memory result) = address(hub).call(
-            abi.encodeWithSelector(BurnFacet.calculateBurnCollateral.selector, lpVault, wsxmrAmount)
+            abi.encodeWithSelector(IBurnFacet.calculateBurnCollateral.selector, lpVault, wsxmrAmount)
         );
         require(success, "hub view call failed");
         (baseLock, rewardLock) = abi.decode(result, (uint256, uint256));

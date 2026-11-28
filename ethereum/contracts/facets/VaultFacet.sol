@@ -11,11 +11,10 @@ import {IwsXmrHub} from "../interfaces/core/IwsXmrHub.sol";
  * @title VaultFacet
  * @notice Handles vault management operations for the wsXMR system
  * @dev Manages LP _vaults, collateral deposits/withdrawals, and configuration.
- *      Oracle-free: collateral is the raw underlying ERC-20 held by the hub,
- *      tracked in normalized 18-dec units. Each LP declares
- *      thresholdSharesPerWsxmr (normalized collateral per 1e8 wsXMR) — the mint
- *      bound, self-declared solvency line, and par-settlement rate. There is no
- *      oracle-based CR check anywhere.
+ *      Collateral is the raw underlying ERC-20 held by the hub, tracked in
+ *      normalized 18-dec units. Each LP declares thresholdSharesPerWsxmr as its
+ *      static floor and par-settlement quote. When the endogenous market engine
+ *      is active, coverage checks use the stricter market-priced mint threshold.
  */
 contract VaultFacet is wsXmrStorage, IVaultFacet {
     using SafeERC20 for IERC20;
@@ -86,7 +85,10 @@ contract VaultFacet is wsXmrStorage, IVaultFacet {
             maxCoLPRangeBps: uint16(DEFAULT_COLP_RANGE_BPS),
             mintTimeoutBlocks: DEFAULT_MINT_TIMEOUT_BLOCKS,
             burnTimeoutBlocks: DEFAULT_BURN_TIMEOUT_BLOCKS,
-            pendingMintCount: 0
+            pendingMintCount: 0,
+            maxDebtWsxmr: 0,
+            interLPPayableTotal: 0,
+            interLPReceivableTotal: 0
         });
 
         vaultListIndex[lp] = vaultList.length;
@@ -112,8 +114,11 @@ contract VaultFacet is wsXmrStorage, IVaultFacet {
     // ========== COLLATERAL MANAGEMENT ==========
 
     /// @inheritdoc IVaultFacet
-    /// @dev If the vault is in kick GRACE, acting (this deposit) proves liveness:
-    ///      the kick cancels and the kicker's bond is paid to the vault.
+    /// @dev If the vault is in kick GRACE, this deposit cancels the kick only
+    ///      when the vault is covered at its effective market/static threshold
+    ///      afterwards (free + deployed backing ≥ debt+pendingDebt × threshold) — acting
+    ///      must prove solvency, not just liveness. A deposit that leaves the
+    ///      vault under-covered still credits normally but the kick survives.
     ///      Deposits during OPEN_DELAY/ACTIVE are allowed but do not cancel —
     ///      the running auction's offered collateral was already snapshotted.
     ///      Deposits while FROZEN are allowed but do not unfreeze.
@@ -122,23 +127,29 @@ contract VaultFacet is wsXmrStorage, IVaultFacet {
         if (amount == 0) revert ZeroAmount();
 
         Vault storage vault = _vaults[msg.sender];
+        uint256 normIn = _normFromRaw(amount);
 
         Kick storage k = vaultKicks[msg.sender];
+        bool cancelKick;
         if (k.active && _kickPhase(k) == KickPhase.GRACE) {
-            _cancelKickBondToLP(vault, k);
+            Vault memory post = vault;
+            post.collateralShares += normIn;
+            cancelKick = _coverageOk(post, _totalObligations(post));
         }
 
         IERC20(collateralToken).safeTransferFrom(msg.sender, address(this), amount);
-        vault.collateralShares += _normFromRaw(amount);
+        vault.collateralShares += normIn;
 
-        emit CollateralDeposited(msg.sender, amount, _normFromRaw(amount));
+        if (cancelKick) _cancelKickBondToLP(vault, k);
+
+        emit CollateralDeposited(msg.sender, amount, normIn);
     }
 
     /// @inheritdoc IVaultFacet
     /// @dev `shares` is in normalized collateral units. Blocked while a kick is
     ///      active or the vault is frozen. Post-withdrawal the vault must still
-    ///      cover debt+pendingDebt (net of deployed wsXMR legs) at its own
-    ///      declared threshold.
+    ///      cover debt+pendingDebt (net of deployed wsXMR legs) at its effective
+    ///      market/static coverage threshold.
     function withdrawCollateral(uint256 shares) external nonReentrant vaultNotBlocked(msg.sender) {
         if (!_vaults[msg.sender].active) revert VaultDoesNotExist();
         if (shares == 0) revert ZeroAmount();
@@ -154,7 +165,7 @@ contract VaultFacet is wsXmrStorage, IVaultFacet {
         uint256 availableCollateral = vault.collateralShares - vault.lockedCollateral;
         if (availableCollateral < normOut) revert InsufficientCollateral();
 
-        uint256 totalObligations = _denormalizeDebt(vault.normalizedDebt) + vault.pendingDebt;
+        uint256 totalObligations = _totalObligations(vault);
 
         vault.collateralShares -= normOut;
         if (totalObligations > 0 && !_coverageOk(vault, totalObligations)) {
@@ -186,9 +197,21 @@ contract VaultFacet is wsXmrStorage, IVaultFacet {
         emit MaxMintWsxmrUpdated(msg.sender, maxMintWsxmr_);
     }
 
+    /// @notice Set maximum total wsXMR-denominated obligations the LP is willing to carry.
+    /// @dev Includes outstanding public debt, reserved pending mints, and inter-LP settlement payables.
+    ///      Zero means uncapped. Unlike maxMintWsxmr this caps aggregate exposure, not just one mint.
+    function setMaxDebtWsxmr(uint256 maxDebtWsxmr_) external vaultNotBlocked(msg.sender) {
+        if (!_vaults[msg.sender].active) revert VaultDoesNotExist();
+        _vaults[msg.sender].maxDebtWsxmr = maxDebtWsxmr_;
+        emit MaxDebtWsxmrUpdated(msg.sender, maxDebtWsxmr_);
+    }
+
     /// @inheritdoc IVaultFacet
     /// @dev Kick interaction:
-    ///      - GRACE: any repay cancels the kick (liveness proven); bond → LP.
+    ///      - GRACE: a repay cancels the kick (bond → LP) only if the post-repay
+    ///        vault is covered at its effective coverage threshold. A partial repay that
+    ///        leaves the vault under-covered still reduces debt but the kick
+    ///        keeps running.
     ///      - OPEN_DELAY / ACTIVE / ENDED-unresolved: only a repay covering the
     ///        vault's FULL actual debt cancels; partial repays revert.
     ///      - FROZEN (no active kick): repays allowed; reaching zero debt unfreezes.
@@ -200,10 +223,15 @@ contract VaultFacet is wsXmrStorage, IVaultFacet {
         uint256 debt = _denormalizeDebt(vault.normalizedDebt);
         if (debt == 0) revert InsufficientDebt();
 
+        uint256 repayAmount = wsxmrAmount > debt ? debt : wsxmrAmount;
+
         Kick storage k = vaultKicks[msg.sender];
         if (k.active) {
             if (_kickPhase(k) == KickPhase.GRACE) {
-                _cancelKickBondToLP(vault, k);
+                uint256 debtAfter = debt > repayAmount ? debt - repayAmount : 0;
+                if (_coverageOk(vault, debtAfter + vault.pendingDebt + vault.interLPPayableTotal)) {
+                    _cancelKickBondToLP(vault, k);
+                }
             } else {
                 // Post-grace rescue: full debt only, cancels the auction outright.
                 if (wsxmrAmount != debt) revert InsufficientDebt();
@@ -211,12 +239,10 @@ contract VaultFacet is wsXmrStorage, IVaultFacet {
             }
         }
 
-        uint256 repayAmount = wsxmrAmount > debt ? debt : wsxmrAmount;
         IwsXmrHub(address(this)).burnTokens(msg.sender, repayAmount);
 
         uint256 normalizedRepay = (repayAmount * 1e18) / globalDebtIndex;
-        vault.normalizedDebt =
-            normalizedRepay > vault.normalizedDebt ? 0 : vault.normalizedDebt - normalizedRepay;
+        vault.normalizedDebt = normalizedRepay > vault.normalizedDebt ? 0 : vault.normalizedDebt - normalizedRepay;
         globalTotalDebt = globalTotalDebt > repayAmount ? globalTotalDebt - repayAmount : 0;
 
         // A debt-free frozen vault is trivially solvent — unfreeze.
@@ -232,7 +258,7 @@ contract VaultFacet is wsXmrStorage, IVaultFacet {
     ///      LiquidationAuctionFacet's in-house copy.
     function _cancelKickBondToLP(Vault storage vault, Kick storage k) internal {
         vault.collateralShares += k.bond;
-        vaultLastKickResolved[msg.sender] = block.number;
+        vaultLastKickResolved[msg.sender] = block.timestamp;
         delete vaultKicks[msg.sender];
         emit KickCancelled(msg.sender, k.kicker, k.bond, true);
     }
@@ -301,6 +327,110 @@ contract VaultFacet is wsXmrStorage, IVaultFacet {
         emit BurnTimeoutBlocksUpdated(msg.sender, blocks);
     }
 
+    // ========== INTER-LP CLEARING ==========
+
+    /// @notice Settle an inter-LP claim by paying the claimant in wsXMR, 1:1.
+    /// @dev Anyone may pay on the issuer's behalf. This is the issuer's defence
+    ///      against forced collateral seizure: a clearing burn reduces the
+    ///      issuer's public debt, freeing exactly enough mint capacity for the
+    ///      issuer to re-mint and hand over the same wsXMR amount. Because the
+    ///      claim can always be settled at par, the collateral-insurance seizure
+    ///      path is only a default penalty — never a profitable extraction
+    ///      target for an attacker who fabricated the claim through a self-dealt
+    ///      clearing burn.
+    function settleInterLPClaim(bytes32 claimId) external nonReentrant {
+        InterLPClaim storage claim = interLPClaims[claimId];
+        if (claim.claimId == bytes32(0)) revert InvalidValue();
+        if (claim.settled || claim.collateralClaimed) revert InvalidStatus();
+        if (!_vaults[claim.issuerVault].active) revert VaultDoesNotExist();
+
+        claim.settled = true;
+        Vault storage issuer = _vaults[claim.issuerVault];
+        Vault storage claimant = _vaults[claim.claimantVault];
+        issuer.interLPPayableTotal =
+            issuer.interLPPayableTotal >= claim.wsxmrAmount ? issuer.interLPPayableTotal - claim.wsxmrAmount : 0;
+        claimant.interLPReceivableTotal = claimant.interLPReceivableTotal >= claim.wsxmrAmount
+            ? claimant.interLPReceivableTotal - claim.wsxmrAmount
+            : 0;
+
+        // wsXMR moves directly to the claimant vault — compensation for the XMR
+        // leg it advanced when servicing the clearing burn.
+        IwsXmrHub(address(this)).burnTokens(msg.sender, claim.wsxmrAmount);
+        IwsXmrHub(address(this)).mintTokens(claim.claimantVault, claim.wsxmrAmount);
+
+        emit InterLPClaimSettled(claimId, claim.issuerVault, claim.claimantVault, claim.wsxmrAmount);
+    }
+
+    /// @notice Confirm that the claimant vault received satisfactory settlement for a claim.
+    /// @dev The XMR leg cannot be verified by the EVM. This is therefore claimant-controlled:
+    ///      the claimant clears the obligation only when it accepts that settlement happened.
+    ///      Atomic settlement of the inter-LP XMR leg is a future hardened iteration; collateral
+    ///      default remains the oracle-free enforcement fallback.
+    function confirmInterLPClaimSettled(bytes32 claimId) external {
+        InterLPClaim storage claim = interLPClaims[claimId];
+        if (claim.claimId == bytes32(0)) revert InvalidValue();
+        if (claim.settled || claim.collateralClaimed) revert InvalidStatus();
+        if (msg.sender != claim.claimantVault) revert Unauthorized();
+
+        claim.settled = true;
+        Vault storage issuer = _vaults[claim.issuerVault];
+        Vault storage claimant = _vaults[claim.claimantVault];
+        issuer.interLPPayableTotal =
+            issuer.interLPPayableTotal >= claim.wsxmrAmount ? issuer.interLPPayableTotal - claim.wsxmrAmount : 0;
+        claimant.interLPReceivableTotal = claimant.interLPReceivableTotal >= claim.wsxmrAmount
+            ? claimant.interLPReceivableTotal - claim.wsxmrAmount
+            : 0;
+
+        emit InterLPClaimSettled(claimId, claim.issuerVault, claim.claimantVault, claim.wsxmrAmount);
+    }
+
+    /// @notice Claim the issuer's explicit collateral insurance after the settlement deadline.
+    /// @dev Pays up to the claim's snapshotted insuranceCollateral in normalized collateral units.
+    ///      No price oracle is involved: the amount is the exact collateral-unit promise made by
+    ///      the issuer for the obligation. Any market-value shortfall is the underwriter risk
+    ///      accepted by the claimant when it chose to intermediate the claim.
+    function claimInterLPCollateral(bytes32 claimId) external nonReentrant {
+        InterLPClaim storage claim = interLPClaims[claimId];
+        if (claim.claimId == bytes32(0)) revert InvalidValue();
+        if (claim.settled || claim.collateralClaimed) revert InvalidStatus();
+        if (msg.sender != claim.claimantVault) revert Unauthorized();
+        if (block.timestamp < claim.deadline) revert InvalidStatus();
+
+        // Seizure is blocked while the issuer is in a kick/auction or frozen:
+        // the offered collateral in a running auction was already snapshotted
+        // and claimants must not race the liquidation machinery. A frozen
+        // vault's remaining collateral is reserved for repayDebt/backstop
+        // resolution. The claimant's alternative — being made whole in wsXMR —
+        // remains available via settleInterLPClaim regardless.
+        if (vaultKicks[claim.issuerVault].active) revert KickActive();
+        if (vaultFrozen[claim.issuerVault]) revert VaultIsFrozen();
+
+        claim.collateralClaimed = true;
+        Vault storage issuer = _vaults[claim.issuerVault];
+        Vault storage claimant = _vaults[claim.claimantVault];
+
+        issuer.interLPPayableTotal =
+            issuer.interLPPayableTotal >= claim.wsxmrAmount ? issuer.interLPPayableTotal - claim.wsxmrAmount : 0;
+        claimant.interLPReceivableTotal = claimant.interLPReceivableTotal >= claim.wsxmrAmount
+            ? claimant.interLPReceivableTotal - claim.wsxmrAmount
+            : 0;
+
+        // Cap seizure at FREE collateral — collateral locked for in-flight mint
+        // key bonds and burn locks belongs to those users' settlement paths,
+        // never to inter-LP creditors.
+        uint256 freeNorm = _freeCollateral(issuer);
+        uint256 payoutNorm = claim.insuranceCollateral;
+        if (payoutNorm > freeNorm) payoutNorm = freeNorm;
+        issuer.collateralShares -= payoutNorm;
+        uint256 payoutRaw = _rawFromNorm(payoutNorm);
+        if (payoutRaw > 0) {
+            pendingReturns[claim.claimantVault][collateralToken] += payoutRaw;
+            emit ReturnQueued(claim.claimantVault, collateralToken, payoutRaw);
+        }
+
+        emit InterLPClaimCollateralPaid(claimId, claim.issuerVault, claim.claimantVault, payoutRaw);
+    }
+
     // ========== PENDING RETURNS ==========
 
     /// @inheritdoc IVaultFacet
@@ -312,7 +442,7 @@ contract VaultFacet is wsXmrStorage, IVaultFacet {
         pendingReturns[msg.sender][token] = 0;
 
         if (token == address(0)) {
-            (bool success, ) = payable(msg.sender).call{value: amount}("");
+            (bool success,) = payable(msg.sender).call{value: amount}("");
             if (!success) revert ETHTransferFailed();
         } else {
             IERC20(token).safeTransfer(msg.sender, amount);
@@ -329,15 +459,14 @@ contract VaultFacet is wsXmrStorage, IVaultFacet {
     }
 
     /// @inheritdoc IVaultFacet
-    /// @dev INFORMATIONAL ONLY — self-declared coverage:
-    ///      freeCollateral / (debt × threshold) × RATIO_PRECISION.
-    ///      100+ = vault covers debt at its own declared threshold.
-    ///      This is not a solvency oracle — the LP sets the threshold.
+    /// @dev INFORMATIONAL coverage view:
+    ///      freeCollateral / (debt × effective threshold) × RATIO_PRECISION.
+    ///      100+ = vault covers debt at the stricter static/market mint threshold.
     function getVaultHealth(address lpAddress) external view returns (uint256 ratio) {
         Vault memory vault = _vaults[lpAddress];
-        uint256 actualDebt = _denormalizeDebt(vault.normalizedDebt);
-        uint256 freeCollateral = _freeCollateral(vault);
-        return _coverageRatio(freeCollateral, actualDebt, vault.thresholdSharesPerWsxmr);
+        uint256 obligations = _totalObligations(vault);
+        uint256 backing = _freeCollateral(vault) + vault.deployedCollateral;
+        return _coverageRatio(backing, obligations, _coverageThreshold(vault));
     }
 
     /// @inheritdoc IVaultFacet
@@ -345,15 +474,39 @@ contract VaultFacet is wsXmrStorage, IVaultFacet {
         return _denormalizeDebt(_vaults[lpAddress].normalizedDebt);
     }
 
+    /// @notice Get total wsXMR-denominated obligations: public debt + pending mints + inter-LP payables.
+    function getTotalObligations(address lpAddress) external view returns (uint256) {
+        return _totalObligations(_vaults[lpAddress]);
+    }
+
+    /// @notice Endogenous market-risk engine state: multi-window collateral/wsXMR
+    ///         prices, conservative mint/liquidation thresholds, and time-weighted
+    ///         harmonic liquidity. inactive means static fallback mode.
+    function getEndogenousRisk() external view returns (EndogenousRisk memory) {
+        return _endogenousRisk();
+    }
+
+    /// @notice Whether the endogenous engine currently proves the vault below its
+    ///         market-priced liquidation coverage threshold.
+    function isVaultLiquidatable(address lpAddress) external view returns (bool) {
+        EndogenousRisk memory risk = _endogenousRisk();
+        if (!risk.active) return false;
+        Vault memory vault = _vaults[lpAddress];
+        uint256 obligations = _totalObligations(vault);
+        if (obligations == 0) return false;
+        return !_marketLiquidationCoverageOk(vault, obligations, risk.liquidationThreshold);
+    }
+
     /// @inheritdoc IVaultFacet
     /// @dev Threshold-derived, quote-capped. Mirrors the bond-reserved coverage
-    ///      check in MintFacet so the reported capacity is actually mintable:
-    ///        free·1e8 >= T·(D0 + x) + 1.1·x·T
-    ///        x <= (free·1e8 − T·D0)·100 / (T·(100 + MINT_LOCK_RATIO))
+    ///      check in MintFacet so the reported capacity is actually mintable.
+    ///      The mint's own debt is excluded (mutually exclusive with the bond):
+    ///        free·1e8 >= T·D0 + 1.1·x·T
+    ///        x <= (free·1e8 − T·D0)·100 / (T·MINT_LOCK_RATIO)
     function getMintCapacity(address lpVault) external view returns (uint256 maxWsxmrAmount) {
         Vault memory vault = _vaults[lpVault];
         if (!vault.active) return 0;
-        uint256 threshold = vault.thresholdSharesPerWsxmr;
+        uint256 threshold = _coverageThreshold(vault);
         if (threshold < minThreshold) return 0;
 
         uint256 freeCollateral = _freeCollateral(vault);
@@ -361,10 +514,9 @@ contract VaultFacet is wsXmrStorage, IVaultFacet {
 
         uint256 actualDebt = _denormalizeDebt(vault.normalizedDebt);
         uint256 headroom = freeCollateral * WSXMR_DECIMALS;
-        uint256 committed = threshold * (actualDebt + vault.pendingDebt);
+        uint256 committed = threshold * (actualDebt + vault.pendingDebt + vault.interLPPayableTotal);
         if (headroom <= committed) return 0;
-        maxWsxmrAmount = ((headroom - committed) * RATIO_PRECISION)
-            / (threshold * (RATIO_PRECISION + MINT_LOCK_RATIO));
+        maxWsxmrAmount = ((headroom - committed) * RATIO_PRECISION) / (threshold * MINT_LOCK_RATIO);
 
         if (vault.maxMintWsxmr > 0 && maxWsxmrAmount > vault.maxMintWsxmr) {
             maxWsxmrAmount = vault.maxMintWsxmr;
@@ -411,7 +563,7 @@ contract VaultFacet is wsXmrStorage, IVaultFacet {
     /// @notice Returns all function selectors implemented by this facet
     /// @dev Used by Diamond to build selector → facet routing table
     function selectors() external pure returns (bytes4[] memory) {
-        bytes4[] memory sels = new bytes4[](26);
+        bytes4[] memory sels = new bytes4[](33);
         sels[0] = this.createVault.selector;
         sels[1] = this.deactivateVault.selector;
         sels[2] = this.depositCollateral.selector;
@@ -438,17 +590,24 @@ contract VaultFacet is wsXmrStorage, IVaultFacet {
         sels[23] = this.calculateCollateralRatio.selector;
         sels[24] = this.setThreshold.selector;
         sels[25] = this.repayDebt.selector;
+        sels[26] = this.setMaxDebtWsxmr.selector;
+        sels[27] = this.confirmInterLPClaimSettled.selector;
+        sels[28] = this.claimInterLPCollateral.selector;
+        sels[29] = this.getTotalObligations.selector;
+        sels[30] = this.getEndogenousRisk.selector;
+        sels[31] = this.isVaultLiquidatable.selector;
+        sels[32] = this.settleInterLPClaim.selector;
         return sels;
     }
 
     /// @inheritdoc IVaultFacet
     /// @dev Coverage ratio for arbitrary amounts at a threshold quote:
     ///      collateral / (debt × threshold) × RATIO_PRECISION.
-    function calculateCollateralRatio(
-        uint256 collateralAmount,
-        uint256 debtAmount,
-        uint256 threshold
-    ) external pure returns (uint256) {
+    function calculateCollateralRatio(uint256 collateralAmount, uint256 debtAmount, uint256 threshold)
+        external
+        pure
+        returns (uint256)
+    {
         return _coverageRatio(collateralAmount, debtAmount, threshold);
     }
 
@@ -457,7 +616,9 @@ contract VaultFacet is wsXmrStorage, IVaultFacet {
     /// @dev Coverage ratio: collateral / (debt × threshold) × RATIO_PRECISION.
     ///      debt == 0 or required == 0 → max (fully covered).
     function _coverageRatio(uint256 collateralNorm, uint256 wsxmrDebt, uint256 threshold)
-        internal pure returns (uint256)
+        internal
+        pure
+        returns (uint256)
     {
         if (wsxmrDebt == 0) return type(uint256).max;
         uint256 required = _requiredCollateral(wsxmrDebt, threshold);
@@ -465,16 +626,16 @@ contract VaultFacet is wsXmrStorage, IVaultFacet {
         return (collateralNorm * RATIO_PRECISION) / required;
     }
 
-    /// @dev Threshold-relative coverage including co-LP legs at face value:
-    ///      backing = free + deployedCollateral; effectiveDebt = debt − deployedWsxmr.
+    /// @dev Threshold-relative coverage including the collateral co-LP leg at face
+    ///      value: backing = free + deployedCollateral. The user's wsXMR leg is NOT
+    ///      netted against debt — it is user-owned circulating supply. Only the
+    ///      vault's own share of unwind proceeds reduces debt, and only when it is
+    ///      actually burned at unwind time.
     ///      Used by withdrawCollateral — `collateralShares` must already reflect
     ///      the withdrawal before calling.
-    function _coverageOk(Vault memory vault, uint256 wsxmrObligations) internal pure returns (bool) {
-        uint256 effective = wsxmrObligations > vault.deployedWsxmr
-            ? wsxmrObligations - vault.deployedWsxmr
-            : 0;
+    function _coverageOk(Vault memory vault, uint256 wsxmrObligations) internal view returns (bool) {
         uint256 backing = _freeCollateral(vault) + vault.deployedCollateral;
-        return backing >= _requiredCollateral(effective, vault.thresholdSharesPerWsxmr);
+        return backing >= _requiredCollateral(wsxmrObligations, _coverageThreshold(vault));
     }
 
     // ========== VAULT EVICTION INTERNALS ==========

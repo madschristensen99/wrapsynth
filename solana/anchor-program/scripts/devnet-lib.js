@@ -10,7 +10,7 @@ const DEVNET_URL = process.env.DEVNET_URL || "https://api.devnet.solana.com";
 const ROOT = path.join(__dirname, "..");
 const KEY_DIR = path.join(ROOT, "devnet");
 
-const PROGRAM_ID = new PublicKey("C9kVasKgQiUX1BCngBjorvMA8QaFyERHvdkYdwPyy3H1"); // wrapsynth_vault_manager
+const PROGRAM_ID = new PublicKey("13yVZdDwtSYsfK4BsGHNPX9TwkYu4b1fm4gnaxN8cUm4"); // wrapsynth_vault_manager
 const TOKEN_2022 = new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
 
 const GLOBAL_STATE_SEED = Buffer.from("global_state");

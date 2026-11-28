@@ -213,23 +213,24 @@ anyone ──bond──► kick(vault) ──► GRACE (KICK_GRACE_BLOCKS)
 
 ### 3.4 The auction
 
-Descending-haircut, whole-vault, first-bid-wins (ascending price
-competition emerges from the dutch curve: each bidder rationally bids
-as late as they dare — this is optimal for thin liquidity vs.
-commit-reveal).
+Ascending collateral-offer, whole-vault, first-bid-wins. Because the bidder's
+payment is fixed at the vault's full debt, the collateral offer must improve
+over time for price discovery to exist: rational bidders wait only until the
+offer first covers the debt plus their required margin, then competitive
+bidders race to settle. This is optimal for thin liquidity vs. commit-reveal.
 
 - Offer at time `t` since auction start:
 
 ```
-X(t) = HAIRCUT_START_BPS
-       − (HAIRCUT_START_BPS − HAIRCUT_FLOOR_BPS) × t / AUCTION_DURATION
+X(t) = HAIRCUT_FLOOR_BPS
+       + (HAIRCUT_START_BPS − HAIRCUT_FLOOR_BPS) × t / AUCTION_DURATION
 ```
 
-  i.e. linear decay from 100% → 5% of `collateralShares` (post
+  i.e. linear ascent from 5% → 100% of `collateralShares` (post
   in-flight settlement, post position unwind; locked key-bond
-  collateral excluded). The decay clock starts after
+  collateral excluded). The ascent clock starts after
   `AUCTION_OPEN_DELAY` elapses (see below); during the delay, `X(t)`
-  is held at `HAIRCUT_START_BPS` and bids revert.
+  is held at `HAIRCUT_FLOOR_BPS` and bids revert.
 - **Bid-locked rescue window (`AUCTION_OPEN_DELAY`):** after the grace
   window expires and the auction opens, the first `AUCTION_OPEN_DELAY`
   blocks are a bid-locked rescue window. Bids revert during this
@@ -237,7 +238,7 @@ X(t) = HAIRCUT_START_BPS
   LP). This gives the LP a guaranteed self-rescue window after grace,
   independent of KICK_SANE classification — the primary defense against
   solvent-vault griefing (see "Limitation" below). After the delay,
-  normal Dutch descending-bid proceeds.
+  normal Dutch ascending-offer bidding proceeds.
 - `bid(vault)` — caller pays `debt` wsXMR (burned by hub — debt
   cleared against `normalizedDebt`/`globalTotalDebt` exactly as
   `liquidate()` does today) and receives `X(t)% × collateralShares`.
@@ -247,7 +248,7 @@ X(t) = HAIRCUT_START_BPS
   - `X* > HAIRCUT_FLOOR_BPS`: liquidation. Bidder gets `X*` shares;
     surplus `(100% − X*)` returns to the LP; kicker receives
     `CHIP_BPS × surplus` (kick incentive) plus bond back.
-  - No bid by end (or X decays to floor): market refused the vault at
+  - No bid by end (even when X reaches 100%): market refused the vault at
     any offered collateral share — treat as provably insolvent /
     inconclusive (§3.6), NOT automatic bad debt (a no-bid could also
     mean no bidders online).
@@ -257,12 +258,11 @@ X(t) = HAIRCUT_START_BPS
   the LP as griefing compensation. The liquidation still stands — the
   LP had a grace window to act and didn't. Bond is slashed to the LP,
   not the bidder.
-- **Limitation of KICK_SANE protection:** KICK_SANE only protects
-  *marginally* solvent vaults (125–~150% CR), where bidders are
-  uncertain and wait for a lower X*. For a *clearly* solvent vault
-  (e.g. 200% CR), competitive bidders race to bid at X=100% (they
-  want the surplus), so X* → 100% > KICK_SANE → classified as
-  justified → LP gets no compensation despite being clearly solvent.
+- **KICK_SANE interpretation under the ascending offer:** a clearly solvent
+  vault should clear at a low X because bidders need less collateral to cover
+  the fixed debt. Thus X* ≤ KICK_SANE is evidence of a wrongful/unnecessary
+  kick and routes the bond to the LP; X* near 100% is evidence that the vault
+  was genuinely weak. The LP still has grace/open-delay rescue opportunities.
   The more solvent the vault, the worse the potential griefing, the
   less the KICK_SANE protection. The `AUCTION_OPEN_DELAY`
   bid-locked rescue window is the primary protection for

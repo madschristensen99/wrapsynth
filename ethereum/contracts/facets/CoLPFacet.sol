@@ -65,12 +65,12 @@ contract CoLPFacet is wsXmrStorage, ICoLPFacet {
     /// @param collateralAmount Collateral the vault deploys, in RAW token units —
     ///        agreed between user and LP off-chain; the pool consumes what its
     ///        range needs and leftovers reconcile back to the vault.
-    function userOpenCoLP(
-        address lpVault,
-        uint256 wsxmrAmount,
-        uint256 collateralAmount,
-        uint256 deadline
-    ) external nonReentrant vaultNotBlocked(lpVault) returns (uint256 tokenId) {
+    function userOpenCoLP(address lpVault, uint256 wsxmrAmount, uint256 collateralAmount, uint256 deadline)
+        external
+        nonReentrant
+        vaultNotBlocked(lpVault)
+        returns (uint256 tokenId)
+    {
         if (block.timestamp > deadline) revert DeadlineExpired();
         if (!_vaults[lpVault].active) revert VaultDoesNotExist();
         if (wsxmrAmount == 0) revert ZeroAmount();
@@ -79,25 +79,29 @@ contract CoLPFacet is wsXmrStorage, ICoLPFacet {
         Vault storage vault = _vaults[lpVault];
 
         uint256 collateralNorm = _normFromRaw(collateralAmount);
-        uint256 availableIdle = vault.collateralShares > vault.lockedCollateral
-            ? vault.collateralShares - vault.lockedCollateral
-            : 0;
+        uint256 availableIdle =
+            vault.collateralShares > vault.lockedCollateral ? vault.collateralShares - vault.lockedCollateral : 0;
         if (availableIdle < collateralNorm) revert InsufficientLPBuffer();
 
         IERC20(wsxmrToken).safeTransferFrom(msg.sender, address(this), wsxmrAmount);
 
         vault.collateralShares -= collateralNorm;
 
-        uint16 rangeBps = vault.maxCoLPRangeBps > 0
-            ? vault.maxCoLPRangeBps
-            : uint16(DEFAULT_COLP_RANGE_BPS);
+        uint16 rangeBps = vault.maxCoLPRangeBps > 0 ? vault.maxCoLPRangeBps : uint16(DEFAULT_COLP_RANGE_BPS);
 
         // Pool trades wsXMR/collateral — hand the raw tokens to the router.
         IERC20(collateralToken).safeTransfer(liquidityRouter, collateralAmount);
         IERC20(wsxmrToken).safeTransfer(liquidityRouter, wsxmrAmount);
 
-        (uint256 _tokenId, uint128 liquidity, int24 tickLower, int24 tickUpper, uint256 collateralConsumed, uint256 wsxmrConsumed) =
-            IwsXmrLiquidityRouter(liquidityRouter).mintConcentratedPosition(
+        (
+            uint256 _tokenId,
+            uint128 liquidity,
+            int24 tickLower,
+            int24 tickUpper,
+            uint256 collateralConsumed,
+            uint256 wsxmrConsumed
+        ) = IwsXmrLiquidityRouter(liquidityRouter)
+            .mintConcentratedPosition(
                 collateralAmount, wsxmrAmount, rangeBps, deadline, uint16(DEFAULT_COLP_SLIPPAGE_BPS)
             );
         tokenId = _tokenId;
@@ -114,6 +118,8 @@ contract CoLPFacet is wsXmrStorage, ICoLPFacet {
 
         vault.deployedCollateral += _normFromRaw(collateralConsumed);
         vault.deployedWsxmr += wsxmrConsumed;
+        _checkCoLPConcentration(lpVault, liquidity);
+        _addProtocolCoLPLiquidity(lpVault, liquidity);
         _positionMetadata[tokenId] = PositionMetadata({
             vaultOwner: lpVault,
             user: msg.sender,
@@ -127,7 +133,7 @@ contract CoLPFacet is wsXmrStorage, ICoLPFacet {
         _vaultPositions[lpVault].push(tokenId);
         _userPositions[msg.sender].push(tokenId);
 
-        // Verify vault remains covered at its own threshold post-deploy:
+        // Verify vault remains covered at its effective coverage threshold post-deploy:
         // (free + deployed legs) ≥ (debt + pending − netted wsXMR legs) × T.
         _requireThresholdCoverage(lpVault, vault);
 
@@ -142,11 +148,19 @@ contract CoLPFacet is wsXmrStorage, ICoLPFacet {
 
         (uint256 collFees, uint256 wsxmrFees) = IwsXmrLiquidityRouter(liquidityRouter).collectFees(tokenId);
 
+        // Position ownership is 50/50 in BOTH tokens — fees split the same way
+        // as unwind proceeds so neither side can capture the other's share.
         if (collFees > 0) {
-            pendingReturns[meta.vaultOwner][collateralToken] += collFees;
+            uint256 vaultColl = collFees / 2;
+            uint256 userColl = collFees - vaultColl;
+            if (vaultColl > 0) pendingReturns[meta.vaultOwner][collateralToken] += vaultColl;
+            if (userColl > 0) pendingReturns[meta.user][collateralToken] += userColl;
         }
         if (wsxmrFees > 0) {
-            pendingReturns[meta.user][wsxmrToken] += wsxmrFees;
+            uint256 vaultWsxmr = wsxmrFees / 2;
+            uint256 userWsxmr = wsxmrFees - vaultWsxmr;
+            if (vaultWsxmr > 0) pendingReturns[meta.vaultOwner][wsxmrToken] += vaultWsxmr;
+            if (userWsxmr > 0) pendingReturns[meta.user][wsxmrToken] += userWsxmr;
         }
 
         emit CoLPFeesCollected(tokenId, collFees, wsxmrFees);
@@ -170,7 +184,7 @@ contract CoLPFacet is wsXmrStorage, ICoLPFacet {
         Vault memory vault = _vaults[lpVault];
         if (!vault.active) return 0;
 
-        uint256 threshold = vault.thresholdSharesPerWsxmr;
+        uint256 threshold = _coverageThreshold(vault);
         if (threshold < minThreshold) return 0;
 
         uint256 availableIdle = _freeCollateral(vault);
@@ -182,9 +196,7 @@ contract CoLPFacet is wsXmrStorage, ICoLPFacet {
     }
 
     /// @inheritdoc ICoLPFacet
-    function rebalanceCoLP(uint256 tokenId, uint16 newRangeBps, uint256 deadline)
-        external nonReentrant
-    {
+    function rebalanceCoLP(uint256 tokenId, uint16 newRangeBps, uint256 deadline) external nonReentrant {
         if (block.timestamp > deadline) revert DeadlineExpired();
         PositionMetadata memory meta = _positionMetadata[tokenId];
         if (meta.vaultOwner == address(0)) revert PositionNotFound();
@@ -203,8 +215,8 @@ contract CoLPFacet is wsXmrStorage, ICoLPFacet {
         if (!outOfRange && !isOwner) revert PositionInRange();
 
         address user = meta.user;
-        (uint256 collOut, uint256 wsxmrOut) = IwsXmrLiquidityRouter(liquidityRouter)
-            .drainPosition(tokenId, uint16(DEFAULT_COLP_SLIPPAGE_BPS));
+        (uint256 collOut, uint256 wsxmrOut) =
+            IwsXmrLiquidityRouter(liquidityRouter).drainPosition(tokenId, uint16(DEFAULT_COLP_SLIPPAGE_BPS));
 
         uint256 keeperFee = 0;
         if (!isOwner) {
@@ -224,18 +236,17 @@ contract CoLPFacet is wsXmrStorage, ICoLPFacet {
         } else {
             vault.deployedWsxmr = 0;
         }
+        _removeProtocolCoLPLiquidity(meta.vaultOwner, meta.liquidity);
         delete _positionMetadata[tokenId];
 
         if (collOut > 0 && wsxmrOut > 0) {
             uint256 newTokenId = _deployToNewPosition(meta.vaultOwner, user, collOut, wsxmrOut, newRangeBps, deadline);
             emit CoLPRebalanced(tokenId, newTokenId, meta.vaultOwner, user, msg.sender, newRangeBps);
         } else {
-            if (collOut > 0) {
-                vault.collateralShares += _normFromRaw(collOut);
-            }
-            if (wsxmrOut > 0) {
-                pendingReturns[user][wsxmrToken] += wsxmrOut;
-            }
+            // Position fully converted to a single token — cannot redeploy.
+            // Distribute 50/50 exactly like unwind so a one-sided drain cannot
+            // gift either party the other's capital.
+            _distributeCoLPProceeds(vault, user, collOut, wsxmrOut);
             emit CoLPUnwound(tokenId, meta.vaultOwner, user, collOut, wsxmrOut, false);
         }
     }
@@ -273,18 +284,18 @@ contract CoLPFacet is wsXmrStorage, ICoLPFacet {
     // ========== INTERNAL FUNCTIONS ==========
 
     /// @dev Post-deploy coverage check: the vault's collateral backing (free +
-    ///      deployed collateral legs at face) must cover effective debt
-    ///      (normalized debt + pendingDebt − deployed wsXMR legs, floored at 0)
-    ///      at its own declared threshold.
+    ///      deployed collateral legs at face) must cover total obligations at
+    ///      the effective market/static coverage threshold. The user's wsXMR leg is NOT netted
+    ///      against debt — it is user-owned circulating supply; only the vault's
+    ///      share of unwind proceeds reduces debt, when actually burned.
     function _requireThresholdCoverage(address lpVault, Vault storage vault) internal view {
-        uint256 threshold = vault.thresholdSharesPerWsxmr;
+        uint256 threshold = _coverageThreshold(vault);
         if (threshold < minThreshold) revert BelowMinThreshold();
 
-        uint256 debt = _denormalizeDebt(vault.normalizedDebt) + vault.pendingDebt;
-        uint256 effectiveDebt = debt > vault.deployedWsxmr ? debt - vault.deployedWsxmr : 0;
+        uint256 debt = _totalObligations(vault);
         uint256 backing = _freeCollateral(vault) + vault.deployedCollateral;
 
-        if (backing < _requiredCollateral(effectiveDebt, threshold)) {
+        if (backing < _requiredCollateral(debt, threshold)) {
             revert InsufficientCollateral();
         }
         lpVault; // silence unused-param warning (struct already loaded)
@@ -294,8 +305,8 @@ contract CoLPFacet is wsXmrStorage, ICoLPFacet {
         PositionMetadata memory meta = _positionMetadata[tokenId];
         Vault storage vault = _vaults[meta.vaultOwner];
 
-        (uint256 collOut, uint256 wsxmrOut) = IwsXmrLiquidityRouter(liquidityRouter)
-            .drainPosition(tokenId, uint16(DEFAULT_COLP_SLIPPAGE_BPS));
+        (uint256 collOut, uint256 wsxmrOut) =
+            IwsXmrLiquidityRouter(liquidityRouter).drainPosition(tokenId, uint16(DEFAULT_COLP_SLIPPAGE_BPS));
 
         if (vault.deployedCollateral >= meta.collateralOriginal) {
             vault.deployedCollateral -= meta.collateralOriginal;
@@ -307,14 +318,12 @@ contract CoLPFacet is wsXmrStorage, ICoLPFacet {
         } else {
             vault.deployedWsxmr = 0;
         }
+        _removeProtocolCoLPLiquidity(meta.vaultOwner, meta.liquidity);
 
-        if (collOut > 0) {
-            vault.collateralShares += _normFromRaw(collOut);
-        }
-
-        if (wsxmrOut > 0) {
-            pendingReturns[meta.user][wsxmrToken] += wsxmrOut;
-        }
+        // 50/50 split of both tokens — see _distributeCoLPProceeds. The vault's
+        // wsXMR share burns against its debt; the user receives their half of
+        // each token. Unwind timing is neutral regardless of price composition.
+        _distributeCoLPProceeds(vault, meta.user, collOut, wsxmrOut);
 
         _removePositionFromArrays(tokenId, meta.vaultOwner, meta.user);
         delete _positionMetadata[tokenId];
@@ -355,8 +364,15 @@ contract CoLPFacet is wsXmrStorage, ICoLPFacet {
         IERC20(collateralToken).safeTransfer(liquidityRouter, collateralAmount);
         IERC20(wsxmrToken).safeTransfer(liquidityRouter, wsxmrAmount);
 
-        (uint256 _tokenId, uint128 liquidity, int24 tickLower, int24 tickUpper, uint256 collateralConsumed, uint256 wsxmrConsumed) =
-            IwsXmrLiquidityRouter(liquidityRouter).mintConcentratedPosition(
+        (
+            uint256 _tokenId,
+            uint128 liquidity,
+            int24 tickLower,
+            int24 tickUpper,
+            uint256 collateralConsumed,
+            uint256 wsxmrConsumed
+        ) = IwsXmrLiquidityRouter(liquidityRouter)
+            .mintConcentratedPosition(
                 collateralAmount, wsxmrAmount, rangeBps, deadline, uint16(DEFAULT_COLP_SLIPPAGE_BPS)
             );
         tokenId = _tokenId;
@@ -373,6 +389,8 @@ contract CoLPFacet is wsXmrStorage, ICoLPFacet {
 
         vault.deployedCollateral += _normFromRaw(collateralConsumed);
         vault.deployedWsxmr += wsxmrConsumed;
+        _checkCoLPConcentration(lpVault, liquidity);
+        _addProtocolCoLPLiquidity(lpVault, liquidity);
 
         _positionMetadata[tokenId] = PositionMetadata({
             vaultOwner: lpVault,

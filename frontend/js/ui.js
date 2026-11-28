@@ -1,9 +1,9 @@
 // UI Controller
 // Manages all DOM interactions and updates
 
-import { DECIMALS, ASSET, explorerAddressUrl, getActiveChain, getActiveChainKey } from './config.js?v=3.60';
-import { getIconSVG } from './icons.js?v=3.60';
-import { launchMintCelebration, launchBurnAnimation } from './animations.js?v=3.60';
+import { DECIMALS, ASSET, explorerAddressUrl, getActiveChain, getActiveChainKey } from './config.js?v=3.66';
+import { getIconSVG } from './icons.js?v=3.66';
+import { launchMintCelebration, launchBurnAnimation } from './animations.js?v=3.66';
 
 /**
  * UI Element References
@@ -261,12 +261,15 @@ export function showResumeBanner(swaps, onResume, onResolve) {
             : (swap.wsxmrAmount ? `${burnAmt.toFixed(4)} wsXMR` : 'Burn');
         const stateLabel = formatSwapState(swap.state);
         const vaultShort = swap.lpVault ? `${swap.lpVault.slice(0, 6)}...${swap.lpVault.slice(-4)}` : '';
+        // Dead mints can look identical (same amount/vault) — show a requestId
+        // fragment so the user can tell separate cancelled operations apart.
+        const reqShort = swap.state === 'cancelled' && swap.requestId ? ` ${swap.requestId.slice(2, 10)}…` : '';
 
         row.innerHTML = `
             <span>
                 <strong>${typeLabel}</strong> <span class="swap-amount">${amount}</span>
                 <span class="swap-state">(${stateLabel})</span>
-                ${vaultShort ? `<span class="swap-vault"> ${vaultShort}</span>` : ''}
+                ${vaultShort ? `<span class="swap-vault"> ${vaultShort}</span>` : ''}${reqShort}
             </span>
         `;
 
@@ -345,7 +348,8 @@ function formatSwapState(state) {
         'lp-finalize': 'LP Finalizing',
         'committed': 'Committed',
         'completed': 'Complete',
-        'expired': 'Expired'
+        'expired': 'Expired',
+        'cancelled': 'Cancelled'
     };
     return labels[state] || state;
 }
@@ -456,7 +460,7 @@ export function showResumeCountdown(requestId, deadlineBlock, currentBlock, onRe
     // Poll block number every 5s to update countdown
     const intervalId = setInterval(async () => {
         try {
-            const { getContractBlockNumber } = await import('./viemClient.js?v=3.60');
+            const { getContractBlockNumber } = await import('./viemClient.js?v=3.66');
             cachedCurrent = Number(await getContractBlockNumber());
             updateMsg();
             if (cachedCurrent >= cachedDeadline) {
@@ -534,7 +538,7 @@ export async function showBurnTab() {
     saveActiveTab('burn');
 
     // Update balance when showing burn tab
-    const { getUserAddress, getWsXmrBalance } = await import('./viemClient.js?v=3.60');
+    const { getUserAddress, getWsXmrBalance } = await import('./viemClient.js?v=3.66');
     const address = getUserAddress();
     if (address) {
         try {
@@ -553,17 +557,24 @@ function vaultSummary(v) {
     const collateral = v.collateralAmount || 0;
     const debt = v.actualDebt ? Number(v.actualDebt) / 1e8 : 0;
     // Threshold-relative coverage: collateral vs the vault's own declared
-    // par obligations (debt × threshold). Display-only market prices are
-    // irrelevant here — the threshold IS the solvency line.
+    // par obligations (debt × threshold). This is the LP's self-declared
+    // solvency line — NOT a market collateralization ratio.
     const thresholdHuman = v.thresholdSharesPerWsxmr ? Number(v.thresholdSharesPerWsxmr) / 1e18 : 0;
     const required = debt * thresholdHuman;
     const cr = required > 0 ? Math.round((collateral / required) * 100) : 200;
     const crColor = cr === null ? 'var(--muted)' : (cr >= 200 ? 'var(--teal)' : cr >= 150 ? 'var(--amber)' : 'var(--red)');
-    const dotColor = cr >= 200 ? '#2fe6c4' : cr >= 150 ? '#facc15' : '#ff4444';
+    // Market CR: real collateralization at display prices (computed in
+    // loadVaults). null when prices/debt unavailable — fall back to the
+    // threshold figure, labeled "TC" so it isn't mistaken for market CR.
+    const marketCr = typeof v.marketCR === 'number' ? Math.round(v.marketCR) : null;
+    const marketCrColor = marketCr === null ? 'var(--muted)' : (marketCr >= 150 ? 'var(--teal)' : marketCr >= 120 ? 'var(--amber)' : 'var(--red)');
+    const healthCr = marketCr ?? cr;
+    const healthColor = marketCr !== null ? marketCrColor : crColor;
+    const dotColor = healthCr >= 200 ? '#2fe6c4' : healthCr >= 150 ? '#facc15' : '#ff4444';
     const cap = v.maxMintCapacityXmr || 0;
     const capPct = collateral > 0 ? Math.min(100, (cap * thresholdHuman / (collateral || 1)) * 100) : 0;
     const feePct = (v.mintFeeBps || 0) / 100;
-    return { cr, crColor, dotColor, cap, capPct, feePct, collateral, debt };
+    return { cr, crColor, marketCr, marketCrColor, healthColor, dotColor, cap, capPct, feePct, collateral, debt };
 }
 
 /**
@@ -593,10 +604,18 @@ export function renderVaultPicker(prefix, vaults) {
         const capNearZero = s.cap > 0 && s.cap < 0.001;
         const capColor = capNearZero ? '#facc15' : s.dotColor;
         const lockIcon = v.lockedCollateral && Number(v.lockedCollateral) > 0n ? ' 🔒' : '';
+        // Market CR is the real collateralization signal; "TC" (threshold
+        // coverage) is shown only when market prices are unavailable so it
+        // can't be mistaken for a market ratio.
+        const crVal = s.marketCr ?? s.cr;
+        const crTag = s.marketCr !== null ? 'CR' : 'TC';
+        const crTitle = s.marketCr !== null
+            ? 'Market CR — collateral value ÷ debt value at display prices'
+            : 'Threshold coverage — collateral vs the LP declared quote (not a market price)';
         return `<div class="vp-option${i === 0 ? ' selected' : ''}" data-address="${v.address}">
             <span class="vp-o-dot" style="background:${capNearZero ? '#facc15' : s.dotColor};box-shadow:0 0 6px ${capNearZero ? '#facc1560' : s.dotColor + '60'}"></span>
             <span class="vp-o-addr">${shortAddr}${lockIcon}</span>
-            <span class="vp-o-cr" style="color:${s.crColor}">${s.cr > 9999 ? '>9k' : s.cr + '%'} CR</span>
+            <span class="vp-o-cr" style="color:${s.healthColor}" title="${crTitle}">${crVal > 9999 ? '>9k' : crVal + '%'} ${crTag}</span>
             <span class="vp-o-fee">${s.feePct.toFixed(1)}%</span>
             <span class="vp-o-cap">
                 <span class="vp-o-cap-bar"><span class="vp-o-cap-fill" style="width:${s.capPct.toFixed(0)}%;background:${capColor}"></span></span>
@@ -649,8 +668,13 @@ function updateVaultPickerSelected(prefix, vault) {
     selectedEl.querySelector('.vp-dot').style.boxShadow = `0 0 6px ${s.dotColor}60`;
     selectedEl.querySelector('.vp-addr').textContent = shortAddr;
     const crEl = selectedEl.querySelector('.vp-cr');
-    crEl.textContent = `${s.cr > 9999 ? '>9,999%' : s.cr + '%'} CR`;
-    crEl.style.color = s.crColor;
+    const crVal = s.marketCr ?? s.cr;
+    const crTag = s.marketCr !== null ? 'CR' : 'TC';
+    crEl.textContent = `${crVal > 9999 ? '>9,999%' : crVal + '%'} ${crTag}`;
+    crEl.style.color = s.healthColor;
+    crEl.title = s.marketCr !== null
+        ? 'Market CR — collateral value ÷ debt value at display prices'
+        : 'Threshold coverage — collateral vs the LP declared quote (not a market price)';
 }
 
 /**
@@ -765,7 +789,11 @@ export function populateVaults(vaults) {
                 const pieChart = makePieChart(usedPct, pendingPct, bufferPct, coLpPct, lockedPct, freePct);
                 
                 const crColor = cr === null ? 'var(--muted)' : (cr >= 200 ? 'var(--teal)' : cr >= 150 ? 'var(--amber)' : 'var(--red)');
-                
+                // Market CR — real collateralization at display prices.
+                const marketCr = typeof v.marketCR === 'number' ? Math.round(v.marketCR) : null;
+                const marketCrColor = marketCr === null ? 'var(--muted)' : (marketCr >= 150 ? 'var(--teal)' : marketCr >= 120 ? 'var(--amber)' : 'var(--red)');
+                const marketCrDisplay = marketCr === null ? '—' : (marketCr > 9999 ? '>9,999%' : `${marketCr}%`);
+
                 return `<div class="vc" onclick="window.location.href='lp-vault.html?chain=${getActiveChainKey()}&address=${v.address}'">
                     <div class="vid">${shortAddr}</div>
                     <div class="ring" style="display:flex;justify-content:center;margin:8px 0">
@@ -773,7 +801,8 @@ export function populateVaults(vaults) {
                     </div>
                     <div style="text-align:center;margin-bottom:16px">
                       <div style="font-size:28px;font-weight:700;margin-bottom:4px;font-family:'JetBrains Mono';color:${crColor};text-shadow:0 0 20px ${crColor}40">${crDisplay}</div>
-                      <div style="font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.1em">collateral ratio</div>
+                      <div style="font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.1em">threshold coverage</div>
+                      <div style="font-size:12px;margin-top:4px;color:${marketCrColor}">market CR ${marketCrDisplay}</div>
                     </div>
                     <div class="vrow" style="border-top:1px solid var(--line-2);padding-top:12px">
                       <span class="l"><span style="opacity:.6">collateral</span><b style="color:var(--fg)">${collateral.toFixed(4)} ${ASSET.collateral}</b></span>
@@ -832,6 +861,10 @@ export function renderLPDetailCard(isMint, vault) {
     const cr = required > 0 ? Math.round((collateral / required) * 100) : 200;
     const crDisplay = cr === null ? '—' : (cr > 9999 ? '>9,999%' : `${cr}%`);
     const crColor = cr === null ? 'var(--muted)' : (cr >= 200 ? 'var(--teal)' : cr >= 150 ? 'var(--amber)' : 'var(--red)');
+    // Market CR — real collateralization at display prices (may be null)
+    const marketCr = typeof vault.marketCR === 'number' ? Math.round(vault.marketCR) : null;
+    const marketCrDisplay = marketCr === null ? '—' : (marketCr > 9999 ? '>9,999%' : `${marketCr}%`);
+    const marketCrColor = marketCr === null ? 'var(--muted)' : (marketCr >= 150 ? 'var(--teal)' : marketCr >= 120 ? 'var(--amber)' : 'var(--red)');
 
     // Collateral breakdown
     const usedColl = vault.usedCollateral || 0;
@@ -858,7 +891,19 @@ export function renderLPDetailCard(isMint, vault) {
     // Populate stats
     const set = (id, val) => { const el = document.getElementById(`${prefix}-lp-${id}`); if (el) el.innerHTML = val; };
 
-    set('cr', `<span style="color:${crColor};text-shadow:0 0 16px ${crColor}40">${crDisplay}</span>`);
+    set('cr', `<span style="color:${crColor};text-shadow:0 0 16px ${crColor}40">${crDisplay}</span><span style="color:var(--muted);font-size:10px"> thr</span> · <span style="color:${marketCrColor};text-shadow:0 0 16px ${marketCrColor}40">${marketCrDisplay}</span><span style="color:var(--muted);font-size:10px"> mkt</span>`);
+    const auction = vault.auctionState;
+    const auctionActive = Boolean(auction && (auction.active ?? auction[0]));
+    const auctionFrozen = Boolean(auction && (auction.frozen ?? auction[7]));
+    const auctionPhase = Number(auction ? (auction.phase ?? auction[1] ?? 0) : 0);
+    const auctionX = Number(auction ? (auction.xBps ?? auction[2] ?? 0) : 0) / 100;
+    const phaseLabel = ['grace', 'opening', 'live auction', 'ended'][auctionPhase] || 'auction';
+    const auctionDisplay = auctionFrozen
+        ? '<span style="color:var(--red)">frozen</span>'
+        : auctionActive
+            ? `<span style="color:var(--amber)">${phaseLabel}</span>${auctionX ? ` · ${auctionX.toFixed(1)}%` : ''}`
+            : '<span style="color:var(--muted)">none</span>';
+    set('auction', auctionDisplay);
     set('collateral', `${collateral.toFixed(4)} ${ASSET.collateral}`);
     set('debt', `${debt.toFixed(4)} wsXMR`);
 
@@ -1704,7 +1749,7 @@ export function showBurnAddressPanel(data) {
  * keys are imported manually).
  * @param {Function} onRecover - async () => void
  */
-export function showMintRecoveryPanel(onRecover) {
+export function showMintRecoveryPanel(onRecover, onDismiss) {
     const mintPanel = document.getElementById('mint-panel');
     if (!mintPanel) return;
 
@@ -1721,6 +1766,7 @@ export function showMintRecoveryPanel(onRecover) {
             <h3>Recover your XMR</h3>
             <p>This mint did not complete, but the LP revealed their key — you can claim the XMR you sent back by importing the keys below into a Monero wallet (Monero GUI / Feather, "Restore from keys").</p>
             <button class="cta" id="mint-recovery-btn">Get my keys</button>
+            ${onDismiss ? '<button class="btn-small secondary" id="mint-recovery-dismiss" style="margin-left:8px;">Already recovered — hide</button>' : ''}
             <p class="mint-recovery-err hidden" id="mint-recovery-err"></p>
         </div>
     `;
@@ -1738,6 +1784,10 @@ export function showMintRecoveryPanel(onRecover) {
                 btn.disabled = false;
             }
         });
+    }
+    const dismissBtn = document.getElementById('mint-recovery-dismiss');
+    if (dismissBtn && onDismiss) {
+        dismissBtn.addEventListener('click', () => { hideMintRecoveryPanel(); onDismiss(); });
     }
 }
 

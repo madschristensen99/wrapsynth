@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {IBurnFacet} from "../contracts/interfaces/facets/IBurnFacet.sol";
 import {console} from "forge-std/Test.sol";
 import {BaseMockTestBase} from "./BaseTestBase.sol";
 import {VaultFacet} from "../contracts/facets/VaultFacet.sol";
 import {MintFacet} from "../contracts/facets/MintFacet.sol";
-import {BurnFacet} from "../contracts/facets/BurnFacet.sol";
 import {LiquidationAuctionFacet} from "../contracts/facets/LiquidationAuctionFacet.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Ed25519} from "../contracts/Ed25519.sol";
@@ -111,9 +111,9 @@ contract E2EAdvancedScenariosTestBase is BaseMockTestBase {
         vm.deal(liquidator, 1000 ether);
 
         _kickVault(liquidator, lp1);
-        vm.roll(block.number + hub.KICK_GRACE_BLOCKS() + 1);
+        vm.warp(block.timestamp + hub.KICK_GRACE_BLOCKS() + 1);
         LiquidationAuctionFacet(address(hub)).openAuction(lp1);
-        vm.roll(block.number + hub.AUCTION_OPEN_DELAY_BLOCKS() + 1);
+        vm.warp(block.timestamp + hub.AUCTION_OPEN_DELAY_BLOCKS() + 1);
 
         uint256 debtToClear = hub.getVaultDebt(lp1);
         deal(address(wsxmr), liquidator, debtToClear);
@@ -148,7 +148,7 @@ contract E2EAdvancedScenariosTestBase is BaseMockTestBase {
         
         // Warp time forward 2 hours (past timeout)
         console.log("[3] Warping time forward 2 hours...");
-        vm.roll(block.number + 7200);
+        vm.warp(block.timestamp + 7200);
         
         // LP can now cancel and claim griefing deposit
         vm.prank(lp1);
@@ -173,7 +173,7 @@ contract E2EAdvancedScenariosTestBase is BaseMockTestBase {
         (uint256 upkx, uint256 upky) = Ed25519.scalarMultBase(uint256(TEST_USER_SECRET));
         bytes32 userPubKey = bytes32(Ed25519.compressPoint(upkx, upky));
         vm.prank(user1);
-        bytes32 burnRequestId = BurnFacet(address(hub)).requestBurn(mintedAmount / 2, lp1, user1, bytes32(uint256(1)), userPubKey, bytes32(uint256(3)));
+        bytes32 burnRequestId = IBurnFacet(address(hub)).requestBurn(mintedAmount / 2, lp1, user1, bytes32(uint256(1)), userPubKey, bytes32(uint256(3)));
         console.log("[2] User1 requested burn");
         
         // LP proposes hash
@@ -184,22 +184,22 @@ contract E2EAdvancedScenariosTestBase is BaseMockTestBase {
         vm.prank(lp1);
         bytes32 lpPublicSpendKey = bytes32(uint256(0x1111111111111111111111111111111111111111111111111111111111111111));
         bytes32 lpPublicViewKey = bytes32(uint256(0x2222222222222222222222222222222222222222222222222222222222222222));
-        BurnFacet(address(hub)).proposeHash(burnRequestId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
+        IBurnFacet(address(hub)).proposeHash(burnRequestId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
         console.log("[3] LP1 proposed hash");
         
         // User confirms Monero lock
         vm.prank(user1);
-        BurnFacet(address(hub)).confirmMoneroLock(burnRequestId);
+        IBurnFacet(address(hub)).confirmMoneroLock(burnRequestId);
         console.log("[4] User1 confirmed Monero lock (COMMITTED state)");
         
         // Warp time forward past finalization deadline (2 hours)
         console.log("[5] Warping time forward 3 hours...");
-        vm.roll(block.number + 10800);
+        vm.warp(block.timestamp + 10800);
         
         // User can now claim slashed collateral - revealing userSecret lets the LP sweep the shared XMR
         uint256 collateralBefore = IERC20(address(stata)).balanceOf(user1);
         vm.prank(user1);
-        BurnFacet(address(hub)).claimSlashedCollateral(burnRequestId, TEST_USER_SECRET);
+        IBurnFacet(address(hub)).claimSlashedCollateral(burnRequestId, TEST_USER_SECRET);
         uint256 collateralAfter = IERC20(address(stata)).balanceOf(user1);
         
         console.log("[6] User1 claimed slashed collateral:", collateralAfter - collateralBefore);
@@ -293,7 +293,7 @@ contract E2EAdvancedScenariosTestBase is BaseMockTestBase {
         
         // User burns half
         vm.prank(user1);
-        bytes32 burnRequestId = BurnFacet(address(hub)).requestBurn(mintedAmount / 2, lp1, user1, bytes32(uint256(1)), bytes32(uint256(2)), bytes32(uint256(3)));
+        bytes32 burnRequestId = IBurnFacet(address(hub)).requestBurn(mintedAmount / 2, lp1, user1, bytes32(uint256(1)), bytes32(uint256(2)), bytes32(uint256(3)));
         
         bytes32 burnSecret = bytes32(uint256(0xdeadbeef));
         (uint256 bpx, uint256 bpy) = Ed25519.scalarMultBase(uint256(burnSecret));
@@ -302,13 +302,13 @@ contract E2EAdvancedScenariosTestBase is BaseMockTestBase {
         vm.prank(lp1);
         bytes32 lpPublicSpendKey = bytes32(uint256(0x1111111111111111111111111111111111111111111111111111111111111111));
         bytes32 lpPublicViewKey = bytes32(uint256(0x2222222222222222222222222222222222222222222222222222222222222222));
-        BurnFacet(address(hub)).proposeHash(burnRequestId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
+        IBurnFacet(address(hub)).proposeHash(burnRequestId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
         
         vm.prank(user1);
-        BurnFacet(address(hub)).confirmMoneroLock(burnRequestId);
+        IBurnFacet(address(hub)).confirmMoneroLock(burnRequestId);
         
         vm.prank(lp1);
-        BurnFacet(address(hub)).finalizeBurn(burnRequestId, burnSecret);
+        IBurnFacet(address(hub)).finalizeBurn(burnRequestId, burnSecret);
         
         console.log("[7] User1 burned half their wsXMR");
         

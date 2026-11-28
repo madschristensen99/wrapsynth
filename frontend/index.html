@@ -3,18 +3,18 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Wrapsynth — Monero DeFi</title>
-<meta name="description" content="Exchange XMR for wsXMR backed by >200% overcollateralization through atomic mints and burns on BNB Chain, Base, and Robinhood Chain.">
-<meta property="og:title" content="Wrapsynth | Trustless Wrapped Monero via Atomic Liquidity">
-<meta property="og:description" content="Exchange XMR for wsXMR backed by >200% overcollateralization through atomic mints and burns on BNB Chain, Base, and Robinhood Chain.">
+<title>WrapSynth — Trust-Minimized XMR Issuance</title>
+<meta name="description" content="Mint and redeem wsXMR through atomic key-reveal swaps. Collateral risk is priced by endogenous on-chain markets; liquidation execution is auction-based.">
+<meta property="og:title" content="WrapSynth | Endogenous-Market XMR Issuance">
+<meta property="og:description" content="Mint and redeem wsXMR through atomic key-reveal swaps. Collateral risk is priced by endogenous on-chain markets; liquidation execution is auction-based.">
 <meta property="og:image" content="https://wrapsynth.com/frontend/og-image.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:url" content="https://wrapsynth.com">
 <meta property="og:type" content="website">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="Wrapsynth | Trustless Wrapped Monero via Atomic Liquidity">
-<meta name="twitter:description" content="Exchange XMR for wsXMR backed by >200% overcollateralization through atomic mints and burns on BNB Chain, Base, and Robinhood Chain.">
+<meta name="twitter:title" content="WrapSynth | Endogenous-Market XMR Issuance">
+<meta name="twitter:description" content="Mint and redeem wsXMR through atomic key-reveal swaps. Collateral risk is priced by endogenous on-chain markets; liquidation execution is auction-based.">
 <meta name="twitter:image" content="https://wrapsynth.com/frontend/og-image.png">
 <link rel="icon" type="image/x-icon" href="./favicon_monero/favicon.ico">
 <link rel="icon" type="image/png" sizes="32x32" href="./favicon_monero/favicon-32x32.png">
@@ -455,18 +455,18 @@
   <div class="hero-scrim"></div>
   <div class="hero-in">
     <h1 class="rv r1">Bring <span class="o">Monero</span> to <span class="t">DeFi</span><br>with atomic redemption</h1>
-    <p class="lede rv r2">Permissionlessly guaranteed wrapped Monero. Exchange XMR for <b>wsXMR</b>
-      backed by over-200% collateral through <b>atomic mints and burns</b> — no custodian, no bridge multisig to trust.</p>
+    <p class="lede rv r2">Permissionless synthetic XMR with atomic issuance and redemption. Mint and redeem <b>wsXMR</b>
+      through key-reveal swaps backed by LP-custodied XMR and market-priced collateral insurance — no trusted third-party price oracle.</p>
     <div class="hero-ctas rv r3">
       <a class="btn btn-primary" href="app.html">Launch app →</a>
       <a class="btn btn-ghost" href="#features">How it works</a>
     </div>
     <div class="hero-stats rv r4">
-      <div class="hs"><div class="n"><span class="o">&gt;200%</span></div><div class="k">Overcollateralized</div></div>
+      <div class="hs"><div class="n"><span class="o">0</span></div><div class="k">Trusted price-oracle operators</div></div>
       <div class="hs"><div class="n" id="stat-chains">--</div><div class="k">Chains live</div></div>
       <div class="hs">
         <div class="n"><span class="o">0</span></div>
-        <div class="k">Oracles in consensus — LP-declared terms</div>
+        <div class="k">Endogenous market pricing — auction execution</div>
       </div>
     </div>
   </div>
@@ -539,7 +539,7 @@
     <span class="eyebrow-sm">Metrics</span>
     <h2 class="sec-h">On-chain activity</h2>
     <div class="ferry-dock-wrap">
-      <p class="sec-sub" style="margin-top:0">Wrapsynth is a tokenization ferry dock — it connects Monero to DeFi without custody. Atomic swaps, overcollateralized vaults, no multisig. One interface across BNB Chain, Base, and Robinhood Chain — pick your chain, pick your collateral.</p>
+      <p class="sec-sub" style="margin-top:0">WrapSynth is a trust-minimized XMR issuance network. Atomic key-reveal swaps execute mints and redemptions, independent LPs custody backing XMR, and endogenous on-chain market pricing gates collateral risk — no trusted third-party price oracle.</p>
       <div class="ferry-dock-ill">
         <svg class="ferry-dock-svg" viewBox="0 0 520 320" xmlns="http://www.w3.org/2000/svg">
           <defs>
@@ -678,8 +678,8 @@
     </div>
     <div class="metrics">
       <div class="met"><div class="n tl" id="stat-supply">--</div><div class="k">wsXMR supply</div><div class="s">Circulating</div></div>
-      <div class="met"><div class="n" id="stat-tvl">--</div><div class="k">Total value locked</div><div class="s">Multi-asset collateral</div></div>
-      <div class="met"><div class="n" id="stat-collateral-ratio">--</div><div class="k">Collateral ratio</div><div class="s">Overcollateralized</div></div>
+      <div class="met"><div class="n" id="stat-tvl">--</div><div class="k">Insurance collateral</div><div class="s">Estimated market value</div></div>
+      <div class="met"><div class="n" id="stat-collateral-ratio">--</div><div class="k">Estimated coverage</div><div class="s">Market-priced, display-only</div></div>
       <div class="met"><div class="n" id="stat-active-vaults">--</div><div class="k">Active vaults</div><div class="s">Liquidity providers</div></div>
     </div>
   </div>
@@ -759,7 +759,7 @@
         <div class="tl-panel resolution" id="tlp-9"><div class="tl-panel-card">
           <div class="tl-year">Today</div>
           <div class="tl-title">Monero, compatible with decentralized exchanges</div>
-          <div class="tl-body">Wrapsynth brings Monero to DeFi through <b>trustless atomic swaps</b> — no custodian, no multisig, no centralized listing to revoke. Monero's access to DeFi is now <b>permanent</b>.</div>
+          <div class="tl-body">WrapSynth brings Monero to DeFi through <b>atomic key-reveal swaps</b> — no multisig and no trusted price oracle operator. Execution is trust-minimized; backing XMR remains LP-custodied. Monero's access to DeFi is now <b>permanent</b>.</div>
         </div></div>
       </div>
     </div>
@@ -783,7 +783,7 @@
   <div class="wrap sec-pad">
     <span class="eyebrow-sm">Advantages</span>
     <h2 class="sec-h">Built for composability</h2>
-    <p class="sec-sub">Monero is the best monetary blockchain and also the most isolated. No lending, no liquidity, no composability — just an asset you have to sell to ever use. Wrapsynth ends that, without asking you to trust a bridge operator with your coins.</p>
+    <p class="sec-sub">Monero is the best monetary blockchain and also the most isolated. No lending, no liquidity, no composability — just an asset you have to sell to ever use. Wrapsynth ends that with atomic execution and permissionless issuer markets instead of a bridge multisig.</p>
     <p style="margin-top:16px;font-size:15px;color:var(--fg);font-weight:500">wsXMR is private money made composable. Everything below inherits both properties.</p>
     <div class="bc-wrap">
       <svg class="bc-lines" viewBox="0 0 100 100" preserveAspectRatio="none">
@@ -844,7 +844,7 @@
 <section class="sec-line">
   <div class="wrap final">
     <h2>Fungibility is fundamental</h2>
-    <p>Use Monero in DeFi. No custodians, no bridges, no trust required.</p>
+    <p>Use Monero in DeFi. Atomic execution, permissionless issuance, no trusted price oracle.</p>
     <div class="hero-ctas">
       <a class="btn btn-primary" href="app.html">Launch app →</a>
       <a class="btn btn-ghost" href="https://github.com/madschristensen99/wrapsynth" target="_blank">Read the docs</a>
@@ -858,7 +858,7 @@
     <div class="foot-grid">
       <div>
         <h4>Wrapsynth</h4>
-        <p>Trustless wrapped Monero via atomic exchanges. Bringing Monero's anonymity set to DeFi, and DeFi liquidity to Monero.</p>
+        <p>Trust-minimized synthetic XMR via atomic key-reveal exchanges. Bringing Monero's anonymity set to DeFi, and DeFi liquidity to Monero.</p>
       </div>
       <div>
         <h4>Resources</h4>
@@ -926,8 +926,8 @@ function copyAddr(btn){
 (function(){
   var diagrams=[
     {
-      desc:"User swaps XMR for wsXMR through an atomic swap. There is no price oracle anywhere in the flow — each LP declares a collateralization threshold (normalized collateral per wsXMR) that bounds mints, marks the vault's own solvency line, and sets par settlement terms. The LP provides Ed25519 public keys for a 2-of-2 shared Monero address (view = user's key, spend = user + LP). The user sends XMR there, then proves the deposit by submitting the txid and tx secret key — the LP verifies it trustlessly with check_tx_key and calls setMintReady, locking collateral. The user then reveals their secret on-chain (verified with Ed25519 — the same curve Monero uses) to mint wsXMR minus a configurable fee to the user and the fee to the LP; that reveal also gives the LP the full spend key to sweep the deposit. The user posts a griefing deposit in the chain's gas token; LP collateral is only locked at setMintReady — never before. If the LP keys but never sets ready, the mint times out to KEY_CANCELLED: the deposit is parked, the LP can claim it by revealing their lpSecret (which also lets the user sweep their XMR back), or the user reclaims it after the claim window. If the user doesn't finalize after READY, the mint enters EXPIRED_READY — the LP can claim the deposit by revealing their secret, or if they don't, anyone can sweep the deposit back to the user.",
-      tags:["LP-declared threshold par","2-of-2 shared-key model","Ed25519 verify","Griefing deposit","Collateral locks at setMintReady","~1h timeout","KEY_CANCELLED / EXPIRED_READY lifecycle"],
+      desc:"User swaps XMR for wsXMR through an atomic key-reveal swap. Mint execution itself does not depend on a price feed: the LP provides Ed25519 public keys for a shared Monero address (view = user's key, spend = user + LP), the user sends XMR there, and the LP attests the deposit with setMintReady. Collateral requirements for new risk are market-priced by the protocol's endogenous multi-window pool oracle when sufficient liquidity exists, with conservative static floors as fallback. The user then reveals their secret on-chain (verified with Ed25519 — the same curve Monero uses) to mint wsXMR minus a configurable fee; that reveal also gives the LP the full spend key to sweep the deposit. The user posts a griefing deposit in the chain's gas token; LP collateral is only locked at setMintReady — never before. If the LP keys but never sets ready, the mint times out to KEY_CANCELLED: the deposit is parked, the LP can claim it by revealing their lpSecret (which also lets the user sweep their XMR back), or the user reclaims it after the claim window. If the user doesn't finalize after READY, the mint enters EXPIRED_READY — the LP can claim the deposit by revealing their secret, or if they don't, anyone can sweep the deposit back to the user.",
+      tags:["Market-priced insurance threshold","2-of-2 shared-key model","Ed25519 verify","Griefing deposit","Collateral locks at setMintReady","~1h timeout","KEY_CANCELLED / EXPIRED_READY lifecycle"],
       actors:[
         {name:"User",color:"xmr"},
         {name:"Monero",color:"gray"},
@@ -936,7 +936,7 @@ function copyAddr(btn){
       ],
       messages:[
         {from:0,to:2,label:"initiateMint(amt, commitment, pubkey) + gas-token deposit",type:"call"},
-        {from:2,to:2,label:"check capacity: (debt+pending+mint)\u00d7threshold \u2264 free collateral",type:"note"},
+        {from:2,to:2,label:"check capacity: market-priced collateral requirement \u2264 free collateral",type:"note"},
         {from:3,to:2,label:"provideLPKey(spendKey, viewKey, commitment)",type:"call"},
         {from:2,to:2,label:"reserve pendingDebt, status: KEY_PROVIDED (no collateral locked)",type:"note"},
         {from:0,to:1,label:"send XMR to 2-of-2 deposit (view=userPub)",type:"call"},
@@ -1013,8 +1013,8 @@ function copyAddr(btn){
       ]
     },
     {
-      desc:"There is no oracle price to trigger liquidations — instead anyone can post a bond to kick() a vault they believe is insolvent. The LP gets a grace window to cancel the kick by depositing collateral or repaying any amount of debt (the kicker's bond pays them for the false alarm). If the vault doesn't respond, a bonded Dutch auction opens: the offered collateral starts at a 100% haircut and decays to 5% over the auction window. A bid() pays the vault's full wsXMR debt and takes X(t)% of the offered collateral — bidders settle solvent vaults profitably, and a clearing X* at or below 80% proves the kick was wrongful (bond to LP). In-flight burns and co-LP positions settle before the auction so the collateral offered is clean. If nobody bids, the vault freezes (never drains): a single reauction can retry discovery, and backstopVault lets a healthy LP assume the debt + collateral as the manual escape.",
-      tags:["Bonded kick — no price oracle","Grace cancel via deposit/repay","Dutch haircut 100% \u2192 5%","Wrongful-kick bond to LP","Freeze, never drain","Reauction + backstop escape"],
+      desc:"When the endogenous market engine is active, kick() is objectively gated: the vault must be below market-priced liquidation coverage. Before activation, a bonded permissionless challenge remains. The LP's grace cancel works only if depositing collateral or repaying debt restores effective coverage. After grace, in-flight burns settle and co-LP unwinds; the Dutch offer then ascends from 5% toward 100% of offered collateral. A bid() pays the vault's full wsXMR debt and receives the current X(t)% — the auction, never the TWAP, discovers the collateral execution price. In fallback mode a clearing X* at or below 80% classifies the kick as wrongful and pays the bond to the LP. If nobody bids, the vault freezes (never drains): one reauction can retry discovery, and backstopVault lets a healthy LP assume the debt + collateral as the manual escape.",
+      tags:["Endogenous trigger when active","Bonded fallback challenge","Coverage-restoring grace cancel","Dutch offer 5% \u2192 100%","Freeze, never drain","Reauction + backstop escape"],
       actors:[
         {name:"Kicker",color:"xmr"},
         {name:"VaultManager",color:"teal"},
@@ -1023,12 +1023,12 @@ function copyAddr(btn){
       ],
       messages:[
         {from:0,to:1,label:"kick(vault) + bond",type:"call"},
-        {from:1,to:1,label:"GRACE: LP depositCollateral/repayDebt cancels, bond \u2192 LP",type:"note"},
+        {from:1,to:1,label:"GRACE: deposit/repay cancels only if coverage is restored",type:"note"},
         {from:1,to:1,label:"settle in-flight burns + unwind co-LP at auction open",type:"note"},
-        {from:1,to:1,label:"auction opens: X(t) decays 100% \u2192 5%",type:"note"},
+        {from:1,to:1,label:"auction opens: X(t) ascends 5% \u2192 100%",type:"note"},
         {from:3,to:1,label:"bid(vault) \u2014 pays full wsXMR debt",type:"call"},
         {from:1,to:3,label:"X(t)% of offered collateral",type:"return"},
-        {from:1,to:0,label:"kicker bond back + chip % of surplus (or \u2192 LP if X* \u2264 80% wrongful)",type:"effect"},
+        {from:1,to:0,label:"kicker bond + chip (fallback: bond \u2192 LP if X* \u2264 80% wrongful)",type:"effect"},
         {from:1,to:1,label:"no bid: vault FROZEN (bond back to kicker)",type:"note"},
         {from:2,to:1,label:"reauction() once, or backstopVault() absorbs debt + collateral",type:"call"},
         {from:1,to:1,label:"frozen vault: only rescue paths until debt repaid in full",type:"note"}
@@ -1211,6 +1211,6 @@ function copyDonateAddr(){
 </script>
 
 <!-- live stats, per-chain cards, contract cards, timeline price -->
-<script type="module" src="./js/landing.js?v=3.60"></script>
+<script type="module" src="./js/landing.js?v=3.66"></script>
 </body>
 </html>

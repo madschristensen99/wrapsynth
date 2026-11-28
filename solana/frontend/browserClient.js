@@ -19,7 +19,7 @@ export const cfg = {
   globalState: new PublicKey(cfgJson.globalState),
   wsxmrMint: new PublicKey(cfgJson.wsxmrMint),
   collateralMint: new PublicKey(cfgJson.collateralMint),
-  programCollateralAta: new PublicKey(cfgJson.programCollateralAta),
+  programCollateralAta: new PublicKey(cfgJson.programCollateralAta ?? cfgJson.collateralEscrow),
   solEscrow: new PublicKey(cfgJson.solEscrow),
 };
 

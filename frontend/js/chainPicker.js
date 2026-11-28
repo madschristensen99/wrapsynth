@@ -8,8 +8,8 @@
 // it resolves the active chain and populates CONTRACTS from the chain's
 // deployment manifest.
 
-import { CHAINS, setActiveChain, getActiveChain, getActiveChainKey, loadDeployment } from './config.js?v=3.60';
-import { switchToActiveChain, getUserAddress } from './viemClient.js?v=3.60';
+import { CHAINS, setActiveChain, getActiveChain, getActiveChainKey, loadDeployment } from './config.js?v=3.66';
+import { switchToActiveChain, getUserAddress } from './viemClient.js?v=3.66';
 
 const STORAGE_KEY = 'wrapsynth-active-chain';
 
@@ -117,7 +117,9 @@ export async function initChainPicker(selectEl) {
         try {
             localStorage.setItem(STORAGE_KEY, key);
             await setActiveChain(key);
-            if (getUserAddress()) {
+            // Non-EVM chains (Solana) have no wallet_switchEthereumChain —
+            // their wallet flow is handled by the chain's own module.
+            if (CHAINS[key].evm !== false && getUserAddress()) {
                 try { await switchToActiveChain(); }
                 catch (err) { console.warn('[CHAIN] wallet refused chain switch:', err.message); }
             }

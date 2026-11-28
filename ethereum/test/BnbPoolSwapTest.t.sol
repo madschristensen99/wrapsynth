@@ -26,8 +26,8 @@ contract PoolSwapTestBnb is BnbMockTestBase, IUniswapV3SwapCallbackBnb {
     address public swapper;
     address public poolAddr;
 
-    uint256 constant XMR_PRICE = 300 * 1e18;      // ~$300 XMR
-    uint256 constant TEST_XMR_PRICE_8DEC = 300_00000000; // $300
+    uint256 constant XMR_PRICE = 420 * 1e18;      // ~$420 XMR
+    uint256 constant TEST_XMR_PRICE_8DEC = 420_00000000; // $420
 
     // The known-buggy tick from the inverted-price deploy.
     // If the pool is initialized at this tick, the price formula is wrong.
@@ -72,31 +72,31 @@ contract PoolSwapTestBnb is BnbMockTestBase, IUniswapV3SwapCallbackBnb {
         // Anti-regression: the buggy inverted-price formula always produces tick ~170,605
         assertTrue(tick != BUGGY_TICK, "Pool has the known-buggy tick (170605) from inverted price formula");
         
-        // Validate price is reasonable for XMR (~$300-390)
+        // Validate price is reasonable for the $420 pool-init convention
         // USDe has 18 decimals, wsXMR has 8 decimals
         // When USDe is token0: price = wsXMR/USDe = 1e8 / (xmrPrice * 1e18 / 1e18) = 1/(xmrPrice*1e10)
-        //   tick = log_1.0001(1/(xmrPrice*1e10)) ≈ -287000 for $300 XMR
+        //   tick = log_1.0001(1/(xmrPrice*1e10)) ≈ -290676 for $420 XMR
         // When wsXMR is token0: price = USDe/wsXMR = (xmrPrice * 1e18 / 1e18) / 1e8 = xmrPrice*1e10
-        //   tick = log_1.0001(xmrPrice*1e10) ≈ +287000 for $300 XMR
+        //   tick = log_1.0001(xmrPrice*1e10) ≈ +290676 for $420 XMR
         bool usdeIsToken0 = USDE < address(wsxmr);
         
         if (usdeIsToken0) {
             // USDe is token0, wsXMR is token1
             // Pool price = token1/token0 = wsXMR/USDe
-            // For $300-400 XMR, tick should be approximately -284000 to -290000
-            assertGt(tick, -295000, "Tick too low for $300-400 XMR (USDe is token0)");
-            assertLt(tick, -280000, "Tick too high for $300-400 XMR (USDe is token0)");
+            // For the $420 convention, tick should be approximately -290676
+            assertGt(tick, -293000, "Tick too low for $420 XMR (USDe is token0)");
+            assertLt(tick, -288000, "Tick too high for $420 XMR (USDe is token0)");
         } else {
             // wsXMR is token0, USDe is token1
             // Pool price = token1/token0 = USDe/wsXMR (in raw units)
-            // 1 wsXMR (1e8) = 300 USDe (300e18), so price = 300e18/1e8 = 300*1e10
-            // tick = log_1.0001(300*1e10) ≈ 287000
-            // For $300-400 XMR range, tick should be ~280000-295000
-            assertGt(tick, 280000, "Tick too low for $300-400 XMR (wsXMR is token0)");
-            assertLt(tick, 295000, "Tick too high for $300-400 XMR (wsXMR is token0)");
+            // 1 wsXMR (1e8) = 420 USDe (420e18), so price = 420e18/1e8 = 420*1e10
+            // tick = log_1.0001(420*1e10) ≈ 290676
+            // For the $420 convention, tick should be near 290676
+            assertGt(tick, 288000, "Tick too low for $420 XMR (wsXMR is token0)");
+            assertLt(tick, 293000, "Tick too high for $420 XMR (wsXMR is token0)");
         }
         
-        console.log("Price validation passed - tick is in expected range for $390 XMR");
+        console.log("Price validation passed - tick is in expected range for $420 XMR");
     }
 
     function test_AddLiquidityAndSwapBothDirections() public {

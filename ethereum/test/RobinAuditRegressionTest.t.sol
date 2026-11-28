@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {IBurnFacet} from "../contracts/interfaces/facets/IBurnFacet.sol";
 import {console} from "forge-std/Test.sol";
 import {stdStorage, StdStorage} from "forge-std/StdStorage.sol";
 import {RobinhoodMockTestBase} from "./RobinhoodTestBase.sol";
 import {wsXmrStorage} from "../contracts/core/wsXmrStorage.sol";
 import {VaultFacet} from "../contracts/facets/VaultFacet.sol";
 import {MintFacet} from "../contracts/facets/MintFacet.sol";
-import {BurnFacet} from "../contracts/facets/BurnFacet.sol";
 import {LiquidationAuctionFacet} from "../contracts/facets/LiquidationAuctionFacet.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Ed25519} from "../contracts/Ed25519.sol";
@@ -90,7 +90,7 @@ contract AuditRegressionTestRobin is RobinhoodMockTestBase {
         bytes32 reqId = MintFacet(address(hub)).initiateMint{value: griefingDeposit}(lp, user, 50000000000, commitment, bytes32(uint256(0xdeadbeef)));
 
         // Warp past timeout
-        vm.roll(block.number + 5000);
+        vm.warp(block.timestamp + 5000);
 
         uint256 pendingBefore = _getPendingReturns(user, address(0));
         assertEq(pendingBefore, 0, "No pending returns before cancel");
@@ -248,7 +248,7 @@ contract AuditRegressionTestRobin is RobinhoodMockTestBase {
         (,,,,,, uint256 auctionEnd,) = abi.decode(
             kickResult, (bool, uint8, uint256, uint256, uint256, address, uint256, bool)
         );
-        vm.roll(auctionEnd - hub.AUCTION_DURATION_BLOCKS() + 10);
+        vm.warp(auctionEnd - hub.AUCTION_DURATION_BLOCKS() + 10);
 
         // Give keeper wsXMR covering vault A's full debt so the bid clears it
         uint256 vaultADebt = hub.getVaultDebt(vaultA);
@@ -388,7 +388,7 @@ contract AuditRegressionTestRobin is RobinhoodMockTestBase {
         (uint256 px2, uint256 py2) = Ed25519.scalarMultBase(uint256(0x2222));
         bytes32 burnCommitment = keccak256(abi.encodePacked(px2, py2));
         vm.prank(user);
-        BurnFacet(address(hub)).requestBurn(userBalance / 2, lp, user, burnCommitment, bytes32(uint256(2)), bytes32(uint256(3)));
+        IBurnFacet(address(hub)).requestBurn(userBalance / 2, lp, user, burnCommitment, bytes32(uint256(2)), bytes32(uint256(3)));
 
         // Verify lockedCollateral is now > 0
         bytes memory vaultResult = _hubView(abi.encodeWithSelector(VaultFacet.getVault.selector, lp));
@@ -438,7 +438,7 @@ contract AuditRegressionTestRobin is RobinhoodMockTestBase {
         (uint256 px2, uint256 py2) = Ed25519.scalarMultBase(uint256(0x2222));
         bytes32 burnCommitment = keccak256(abi.encodePacked(px2, py2));
         vm.prank(user);
-        BurnFacet(address(hub)).requestBurn(userBalance / 2, lp, user, burnCommitment, bytes32(uint256(2)), bytes32(uint256(3)));
+        IBurnFacet(address(hub)).requestBurn(userBalance / 2, lp, user, burnCommitment, bytes32(uint256(2)), bytes32(uint256(3)));
 
         // getVaultHealth should return ratio based on available collateral, not total
         bytes memory result = _hubView(abi.encodeWithSelector(VaultFacet.getVaultHealth.selector, lp));

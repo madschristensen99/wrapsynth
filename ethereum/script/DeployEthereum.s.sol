@@ -1,0 +1,320 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.19;
+
+import "forge-std/Script.sol";
+import "../contracts/core/wsXmrHub.sol";
+import "../contracts/facets/VaultFacet.sol";
+import "../contracts/facets/MintFacet.sol";
+import "../contracts/facets/BurnFacet.sol";
+import "../contracts/facets/BurnSettlementFacet.sol";
+import "../contracts/facets/LiquidationAuctionFacet.sol";
+import "../contracts/facets/CoLPFacet.sol";
+import "../contracts/wsXMR.sol";
+import "./VanityWsxmrDeployer.sol";
+import "../contracts/router/wsXMRLiquidityRouter.sol";
+import "../contracts/Ed25519Helper.sol";
+import "../contracts/interfaces/external/IUniswapV3Factory.sol";
+import "../contracts/interfaces/external/IUniswapV3Pool.sol";
+import "../contracts/EthereumAddresses.sol";
+
+/**
+ * @title DeployEthereum
+ * @notice Deploys the endogenous-CDP WrapSynth stack on Ethereum mainnet with DAI
+ *         held raw as vault collateral.
+ *
+ * Security model:
+ *   - No trusted third-party oracle is read by protocol execution.
+ *   - Atomic mint/burn completion and refund paths are cryptographically enforced.
+ *   - Collateral risk is gated by the deployment's own DAI/wsXMR Uniswap V3
+ *     multi-window TWAP once time-weighted total liquidity is sufficient. Protocol co-LP depth is trusted/circular and counts toward activation.
+ *   - The TWAP never sets a collateral seizure price. It can only gate minting
+ *     and trigger liquidation; Dutch auctions remain the execution-price
+ *     discovery mechanism.
+ *   - Before endogenous activation, minting falls back to a conservative static
+ *     deployment floor. That floor is immutable, so it must not be dust.
+ *
+ * Prices used in this script are deploy-time inputs only: they seed the initial
+ * AMM tick and derive the anti-dust static floor when MIN_THRESHOLD is not
+ * explicitly supplied.
+ */
+contract DeployEthereum is VanityWsxmrDeployer {
+    address constant VERIFIER = address(0);
+
+    function run() external {
+        uint256 deployerPrivateKey = vm.envUint("PRIVATE_KEY");
+        address deployer = vm.addr(deployerPrivateKey);
+
+        // Deployment floors (normalized collateral units, 18-dec). A zero
+        // MIN_THRESHOLD means derive an anti-dust floor at 150% of the deploy-time
+        // XMR/DAI ratio below. Set it explicitly for production parameter control.
+        uint256 minThreshold = vm.envOr("MIN_THRESHOLD", uint256(0));
+        uint256 kickBondMin = vm.envOr("KICK_BOND_MIN", uint256(0));
+
+        console.log("============================================================");
+        console.log("Starting Ethereum mainnet Deployment (endogenous CDP, DAI collateral)");
+        console.log("============================================================");
+        console.log("Deployer:", deployer);
+        console.log("Balance:", deployer.balance / 1e18, "ETH");
+        console.log("");
+
+        // Fixed XMR input for POOL INIT / static-floor derivation only — never consensus.
+        // The pool must still acquire real trading history before endogenous activation.
+        uint256 xmrPrice = vm.envOr("XMR_INITIAL_PRICE_USD", uint256(420)) * 1e18;
+        console.log("XMR initial price input (pool init/static floor only):", xmrPrice / 1e18, "USD");
+
+        // DAI is a USD stablecoin. Use $1 for POOL INIT ONLY — never consensus.
+        uint256 daiPrice = 1e18;
+        console.log("DAI price assumption (pool init/static floor only): 1 USD");
+
+        if (minThreshold == 0) {
+            uint256 spotCollateralPerWsxmr = (xmrPrice * 1e18) / daiPrice;
+            minThreshold = (spotCollateralPerWsxmr * 150 + 99) / 100;
+            console.log("MIN_THRESHOLD auto-derived at 150% of deploy-time spot:", minThreshold);
+        } else {
+            console.log("MIN_THRESHOLD explicitly configured:", minThreshold);
+        }
+        require(minThreshold > 0, "MIN_THRESHOLD must be non-zero");
+        if (kickBondMin == 0) {
+            // Use roughly $50 of collateral as the absolute anti-spam bond floor.
+            // The percentage bond dominates for meaningful vaults; this only
+            // prevents dust-sized vaults from being griefed for free.
+            kickBondMin = (50e18 * 1e18) / daiPrice;
+            console.log("KICK_BOND_MIN auto-derived at approximately 50 USD:", kickBondMin);
+        } else {
+            console.log("KICK_BOND_MIN explicitly configured:", kickBondMin);
+        }
+        require(kickBondMin > 0, "KICK_BOND_MIN must be non-zero");
+        console.log("");
+
+        vm.startBroadcast(deployerPrivateKey);
+
+        console.log("============================================================");
+        console.log("STEP 1: Deploying wsXMR Token");
+        console.log("============================================================");
+        wsXMR wsxmr = _deployVanityWsxmr(deployer);
+        console.log("");
+
+        console.log("============================================================");
+        console.log("STEP 2: Deploying wsXmrHub");
+        console.log("============================================================");
+        wsXmrHub hub = new wsXmrHub(address(wsxmr), VERIFIER, minThreshold, kickBondMin);
+        console.log("wsXmrHub deployed to:", address(hub));
+        console.log("");
+
+        console.log("============================================================");
+        console.log("STEP 3: Deploying Facets");
+        console.log("============================================================");
+
+        VaultFacet vaultFacet = new VaultFacet(address(wsxmr), VERIFIER, minThreshold, kickBondMin);
+        console.log("VaultFacet deployed to:", address(vaultFacet));
+
+        MintFacet mintFacet = new MintFacet(address(wsxmr), VERIFIER, minThreshold, kickBondMin);
+        console.log("MintFacet deployed to:", address(mintFacet));
+
+        BurnFacet burnFacet = new BurnFacet(address(wsxmr), VERIFIER, minThreshold, kickBondMin);
+        console.log("BurnFacet deployed to:", address(burnFacet));
+
+        BurnSettlementFacet burnSettlementFacet = new BurnSettlementFacet(address(wsxmr), VERIFIER, minThreshold, kickBondMin);
+        console.log("BurnSettlementFacet deployed to:", address(burnSettlementFacet));
+
+        LiquidationAuctionFacet liquidationAuctionFacet =
+            new LiquidationAuctionFacet(address(wsxmr), VERIFIER, minThreshold, kickBondMin);
+        console.log("LiquidationAuctionFacet deployed to:", address(liquidationAuctionFacet));
+
+        CoLPFacet coLPFacet = new CoLPFacet(address(wsxmr), VERIFIER, minThreshold, kickBondMin);
+        console.log("CoLPFacet deployed to:", address(coLPFacet));
+        console.log("");
+
+        console.log("============================================================");
+        console.log("STEP 4: Registering Facets with Hub");
+        console.log("============================================================");
+        hub.registerFacets(
+            address(vaultFacet),
+            address(mintFacet),
+            address(burnFacet),
+            address(liquidationAuctionFacet),
+            address(coLPFacet)
+        );
+        hub.addFacet(address(burnSettlementFacet));
+        console.log("All facets registered");
+        console.log("");
+
+        console.log("============================================================");
+        console.log("STEP 5: Setting Hub as wsXMR Minter + collateral token");
+        console.log("============================================================");
+        wsxmr.setHub(address(hub));
+        console.log("Hub set as wsXMR minter");
+
+        // Collateral is raw DAI (18-dec) — no share adapter, no yield layer.
+        hub.setExternalAddresses(EthereumAddresses.DAI);
+        console.log("External addresses set (raw DAI)");
+        console.log("");
+
+        console.log("============================================================");
+        console.log("STEP 6: Creating/Checking wsXMR/DAI Uniswap V3 Pool");
+        console.log("============================================================");
+        address token0 = EthereumAddresses.DAI < address(wsxmr) ? EthereumAddresses.DAI : address(wsxmr);
+        address token1 = EthereumAddresses.DAI < address(wsxmr) ? address(wsxmr) : EthereumAddresses.DAI;
+        address pool = IUniswapV3Factory(EthereumAddresses.UNI_V3_FACTORY)
+            .getPool(token0, token1, EthereumAddresses.WSXMR_POOL_FEE);
+
+        if (pool == address(0)) {
+            console.log("Creating Uniswap V3 pool (fee 500)...");
+            pool = IUniswapV3Factory(EthereumAddresses.UNI_V3_FACTORY)
+                .createPool(token0, token1, EthereumAddresses.WSXMR_POOL_FEE);
+            console.log("Pool created:", pool);
+        } else {
+            console.log("Pool already exists:", pool);
+        }
+        console.log("");
+
+        console.log("============================================================");
+        console.log("STEP 7: Deploying Liquidity Router");
+        console.log("============================================================");
+        wsXMRLiquidityRouter router = new wsXMRLiquidityRouter(
+            address(hub),
+            EthereumAddresses.UNI_V3_POSITION_MANAGER,
+            EthereumAddresses.DAI, // router's "sDAI" quote token is DAI
+            address(wsxmr),
+            pool
+        );
+        console.log("Router deployed to:", address(router));
+        console.log("");
+
+        console.log("============================================================");
+        console.log("STEP 8: Registering Router + initializing pool");
+        console.log("============================================================");
+        hub.setLiquidityRouter(address(router));
+        console.log("Router registered with hub");
+
+        // Initialize pool at the spot price — permissionless; deploy-time
+        // AMM seed, not consensus.
+        (bool success, bytes memory data) = pool.call(abi.encodeWithSignature("slot0()"));
+        if (success && data.length >= 32) {
+            uint160 sqrtPriceX96 = abi.decode(data, (uint160));
+            if (sqrtPriceX96 == 0) {
+                console.log("Initializing pool at initial price inputs...");
+                bool daiIsToken0 = EthereumAddresses.DAI < address(wsxmr);
+                uint160 targetSqrtPriceX96 = _priceToSqrtPriceX96(xmrPrice, daiPrice, daiIsToken0);
+                (bool ok,) = pool.call(abi.encodeWithSignature("initialize(uint160)", targetSqrtPriceX96));
+                require(ok, "Pool initialization failed");
+                console.log("Pool initialized");
+            } else {
+                console.log("Pool already initialized");
+            }
+        }
+
+        IUniswapV3Pool(pool).increaseObservationCardinalityNext(1024);
+        console.log("Observation cardinality bumped to 1024");
+
+        // Endogenous market-risk engine. The configured floor is immutable after
+        // deployer lock. Zero permanently disables market-priced enforcement, so it
+        // is accepted only when ALLOW_ENDOGENOUS_DISABLED=true is explicit.
+        uint256 endogenousMinLiquidity = vm.envOr("ENDOGENOUS_MIN_LIQUIDITY", uint256(0));
+        bool allowEndogenousDisabled = vm.envOr("ALLOW_ENDOGENOUS_DISABLED", false);
+        require(endogenousMinLiquidity > 0 || allowEndogenousDisabled, "ENDOGENOUS_MIN_LIQUIDITY required");
+        hub.setEndogenousRiskConfig(pool, endogenousMinLiquidity);
+        uint256 endogenousMinDepthValue = vm.envOr("ENDOGENOUS_MIN_DEPTH_VALUE", uint256(0));
+        if (endogenousMinDepthValue > 0) {
+            hub.setEndogenousMinDepthValue(endogenousMinDepthValue);
+            console.log("Endogenous minimum depth value:", endogenousMinDepthValue);
+        }
+        console.log("Endogenous risk pool configured:", pool);
+        console.log("Endogenous minimum liquidity:", endogenousMinLiquidity);
+        console.log("");
+
+        console.log("============================================================");
+        console.log("STEP 9: Deploying Ed25519 Helper");
+        console.log("============================================================");
+        Ed25519Helper ed25519Helper = new Ed25519Helper();
+        console.log("Ed25519Helper deployed to:", address(ed25519Helper));
+        console.log("");
+
+        console.log("============================================================");
+        console.log("STEP 10: Locking Deployer Powers (IRREVERSIBLE)");
+        console.log("============================================================");
+        wsxmr.lockHub();
+        hub.lockDeployer();
+        console.log("wsXMR.hubLocked():", wsxmr.hubLocked());
+        console.log("wsXmrHub.deployerOperationsLocked():", hub.deployerOperationsLocked());
+        console.log("Deployer powers permanently locked.");
+        console.log("");
+
+        vm.stopBroadcast();
+
+        console.log("============================================================");
+        console.log("DEPLOYMENT SUMMARY");
+        console.log("============================================================");
+        console.log("Network: Ethereum mainnet (ChainID: 1)");
+        console.log("Deployer:", deployer);
+        console.log("");
+        console.log("Core Contracts:");
+        console.log("  wsXMR:            ", address(wsxmr));
+        console.log("  wsXmrHub:         ", address(hub));
+        console.log("  LiquidityRouter:  ", address(router));
+        console.log("  Ed25519Helper:    ", address(ed25519Helper));
+        console.log("");
+        console.log("Facets:");
+        console.log("  VaultFacet:       ", address(vaultFacet));
+        console.log("  MintFacet:        ", address(mintFacet));
+        console.log("  BurnFacet:        ", address(burnFacet));
+        console.log("  BurnSettlementFacet: ", address(burnSettlementFacet));
+        console.log("  LiquidationAuction:", address(liquidationAuctionFacet));
+        console.log("  CoLPFacet:        ", address(coLPFacet));
+        console.log("");
+        console.log("External Contracts:");
+        console.log("  DAI:              ", EthereumAddresses.DAI);
+        console.log("  wsXMR/DAI pool:   ", pool);
+        console.log("============================================================");
+        console.log("");
+        console.log("Next steps:");
+        console.log("1. Verify contracts on the block explorer");
+        console.log("2. Update frontend configuration with deployment.ethereum.json");
+        console.log("3. Configure LP server with deployed addresses");
+        console.log("4. Seed the wsXMR/DAI pool");
+    }
+
+    /// @dev sqrtPriceX96 for token1/token0 where the pair is DAI/wsXMR.
+    ///      DAI is 18-decimal, wsXMR is 8-decimal — the raw-token price
+    ///      ratio needs a 1e10 decimal correction.
+    function _priceToSqrtPriceX96(uint256 xmrPrice, uint256 daiPrice, bool daiIsToken0)
+        internal
+        pure
+        returns (uint160)
+    {
+        uint256 sqrtXmrPrice = _sqrt(xmrPrice);
+        uint256 sqrtDaiPrice = _sqrt(daiPrice);
+        uint256 sqrt1e10 = 100000; // sqrt(1e10) = 1e5 — 18-dec vs 8-dec correction
+        uint256 sqrtPriceX96;
+
+        if (daiIsToken0) {
+            sqrtPriceX96 = (sqrtDaiPrice * (1 << 96)) / (sqrtXmrPrice * sqrt1e10);
+        } else {
+            sqrtPriceX96 = (sqrtXmrPrice * sqrt1e10 * (1 << 96)) / sqrtDaiPrice;
+        }
+
+        return uint160(sqrtPriceX96);
+    }
+
+    function _sqrt(uint256 x) internal pure returns (uint256 y) {
+        uint256 z = (x + 1) / 2;
+        y = x;
+        while (z < y) {
+            y = z;
+            z = (x / z + z) / 2;
+        }
+    }
+
+    function _trim(string memory s) internal pure returns (string memory) {
+        bytes memory sb = bytes(s);
+        uint256 end = sb.length;
+        while (end > 0 && (sb[end - 1] == "\n" || sb[end - 1] == "\r" || sb[end - 1] == " ")) {
+            end--;
+        }
+        bytes memory out = new bytes(end);
+        for (uint256 i = 0; i < end; i++) {
+            out[i] = sb[i];
+        }
+        return string(out);
+    }
+}

@@ -23,7 +23,7 @@ The server starts on `http://localhost:3001` (configurable via `PORT`).
 - Node.js v18+
 - The LP vault wallet funded with each chain's native gas token (BNB on BNB Chain, ETH on Base / Robinhood Chain)
 - `monero-wallet-rpc` running locally (for XMR deposit scanning and burn sends) — shared across all chains
-- The wallet must have an active vault on each chain's wsXmrHub with deposited collateral (QQQB on BNB, cbBTC on Base, SPY on Robinhood) **and a declared threshold** (`setThreshold`)
+- The wallet must have an active vault on each chain's wsXmrHub with deposited collateral (QQQB on BNB, cbBTC on Base, SPY on Robinhood, DAI on Ethereum) **and a declared threshold** (`setThreshold`)
 
 ### Starting monero-wallet-rpc
 
@@ -63,7 +63,7 @@ and an optional env var overriding its RPC list:
 | `logChunkSize` | `eth_getLogs` block-range cap for event scans |
 
 A chain whose manifest file doesn't exist is skipped with a warning, so
-`chains.json` can list BNB, Base, and Robinhood ahead of their deployments —
+`chains.json` can list BNB, Base, Robinhood, and Ethereum ahead of their deployments —
 each activates once its manifest lands. Per-chain state is fully isolated:
 provider, nonce manager, `pendingMints`, `pendingBurns`, and secrets files
 (`lp-secrets-<key>.json`, `lp-burn-secrets-<key>.json`).

@@ -129,7 +129,7 @@ sequenceDiagram
         K->>H: openAuction(vault)
         H->>H: settle in-flight burns; unwind co-LP positions
         H->>H: offeredCollateral = free collateral; phase = OPEN_DELAY → ACTIVE
-        loop Dutch decay 100% → 5%
+        loop Dutch collateral offer 5% → 100%
             B->>H: bid(vault) — pays full wsXMR debt
             H-->>B: X(t)% of offeredCollateral
             H->>H: surplus − kicker chip → reserve; X* ≤ 80% ⇒ wrongful kick, bond → LP

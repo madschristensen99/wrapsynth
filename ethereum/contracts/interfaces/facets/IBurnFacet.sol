@@ -2,11 +2,15 @@
 pragma solidity ^0.8.28;
 
 import {IBurnOperations} from "../swap/IBurnOperations.sol";
+import {wsXmrStorage} from "../../core/wsXmrStorage.sol";
 
 /**
  * @title IBurnFacet
- * @notice Interface for the BurnFacet contract
- * @dev Implements IBurnOperations with additional facet-specific functionality
+ * @notice Composite interface for the hub-facing burn API.
+ * @dev The diamond implements this logical API across BurnFacet (requests,
+ *      negotiation, and views) and BurnSettlementFacet (completion, refunds,
+ *      and recovery). It is a client/test typing abstraction; no single facet
+ *      needs to implement every function.
  */
 interface IBurnFacet is IBurnOperations {
     // ========== CONSTANTS ==========
@@ -20,6 +24,12 @@ interface IBurnFacet is IBurnOperations {
     // - MAX_BURN_REQUESTS_PER_VAULT
     
     // ========== ADDITIONAL VIEWS ==========
+
+    // Redeclare inherited views so their selectors are directly addressable as
+    // IBurnFacet.<fn>.selector in tests and off-chain encoding helpers.
+    function getBurnRequest(bytes32 requestId) external view override returns (wsXmrStorage.BurnRequest memory);
+    function getUserBurnRequests(address user) external view override returns (bytes32[] memory);
+    function getVaultBurnRequests(address vault) external view override returns (bytes32[] memory);
     
     /// @notice Calculate collateral to lock for a burn
     function calculateBurnCollateral(
@@ -32,4 +42,16 @@ interface IBurnFacet is IBurnOperations {
     
     /// @notice Get active burn request count for vault
     function getActiveBurnCount(address lpVault) external view returns (uint256);
+
+    /// @notice Clean up completed/cancelled burn requests for a vault
+    function cleanupVaultBurnRequests(address lpVault) external returns (uint256 removed);
+
+    /// @notice Get an inter-LP clearing claim
+    function getInterLPClaim(bytes32 claimId) external view returns (wsXmrStorage.InterLPClaim memory);
+
+    /// @notice Get claim IDs where the vault is the issuer/debtor
+    function getIssuerInterLPClaims(address vault) external view returns (bytes32[] memory);
+
+    /// @notice Get claim IDs where the vault is the claimant/creditor
+    function getClaimantInterLPClaims(address vault) external view returns (bytes32[] memory);
 }

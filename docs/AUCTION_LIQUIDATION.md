@@ -1,9 +1,10 @@
-# Oracle-Free Liquidation via Bonded-Kick Collateral Auctions
+# Third-Party-Oracle-Free Liquidation via Bonded-Kick Collateral Auctions
 
-> **Status: concept / design exploration.** No code yet. This documents the
-> architecture for removing the protocol's dependence on a signed price oracle
-> (RedStone) in favor of market-discovered prices at the moments prices are
-> actually needed.
+> **Status: implemented design reference.** This documents the architecture for
+> removing the protocol's dependence on a signed price oracle (RedStone) in
+> favor of endogenous market gating plus market-discovered auction execution.
+> Some parameter discussions remain design notes; the Solidity implementation is
+> authoritative for exact behavior.
 
 ## 1. Motivation
 
@@ -91,15 +92,16 @@ The auction does not ask bidders to name a price. It asks them to name a
 > "I will absorb this vault's outstanding debt `D` (wsXMR-denominated) in
 > exchange for `X`% of its collateral."
 
-- `X` starts at 100% and declines on a dutch curve over `auctionDuration`
-  (24–72h at current liquidity, shortening as the bidder ecosystem matures).
+- `X` starts low (5% in the implementation) and ascends on a dutch curve over
+  `auctionDuration` toward 100%. Because the bidder's payment is fixed at the
+  vault's full debt, the offer must improve over time for price discovery to
+  exist; a decaying collateral offer would be sniped immediately whenever
+  profitable.
 - The first valid bid settles. The bidder burns `D` worth of wsXMR (or posts
   it for redemption) and receives `X`% of the vault's collateral shares.
-- `X` < `maxHaircut` (e.g., 95%) → standard liquidation: the discount
-  `(100 − X)%` is the market-priced liquidation bonus — same economics as the
-  current fixed seize bonus, but discovered rather than parameterized.
-- No bid arrives even at `X` = 100% by the end of the dutch window → the
-  vault is **provably insolvent at market rates**: nobody will take its
+  The residual collateral is the market-discovered LP surplus.
+- No bid arrives even when `X` reaches 100% by the end of the dutch window →
+  the vault is **provably insolvent at market rates**: nobody will take its
   collateral for free in exchange for its debt. This is the bad-debt path,
   routed to `backstopVault` (existing hook) — honest recognition instead of
   an oracle that keeps insisting the vault is fine.

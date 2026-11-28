@@ -1,0 +1,1630 @@
+// Solana workspace — native in-app flow for non-EVM chains.
+//
+// Loaded by main.js instead of the EVM flows when the active chain has
+// `evm: false` (currently Solana devnet). Mirrors the EVM app's 4-tab
+// layout (Mint / Burn / Co-LP / Vaults) with Phantom + Anchor/web3.js
+// underneath — same card, same wallet chrome, same stepper/pct-row CSS.
+//
+// The 1.9MB sdk.js bundle (web3.js + anchor + spl-token + shared client)
+// is built by:  cd solana && npx esbuild frontend/mainapp-sdk.js \
+//   --bundle --format=esm --inject:frontend/buffer-shim.js \
+//   --outfile=../frontend/js/solana/sdk.js
+
+import { getActiveChain, loadDeployment } from '../config.js?v=3.66';
+import {
+    web3, splToken, BN,
+    cfg, conn, program, attachWallet, walletTx, confirm, fetchRetry,
+    vaultPda, pendingReturns, collateralAccounts, nextNonce,
+    listVaults, pdas, accounts, secrets,
+} from './sdk.js?v=3';
+
+const {
+    PublicKey, SystemProgram, ComputeBudgetProgram, Transaction,
+    LAMPORTS_PER_SOL,
+} = web3;
+const {
+    TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID, getAssociatedTokenAddressSync,
+    createAssociatedTokenAccountInstruction, getAccount,
+} = splToken;
+
+const $ = (id) => document.getElementById(id);
+const CU = (u) => ComputeBudgetProgram.setComputeUnitLimit({ units: u });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const statusName = accounts.statusName;
+const short = (a, n = 4) => a ? `${a.slice(0, n)}…${a.slice(-n)}` : '—';
+const XMR_ICON = './monero-symbol-1280.png';
+const WSXMR_ICON = './wrapsynth-symbol.png';
+// Solana devnet genesis hash — used to detect Phantom sitting on mainnet.
+const DEVNET_GENESIS = 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG';
+const fmtSol = (lamports) => (Number(lamports) / LAMPORTS_PER_SOL).toFixed(4);
+const fmtWsxmr = (atomic) => (Number(atomic) / 1e8).toFixed(8);
+const fmtXmr = (atomic) => (Number(atomic) / 1e12).toFixed(8);
+
+// ── Mint capacity (mirrors mint_flow.rs initiate_mint checks) ────────────────
+// required = (actualDebt + pendingDebt + newWsxmr) * threshold / 1e8
+//          + newWsxmr * threshold * 110 / 1e8 / 100   (par lock, MINT_LOCK_RATIO)
+// available = collateralAmount - lockedCollateral must be >= required.
+const toBig = (x) => BigInt(x?.toString?.() ?? x ?? 0);
+const WSXMR_UNIT = 100_000_000n;
+const DEBT_INDEX_PRECISION = 1_000_000_000_000_000_000n;
+let globalDebtIndex = DEBT_INDEX_PRECISION;
+
+async function loadGlobalState() {
+    const gs = await program.account.globalState.fetch(cfg.globalState).catch(() => null);
+    if (gs?.globalDebtIndex) globalDebtIndex = toBig(gs.globalDebtIndex);
+}
+
+function mintRequiredLamports(wsxmrAtomic, baseDebt, threshold) {
+    const total = baseDebt + wsxmrAtomic;
+    return total * threshold / WSXMR_UNIT
+        + (wsxmrAtomic * threshold * 110n) / WSXMR_UNIT / 100n;
+}
+
+function mintCapacity(v) {
+    const avail = toBig(v.collateralAmount) - toBig(v.lockedCollateral);
+    const availClamped = avail > 0n ? avail : 0n;
+    const actual = toBig(v.normalizedDebt) * globalDebtIndex / DEBT_INDEX_PRECISION;
+    const base = actual + toBig(v.pendingDebt);
+    const thr = toBig(v.thresholdLamportsPerWsxmr);
+    const cap = toBig(v.maxMintWsxmr); // 0 = uncapped
+    let lo = 0n, hi = cap > 0n ? cap : 10n ** 15n;
+    while (lo < hi) {
+        const mid = (lo + hi + 1n) / 2n;
+        if (availClamped >= mintRequiredLamports(mid, base, thr)) lo = mid; else hi = mid - 1n;
+    }
+    return { maxWsxmrAtomic: lo, available: availClamped, threshold: thr, baseDebt: base };
+}
+
+// XMR float → wsXMR atomic (xmr_amount / 1e4, same as the program).
+const xmrToWsxmrAtomic = (xmrFloat) => BigInt(Math.round(xmrFloat * 1e12)) / 10_000n;
+
+// ── State ───────────────────────────────────────────────────────────────────
+let wallet = null;            // Phantom provider
+// Wallet detection: prefer Phantom's namespaced provider, then any injected
+// Solana wallet (Brave Wallet, Solflare, etc. can claim window.solana).
+// A usable provider needs connect + signTransaction + a publicKey.
+const getSolanaProvider = () => {
+    const candidates = [window.phantom?.solana, window.solana];
+    return candidates.find((p) =>
+        p && typeof p.connect === 'function' && typeof p.signTransaction === 'function'
+    ) || null;
+};
+const isPhantom = (p) => !!(p && (p.isPhantom || window.phantom?.solana === p));
+let myVault = null;           // { pda, account } — currently selected vault
+let selectedVaultStr = null;  // vault PDA string shared by all tabs
+let lpServer = localStorage.getItem('wrapsynth-sol-lp-server')
+    || getActiveChain()?.solana?.lpServer || 'http://localhost:3002';
+let manifestVaults = [];      // vault PDAs declared in deployment.solana.json
+const mintState = {};         // idHex → { secret, pda, id, revealed?, req? }
+const burnState = {};         // idHex → { secret, pda, id, confirmed? }
+let xmrUsd = 0;
+let solLamports = 0n, wsxmrAtomic = 0n; // cached for funding checklist
+
+// Solana analogue of fundingGuide.js — per-panel "are you funded?" checklist.
+function renderSolFunding(mode) {
+    const coll = myVault?.account;
+    const griefSol = coll ? Number(toBig(coll.mintGriefingDeposit)) / 1e9 : null;
+    const needSolMint = (griefSol ?? 0) + 0.01; // griefing deposit + gas buffer
+    const rows = mode === 'mint' ? [
+        [`SOL — gas + griefing deposit (~${griefSol != null ? griefSol.toFixed(4) : '…'} SOL)`,
+            wallet ? Number(solLamports) / 1e9 >= needSolMint : null],
+        ['XMR — in your Monero wallet; sent to the LP deposit address after initiating', null],
+    ] : [
+        ['wsXMR — the amount you want to burn (balance above)', wallet ? wsxmrAtomic > 0n : null],
+        ['SOL — gas for the burn request', wallet ? solLamports > 2_000_000n : null],
+    ];
+    for (const el of document.querySelectorAll(`[data-sol-funding="${mode}"]`)) {
+        el.innerHTML = `<div style="font-size:12.5px;color:var(--muted);line-height:1.7">
+          <span style="font-weight:700;color:var(--text)">Funded for Solana ${cfg.raw.cluster || 'devnet'}?</span><br>
+          ${rows.map(([t, ok]) => `<div>${ok == null ? '·' : ok ? '✓' : '✗'} ${t}</div>`).join('')}
+        </div>`;
+    }
+}
+
+// ── Workspace DOM ───────────────────────────────────────────────────────────
+const VAULT_PICKER = (idp) => `
+  <div class="vault-picker" id="${idp}-picker">
+    <div class="vp-selected" id="${idp}-vp-selected">
+      <span class="vp-dot" style="background:var(--muted)"></span>
+      <span class="vp-addr">Loading vaults…</span>
+      <span class="vp-cr"></span>
+      <span class="vp-chev"><svg viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg></span>
+    </div>
+    <div class="vp-list" id="${idp}-vp-list"></div>
+  </div>`;
+
+function buildWorkspace() {
+    // Hide the EVM tabs + panels; the Solana workspace takes over the card.
+    const card = document.querySelector('.card');
+    if (!card) return null;
+    card.querySelectorAll('.tabs, .body.panel').forEach((el) => el.classList.add('hidden'));
+
+    const panel = document.createElement('div');
+    panel.id = 'solana-panel';
+    panel.className = 'body panel';
+    panel.innerHTML = `
+      <div class="label-row" style="margin-bottom:4px">
+        <span>Solana ${cfg.raw.cluster || 'devnet'} · wsXMR backed by SOL</span>
+        <span class="badge" style="font-size:11px;color:var(--warning,#f5a623)">devnet</span>
+      </div>
+
+      <div id="sol-connect-prompt" class="hidden" style="text-align:center;padding:26px 10px">
+        <p style="color:var(--muted);margin-bottom:14px">Connect Phantom (set to <b>devnet</b>) to mint and burn wsXMR on Solana.</p>
+        <button class="cta" id="sol-connect-phantom">Connect Phantom</button>
+      </div>
+
+      <div id="sol-workspace">
+        <div class="label-row" style="margin-top:2px">
+          <span class="bal" id="sol-status" style="font-size:11px"></span>
+        </div>
+
+        <div class="tabs" id="sol-tabs" style="margin-top:6px">
+          <button class="tab active" data-sol-tab="mint">Mint</button>
+          <button class="tab" data-sol-tab="burn">Burn</button>
+          <button class="tab" data-sol-tab="colp">Co-LP</button>
+          <button class="tab" data-sol-tab="lp">Vaults</button>
+        </div>
+
+        <!-- MINT PANEL -->
+        <div class="body panel" id="sol-panel-mint" data-sol-panel="mint">
+          <div class="label-row"><span>You send</span><span class="bal" id="sol-mint-xmr-bal">XMR balance: n/a</span></div>
+          <div class="field">
+            <input id="sol-mint-amount" inputmode="decimal" placeholder="0.0" />
+            <span class="asset"><img src="${XMR_ICON}" alt="XMR" style="width:20px;height:20px;margin-right:6px">XMR</span>
+          </div>
+          <div class="usd-equiv" id="sol-mint-usd"></div>
+          <div class="swap-mid"><div class="swap-ic">↓</div></div>
+          <div class="label-row"><span>You receive</span><span id="sol-mint-rate">Select a vault</span></div>
+          <div class="field">
+            <input id="sol-mint-receive" placeholder="0.0" readonly />
+            <span class="asset"><img src="${WSXMR_ICON}" alt="wsXMR" style="width:20px;height:20px;margin-right:6px">wsXMR</span>
+          </div>
+
+          <div class="meta" style="margin-top:14px">
+            <div class="r"><span>LP Vault</span>${VAULT_PICKER('sol-mint')}</div>
+            <div class="r"><span>Vault capacity</span><b id="sol-mint-capacity">—</b></div>
+            <div class="r"><span id="sol-mint-fee-label">LP mint fee</span><b id="sol-mint-fee">—</b></div>
+            <div class="r"><span>LP timeout window</span><b id="sol-mint-timeout">—</b></div>
+            <div class="r"><span>Backing collateral</span><b id="sol-mint-backing">—</b></div>
+          </div>
+
+          <div id="sol-mint-lp-detail" class="lp-detail hidden">
+            <div class="lp-detail-toggle" id="sol-mint-lp-detail-toggle">
+              <span class="chev"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span>
+              <span>LP Details</span>
+            </div>
+            <div class="lp-detail-body">
+              <div class="lp-detail-top">
+                <div class="lp-detail-stats" style="width:100%">
+                  <div class="lp-stat-row"><span>Collateral</span><b id="sol-lp-collateral">—</b></div>
+                  <div class="lp-stat-row"><span>Total debt</span><b id="sol-lp-debt">—</b></div>
+                  <div class="lp-stat-row"><span>Pending debt</span><b id="sol-lp-pending">—</b></div>
+                  <div class="lp-stat-row"><span>Mint capacity</span><b id="sol-lp-capacity">—</b></div>
+                  <div class="lp-stat-row"><span>Griefing deposit</span><b id="sol-lp-griefing">—</b></div>
+                  <div class="lp-stat-row"><span>Threshold</span><b id="sol-lp-threshold">—</b></div>
+                  <div class="lp-stat-row"><span>LP address</span><a id="sol-lp-address-link" href="#" target="_blank" rel="noopener">Explorer ↗</a></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div id="sol-mint-funding" data-sol-funding="mint" style="margin:10px 0"></div>
+          <div style="font-size:12px;color:var(--muted);text-align:center;margin:6px 0 2px">
+            Pair: <b style="color:var(--text)">wsXMR ⇄ wSOL</b> — wrapped SOL backing wsXMR at the LP's declared threshold.
+            You send XMR to the LP's deposit address after initiating.
+          </div>
+          <button class="cta" id="sol-start-mint" disabled>Enter an amount</button>
+
+          <div id="sol-mint-progress" class="stepper">
+            <div class="steps">
+              <div class="step" data-s="0"><div class="bar"></div><div class="t">Initiate<br>+ griefing deposit</div></div>
+              <div class="step" data-s="1"><div class="bar"></div><div class="t">Send XMR<br>to deposit address</div></div>
+              <div class="step" data-s="2"><div class="bar"></div><div class="t">LP confirms<br>receipt</div></div>
+              <div class="step" data-s="3"><div class="bar"></div><div class="t">Finalize<br>reveal secret</div></div>
+            </div>
+            <div class="step-note" id="sol-mint-step-note"><span class="k" id="sol-mint-step-num">01</span><span id="sol-mint-step-text"></span></div>
+            <div id="sol-mint-deadline" class="hidden" style="margin:12px 0;padding:12px;background:var(--warning-bg);border:1px solid var(--warning-border);border-radius:8px;font-size:13px">
+              <div id="sol-mint-time-remaining"></div>
+            </div>
+            <div id="sol-mint-deposit" class="hidden" style="margin:12px 0">
+              <canvas id="sol-mint-qr" style="display:none;margin:16px auto;width:200px;height:200px;background:#fff;border-radius:8px;padding:8px"></canvas>
+              <div id="sol-deposit-addrbox" style="display:none;margin:12px 0;padding:12px;background:var(--input);border:1px solid var(--line);border-radius:8px"></div>
+              <div id="sol-deposit-amount" style="display:none;margin:8px 0;text-align:center;font-size:14px;color:var(--teal);font-weight:600"></div>
+              <button class="cta" id="sol-confirm-sent" style="width:100%;margin-top:12px;display:none">I've sent the XMR</button>
+            </div>
+            <div id="sol-mint-claim-row" class="hidden" style="margin-top:12px">
+              <button class="cta" id="sol-mint-claim" style="width:100%">Reveal secret &amp; claim wsXMR</button>
+              <div class="usd-equiv" style="margin-top:8px">One signature — revealSecret and finalizeMint execute atomically in a single transaction.</div>
+            </div>
+            <div id="sol-mint-cancel-row" class="hidden" style="margin-top:10px;text-align:center">
+              <button class="reset" id="sol-cancel-mint">↺ Cancel expired mint</button>
+            </div>
+            <button class="reset" id="sol-reset-mint">↺ Cancel &amp; reset</button>
+          </div>
+        </div>
+
+        <!-- BURN PANEL -->
+        <div class="body panel hidden" id="sol-panel-burn" data-sol-panel="burn">
+          <div class="label-row"><span>You burn</span><span class="bal" id="sol-burn-balance">Balance: -- wsXMR</span></div>
+          <div class="field">
+            <input id="sol-burn-amount" inputmode="decimal" placeholder="0.0" />
+            <span class="asset"><img src="${WSXMR_ICON}" alt="wsXMR" style="width:20px;height:20px;margin-right:6px">wsXMR</span>
+          </div>
+          <div class="pct-row">
+            <button class="percentage-btn" data-sol-pct="25">25%</button>
+            <button class="percentage-btn" data-sol-pct="50">50%</button>
+            <button class="percentage-btn" data-sol-pct="100">MAX</button>
+            <span id="sol-burn-pct-feedback"></span>
+            <span class="usd-equiv" id="sol-burn-usd"></span>
+          </div>
+          <div class="swap-mid"><div class="swap-ic">↓</div></div>
+          <div class="label-row"><span>You receive</span><span id="sol-burn-rate">Select a vault</span></div>
+          <div class="field">
+            <input id="sol-burn-receive" placeholder="0.0" readonly />
+            <span class="asset"><img src="${XMR_ICON}" alt="XMR" style="width:20px;height:20px;margin-right:6px">XMR</span>
+          </div>
+
+          <div class="meta" style="margin-top:14px">
+            <div class="r"><span>LP Vault</span>${VAULT_PICKER('sol-burn')}</div>
+            <div class="r"><span id="sol-burn-fee-label">Reward rate</span><b id="sol-burn-reward">—</b></div>
+            <div class="r"><span>Min burn amount</span><b id="sol-burn-min">—</b></div>
+            <div class="r"><span>LP timeout window</span><b id="sol-burn-timeout">—</b></div>
+          </div>
+
+          <div id="sol-burn-funding" data-sol-funding="burn" style="margin:10px 0"></div>
+          <div style="font-size:12px;color:var(--muted);text-align:center;margin:6px 0 2px">
+            Pair: <b style="color:var(--text)">wsXMR ⇄ wSOL</b> — the LP sends XMR to the shared deposit address in your request; you confirm receipt on-chain, then claim the burn reward.
+          </div>
+          <button class="cta" id="sol-start-burn" disabled>Enter an amount</button>
+
+          <div id="sol-burn-progress" class="stepper">
+            <div class="steps">
+              <div class="step" data-s="0"><div class="bar"></div><div class="t">Request burn<br>lock wsXMR</div></div>
+              <div class="step" data-s="1"><div class="bar"></div><div class="t">LP sends<br>XMR to you</div></div>
+              <div class="step" data-s="2"><div class="bar"></div><div class="t">Confirm receipt<br>on-chain</div></div>
+              <div class="step" data-s="3"><div class="bar"></div><div class="t">LP finalizes<br>reveal secret</div></div>
+              <div class="step" data-s="4"><div class="bar"></div><div class="t">Claim reward<br>from returns</div></div>
+            </div>
+            <div class="step-note" id="sol-burn-step-note"><span class="k" id="sol-burn-step-num">01</span><span id="sol-burn-step-text"></span></div>
+            <div id="sol-burn-verify" class="hidden" style="margin:12px 0;padding:12px;border:1px solid var(--line-2);border-radius:8px;font-size:13px">
+              <div class="label-row"><span>Waiting for LP XMR payment</span></div>
+              <div style="color:var(--muted);margin-top:6px">The LP broadcasts XMR to the shared address in your request, then posts the tx hash on-chain. This panel updates automatically — verify the incoming XMR yourself before confirming.</div>
+            </div>
+            <div id="sol-burn-abort-row" class="hidden" style="margin-top:10px;text-align:center">
+              <button class="reset" id="sol-abort-burn">↺ Abort burn request</button>
+            </div>
+            <button class="reset" id="sol-reset-burn">↺ Cancel &amp; reset</button>
+          </div>
+        </div>
+
+        <!-- CO-LP PANEL -->
+        <div class="body panel hidden" id="sol-panel-colp" data-sol-panel="colp">
+          <div style="padding:0 4px">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
+              <h3 style="font-family:'Plus Jakarta Sans';font-size:15px;font-weight:600">Your Co-LP Positions</h3>
+              <button class="cta ghost" id="sol-colp-refresh" style="padding:6px 10px;font-size:13px">↻ Refresh</button>
+            </div>
+            <div id="sol-colp-pending" class="hidden">
+              <span>Pending returns: <b id="sol-colp-pending-amt"></b></span>
+              <button class="cta ghost" id="sol-colp-withdraw">Withdraw</button>
+            </div>
+            <div id="sol-colp-positions" style="margin-bottom:20px">
+              <div style="text-align:center;padding:20px;color:var(--muted);font-size:13px">Connect wallet to see positions</div>
+            </div>
+
+            <h3 style="font-family:'Plus Jakarta Sans';font-size:15px;font-weight:600;margin:20px 0 12px">Open New Position</h3>
+            <div class="label-row"><span>Your wsXMR Balance</span><span id="sol-colp-balance">--</span></div>
+            <div class="addr-field" style="margin-top:10px">
+              <input id="sol-colp-amount" type="number" step="0.0001" placeholder="wsXMR amount to provide" />
+            </div>
+            <div class="pct-row">
+              <button class="colp-percentage-btn" data-sol-colp-pct="25">25%</button>
+              <button class="colp-percentage-btn" data-sol-colp-pct="50">50%</button>
+              <button class="colp-percentage-btn" data-sol-colp-pct="100">MAX</button>
+            </div>
+            <button class="cta" id="sol-colp-open" disabled>Open Co-LP Position</button>
+            <div id="sol-colp-status" style="display:none;margin-top:10px;padding:10px 12px;border:1px solid var(--line-2);border-radius:8px;font-size:13px;color:var(--muted);line-height:1.5"></div>
+            <p style="margin-top:14px;font-size:12px;color:var(--muted)">
+              Co-LP on Solana routes through an Orca Whirlpool (wSOL/wsXMR) which is not yet
+              deployed on devnet — opening positions is disabled until the pool exists.
+              Position discovery and management will activate once it does.
+            </p>
+          </div>
+        </div>
+
+        <!-- VAULTS (LP) PANEL -->
+        <div class="body panel hidden" id="sol-panel-lp" data-sol-panel="lp">
+          <div class="vault-head">
+            <h3>LP Vaults</h3>
+            <button class="mini" id="sol-new-vault">+ Create Vault</button>
+          </div>
+          <div id="sol-lp-vaults" class="vault-grid">
+            <div style="text-align:center;padding:20px;color:var(--muted);font-size:13px">Loading…</div>
+          </div>
+          <div id="sol-lp-manage" class="hidden" style="margin-top:20px;padding-top:16px;border-top:1px solid var(--line-2)">
+            <h3 style="font-family:'Plus Jakarta Sans';font-size:14px;font-weight:600;margin-bottom:12px">Manage your vault</h3>
+            <div class="meta" id="sol-lp-own-stats" style="margin-bottom:12px"></div>
+            <div class="label-row"><span>Deposit collateral (SOL)</span></div>
+            <div class="addr-field" style="display:flex;gap:8px">
+              <input id="sol-lp-deposit-amt" inputmode="decimal" placeholder="0.0" />
+              <button class="mini" id="sol-lp-deposit-max" type="button">MAX free</button>
+            </div>
+            <button class="cta ghost" id="sol-lp-deposit-btn" style="margin-top:8px">Deposit</button>
+            <div class="label-row" style="margin-top:14px"><span>Withdraw collateral (SOL)</span></div>
+            <div class="addr-field" style="display:flex;gap:8px">
+              <input id="sol-lp-withdraw-amt" inputmode="decimal" placeholder="0.0" />
+              <button class="mini" id="sol-lp-withdraw-max" type="button">MAX free</button>
+            </div>
+            <button class="cta ghost" id="sol-lp-withdraw-btn" style="margin-top:8px">Withdraw</button>
+            <h3 style="font-family:'Plus Jakarta Sans';font-size:14px;font-weight:600;margin:20px 0 10px">Vault config</h3>
+            <div class="meta">
+              <div class="r"><span>Threshold (lamports / 1e8 wsXMR)</span><input id="sol-cfg-threshold" style="width:130px;background:var(--bg2,#1a1f2a);border:1px solid var(--line-2);border-radius:6px;color:inherit;padding:4px 8px;font-size:12px" /></div>
+              <div class="r"><span>Max mint (wsXMR)</span><input id="sol-cfg-maxmint" style="width:130px;background:var(--bg2,#1a1f2a);border:1px solid var(--line-2);border-radius:6px;color:inherit;padding:4px 8px;font-size:12px" /></div>
+              <div class="r"><span>Min burn (wsXMR)</span><input id="sol-cfg-minburn" style="width:130px;background:var(--bg2,#1a1f2a);border:1px solid var(--line-2);border-radius:6px;color:inherit;padding:4px 8px;font-size:12px" /></div>
+              <div class="r"><span>Mint timeout (s)</span><input id="sol-cfg-minttimeout" style="width:130px;background:var(--bg2,#1a1f2a);border:1px solid var(--line-2);border-radius:6px;color:inherit;padding:4px 8px;font-size:12px" /></div>
+              <div class="r"><span>Burn timeout (s)</span><input id="sol-cfg-burntimeout" style="width:130px;background:var(--bg2,#1a1f2a);border:1px solid var(--line-2);border-radius:6px;color:inherit;padding:4px 8px;font-size:12px" /></div>
+              <div class="r"><span>Griefing deposit (lamports)</span><input id="sol-cfg-griefing" style="width:130px;background:var(--bg2,#1a1f2a);border:1px solid var(--line-2);border-radius:6px;color:inherit;padding:4px 8px;font-size:12px" /></div>
+            </div>
+            <button class="cta ghost" id="sol-cfg-save" style="margin-top:10px">Save config</button>
+          </div>
+        </div>
+
+        <h3 style="font-family:'Plus Jakarta Sans';font-size:14px;font-weight:600;margin:22px 0 8px">Request history</h3>
+        <table style="width:100%;font-size:12.5px;border-collapse:collapse">
+          <thead><tr style="color:var(--muted);text-align:left">
+            <th style="padding:4px 6px">Type</th><th style="padding:4px 6px">Amount</th>
+            <th style="padding:4px 6px">Status</th><th style="padding:4px 6px">ID</th>
+          </tr></thead>
+          <tbody id="sol-history"><tr><td colspan="4" style="color:var(--muted);padding:8px 6px">Connect wallet…</td></tr></tbody>
+        </table>
+
+        <h3 style="font-family:'Plus Jakarta Sans';font-size:14px;font-weight:600;margin:18px 0 8px">Log</h3>
+        <pre id="sol-log" style="background:var(--bg2,#1a1f2a);border:1px solid var(--line-2);border-radius:8px;padding:10px;font-size:11.5px;max-height:180px;overflow:auto;white-space:pre-wrap;color:var(--muted)"></pre>
+      </div>
+    `;
+    const panels = card.querySelectorAll('.body.panel:not(#solana-panel)');
+    card.insertBefore(panel, panels[panels.length - 1]?.nextSibling || null);
+    return panel;
+}
+
+// ── Helpers ─────────────────────────────────────────────────────────────────
+const log = (msg) => {
+    console.log('[solana]', msg);
+    const el = $('sol-log');
+    if (!el) return;
+    el.textContent += `[${new Date().toLocaleTimeString()}] ${msg}\n`;
+    el.scrollTop = el.scrollHeight;
+};
+const setStatus = (t) => { const el = $('sol-status'); if (el) el.textContent = t; };
+const explorerUrl = (kind, addr) =>
+    `${getActiveChain()?.explorer}/${kind}/${addr}?cluster=${cfg.raw.cluster || 'devnet'}`;
+
+const ataOf = (mint, owner) =>
+    getAssociatedTokenAddressSync(mint, owner, true, TOKEN_2022_PROGRAM_ID);
+const tokenBal = async (ata) =>
+    getAccount(conn, ata, undefined, TOKEN_2022_PROGRAM_ID)
+        .then((a) => BigInt(a.amount.toString())).catch(() => 0n);
+
+async function ensureAta(mint, owner, tokenProgram = TOKEN_2022_PROGRAM_ID) {
+    const ata = getAssociatedTokenAddressSync(mint, owner, true, tokenProgram);
+    if (!(await conn.getAccountInfo(ata))) {
+        const tx = new Transaction().add(createAssociatedTokenAccountInstruction(
+            wallet.publicKey, ata, owner, mint, tokenProgram));
+        tx.feePayer = wallet.publicKey;
+        tx.recentBlockhash = (await conn.getLatestBlockhash('confirmed')).blockhash;
+        const sig = await conn.sendRawTransaction((await wallet.signTransaction(tx)).serialize());
+        await confirm(sig);
+    }
+    return ata;
+}
+
+// Stepper — same .cur/.done classes the EVM flow uses.
+function setStep(prefix, idx, note) {
+    const wrap = $(prefix + '-progress');
+    if (!wrap) return;
+    wrap.classList.add('show');
+    wrap.querySelectorAll('.step').forEach((el, i) => {
+        el.classList.toggle('cur', i === idx);
+        el.classList.toggle('done', i < idx);
+    });
+    const num = $(prefix + '-step-num');
+    const txt = $(prefix + '-step-text');
+    if (num) num.textContent = String(idx + 1).padStart(2, '0');
+    if (txt) txt.textContent = note || '';
+}
+function hideStep(prefix) {
+    const wrap = $(prefix + '-progress');
+    if (wrap) wrap.classList.remove('show');
+}
+
+async function generateQr(canvas, data) {
+    try {
+        const QRCode = await import('https://cdn.jsdelivr.net/npm/qrcode@1.5.3/+esm');
+        await QRCode.toCanvas(canvas, data, { width: 180, margin: 1, color: { dark: '#000', light: '#fff' } });
+    } catch (e) { log('qr generation failed: ' + e.message); }
+}
+
+async function probeLpServerVaults() {
+    // Vault discovery without getProgramAccounts: manifest-declared vaults
+    // first, then the LP server's /health as a fallback hint only.
+    try {
+        const d = await loadDeployment('solana');
+        manifestVaults = (d?.vaults || []).filter(Boolean);
+    } catch {}
+    try {
+        const h = await (await fetch(`${lpServer}/health`, { signal: AbortSignal.timeout(4000) })).json();
+        if (h?.vault && !manifestVaults.includes(h.vault)) manifestVaults.push(h.vault);
+    } catch {}
+    return manifestVaults;
+}
+
+// Warn when the connected cluster isn't the one this deployment targets —
+// the #1 cause of "connected but nothing loads" (Phantom defaults to mainnet).
+async function checkCluster() {
+    try {
+        const gh = await conn.getGenesisHash();
+        const want = cfg.raw.cluster === 'devnet' ? DEVNET_GENESIS : null;
+        if (want && gh !== want) {
+            log('WARNING: RPC cluster is not devnet — switch Phantom to devnet');
+            setStatus('wrong cluster — set Phantom to devnet');
+        } else {
+            log(`cluster ok (${cfg.raw.cluster})`);
+        }
+    } catch (e) { log('cluster check failed: ' + e.message); }
+}
+
+// ── Vault + balances ────────────────────────────────────────────────────────
+// getProgramAccounts (listVaults) is heavily rate-limited on the public
+// devnet RPC — prefer single-account fetches of known vault PDAs and only
+// fall back to a full scan when we don't know any vault PDA.
+async function fetchVaultByPda(pdaStr) {
+    try {
+        const pda = new PublicKey(pdaStr);
+        // Existence pre-check: a missing vault PDA must NOT go through
+        // fetchRetry — Anchor throws immediately and 8×3s retries made vault
+        // loading take ~20s for wallets with no vault of their own.
+        if (!(await conn.getAccountInfo(pda))) return null;
+        const account = await fetchRetry(() => program.account.vault.fetch(pda), 3, 1200);
+        return { publicKey: pda, account };
+    } catch { return null; }
+}
+
+async function discoverVaults() {
+    const known = [...new Set(manifestVaults)];
+    if (!known.length) await probeLpServerVaults();
+    known.push(...manifestVaults);
+    if (wallet) {
+        const own = vaultPda(wallet.publicKey).toBase58();
+        if (!known.includes(own)) known.push(own);
+    }
+    const uniq = [...new Set(known)];
+    // Parallel fetches — vault count is small (manifest + own), sequential
+    // awaits added needless latency on top of RPC round-trips.
+    const out = (await Promise.all(uniq.map(fetchVaultByPda))).filter(Boolean);
+    if (!out.length) {
+        try {
+            return await listVaults();
+        } catch (e) {
+            log('vault discovery failed (RPC rate limit?): ' + e.message);
+            return [];
+        }
+    }
+    return out;
+}
+
+function vaultLabel({ publicKey: pda, account: v }) {
+    const own = wallet && v.lpAddress?.equals?.(wallet.publicKey);
+    return `${short(pda.toBase58(), 6)} · ${fmtSol(v.collateralAmount)} SOL · debt ${fmtWsxmr(v.normalizedDebt)}` +
+        (own ? '  [yours]' : '');
+}
+
+async function refreshVaults() {
+    setStatus('loading vaults…');
+    await loadGlobalState();
+    const vaults = await discoverVaults();
+    vaultsCache = vaults;
+    if (!vaults.length) {
+        for (const p of PICKER_PREFIXES) {
+            const vp = $(`${p}-vp-selected .vp-addr`);
+            if (vp) vp.textContent = 'No vaults found — retry?';
+        }
+        setStatus('no vaults');
+        renderLpPanel([]);
+        return;
+    }
+    setStatus('—');
+    // Persist selection; default to the first manifest/LP vault.
+    const pdaStrs = vaults.map((v) => v.publicKey.toBase58());
+    if (!selectedVaultStr || !pdaStrs.includes(selectedVaultStr)) {
+        selectedVaultStr = pdaStrs[0];
+    }
+    // Per-panel pickers (mint + burn) all mirror the shared selection.
+    for (const p of PICKER_PREFIXES) {
+        const list = $(`${p}-vp-list`);
+        if (!list) continue;
+        list.innerHTML = '';
+        for (const entry of vaults) {
+            const row = document.createElement('div');
+            row.dataset.vault = entry.publicKey.toBase58();
+            row.style.cssText = 'padding:8px 10px;border-radius:8px;cursor:pointer;font-size:12.5px' +
+                (entry.publicKey.toBase58() === selectedVaultStr ? ';background:var(--bg2,#1a1f2a);font-weight:600' : '');
+            row.textContent = vaultLabel(entry);
+            row.onclick = () => { selectedVaultStr = entry.publicKey.toBase58(); refreshVault(); renderVaultPicker(); renderLpPanel(vaultsCache); };
+            list.appendChild(row);
+        }
+    }
+    await refreshVault();
+    renderVaultPicker();
+    renderLpPanel(vaults);
+}
+
+const PICKER_PREFIXES = ['sol-mint', 'sol-burn'];
+
+function renderVaultPicker() {
+    const entry = vaultsCache.find((v) => v.publicKey.toBase58() === selectedVaultStr);
+    const label = entry ? vaultLabel(entry) : (selectedVaultStr ? short(selectedVaultStr, 8) : 'No vaults');
+    for (const p of PICKER_PREFIXES) {
+        const vp = $(`${p}-vp-selected`);
+        if (!vp) continue;
+        const addr = vp.querySelector('.vp-addr');
+        if (addr) addr.textContent = label;
+        const cr = vp.querySelector('.vp-cr');
+        if (cr) cr.textContent = '';
+    }
+}
+let vaultsCache = [];
+
+async function refreshVault() {
+    if (!selectedVaultStr) return;
+    const pda = new PublicKey(selectedVaultStr);
+    const v = await program.account.vault.fetch(pda).catch(() => null);
+    if (!v) return;
+    myVault = { pda, account: v };
+    const coll = fmtSol(v.collateralAmount);
+    const debt = fmtWsxmr(v.normalizedDebt);
+    const pend = fmtWsxmr(v.pendingDebt);
+    const fee = Number(v.mintFeeBps) / 100;
+    const rwd = Number(v.burnRewardBps) / 100;
+    const timeout = Number(v.mintTimeoutSeconds?.toString?.() ?? v.mintTimeoutSeconds);
+    const cap = mintCapacity(v);
+    // EVM parity: timeout shows as hours + "slash protected"; backing shows
+    // collateral symbol + coverage % (free collateral vs debt at threshold).
+    const fmtTimeout = (sec) => {
+        const s = Number(sec?.toString?.() ?? sec ?? 0);
+        return s >= 3600 ? `${(s / 3600).toFixed(1)}h · slash protected` : `${Math.round(s / 60)}m · slash protected`;
+    };
+    const baseReq = cap.baseDebt * cap.threshold / WSXMR_UNIT;
+    const coverage = baseReq > 0n ? Number(cap.available) / Number(baseReq) * 100 : null;
+    // Per-tab meta rows
+    const set = (id, t) => { const el = $(id); if (el) el.textContent = t; };
+    set('sol-mint-fee', `${fee}%`);
+    set('sol-mint-timeout', fmtTimeout(v.mintTimeoutSeconds));
+    set('sol-mint-backing', coverage != null ? `${coll} SOL · ${coverage.toFixed(0)}%` : `${coll} SOL`);
+    set('sol-burn-reward', `${rwd}%`);
+    set('sol-burn-min', `${fmtWsxmr(v.minBurnAmount)} wsXMR`);
+    set('sol-burn-timeout', fmtTimeout(v.burnTimeoutSeconds));
+    // LP detail block
+    const lpColl = $('sol-lp-collateral'); if (lpColl) lpColl.textContent = `${coll} SOL`;
+    const lpDebt = $('sol-lp-debt'); if (lpDebt) lpDebt.textContent = `${debt} wsXMR`;
+    const lpPend = $('sol-lp-pending'); if (lpPend) lpPend.textContent = `${pend} wsXMR`;
+    const capStr = `${(Number(cap.maxWsxmrAtomic) / 1e8).toFixed(4)} XMR`;
+    const lpCap = $('sol-lp-capacity');
+    if (lpCap) lpCap.textContent = capStr;
+    const mCap = $('sol-mint-capacity');
+    if (mCap) mCap.textContent = capStr;
+    const lpGrief = $('sol-lp-griefing'); if (lpGrief) lpGrief.textContent = `${fmtSol(v.mintGriefingDeposit)} SOL`;
+    const lpThr = $('sol-lp-threshold'); if (lpThr) lpThr.textContent = `${fmtSol(v.thresholdLamportsPerWsxmr)} SOL/1e8wsXMR`;
+    const lpLink = $('sol-lp-address-link');
+    if (lpLink && v.lpAddress) { lpLink.textContent = short(v.lpAddress.toBase58(), 8); lpLink.href = explorerUrl('address', v.lpAddress.toBase58()); }
+    renderVaultPicker();
+    updateMintEstimate();
+    updateBurnEstimate();
+    updateActionButtons();
+    renderLpPanel(vaultsCache);
+}
+
+async function refreshAll() {
+    if (!wallet) return;
+    await loadGlobalState().catch(() => {});
+    await refreshVaults().catch((e) => log('vault refresh failed: ' + e.message));
+    const [sol, wsxmr] = await Promise.all([
+        conn.getBalance(wallet.publicKey),
+        tokenBal(ataOf(cfg.wsxmrMint, wallet.publicKey)),
+    ]);
+    solLamports = BigInt(sol); wsxmrAtomic = wsxmr;
+    renderSolFunding('mint');
+    renderSolFunding('burn');
+    const hdrBal = $('user-balance');
+    if (hdrBal) hdrBal.textContent = `${fmtWsxmr(wsxmr)} wsXMR`;
+    const bb = $('sol-burn-balance');
+    if (bb) bb.textContent = `Balance: ${fmtWsxmr(wsxmr)} wsXMR`;
+    const cb = $('sol-colp-balance');
+    if (cb) cb.textContent = fmtWsxmr(wsxmr) + ' wsXMR';
+    const pr = pendingReturns(wallet.publicKey);
+    const prAcc = await program.account.pendingReturns.fetch(pr).catch(() => null);
+    const hasCol = prAcc ? BigInt(prAcc.collateralAmount.toString()) > 0n : false;
+    const hasSol = prAcc ? BigInt(prAcc.solAmount.toString()) > 0n : false;
+    const amt = prAcc ? `${fmtSol(prAcc.solAmount)} SOL · ${fmtSol(prAcc.collateralAmount)} collateral` : 'none';
+    const pel = $('sol-pending'); if (pel) pel.textContent = amt;
+    const cpa = $('sol-colp-pending-amt'); if (cpa) cpa.textContent = amt;
+    $('sol-colp-pending')?.classList.toggle('hidden', !(hasCol || hasSol));
+    $('sol-withdraw')?.classList.toggle('hidden', !(hasCol || hasSol));
+    $('withdraw-returns-btn')?.classList.toggle('hidden', !(hasCol || hasSol));
+}
+
+// ── Wallet chrome ───────────────────────────────────────────────────────────
+function setWalletChrome() {
+    const connected = !!wallet;
+    // Workspace stays visible pre-connect (vault reads are permissionless);
+    // action buttons stay disabled until a wallet is attached.
+    $('sol-connect-prompt')?.classList.toggle('hidden', connected);
+    const cw = $('connect-wallet');
+    const ci = $('connected-info');
+    const dw = $('disconnect-wallet');
+    const addr = wallet ? wallet.publicKey.toBase58() : '';
+    if (cw) { cw.classList.toggle('hidden', connected); cw.textContent = 'Connect wallet'; }
+    if (ci) {
+        ci.classList.toggle('hidden', !connected);
+        const ua = $('user-address'); if (ua) ua.textContent = short(addr, 6);
+        const ub = $('user-balance'); if (ub) ub.textContent = '…';
+    }
+    if (dw) dw.classList.toggle('hidden', !connected);
+}
+
+async function connectPhantom() {
+    const prov = getSolanaProvider();
+    const provName = prov ? (isPhantom(prov) ? 'Phantom' : (prov.isPhantom ? 'phantom?' : (prov.constructor?.name || 'solana wallet'))) : 'NONE';
+    log(`connect clicked — provider: ${provName}`);
+    setStatus('connecting…');
+    if (!prov) {
+        log('No Solana wallet detected — install Phantom and set the network to devnet');
+        const prompt = $('sol-connect-prompt');
+        if (prompt) {
+            prompt.innerHTML = `
+              <p style="color:var(--warning,#f5a623);margin-bottom:10px">
+                No Solana wallet detected in this browser.
+              </p>
+              <p style="color:var(--muted);font-size:13px;margin-bottom:14px">
+                Install <a href="https://phantom.com" target="_blank" rel="noopener" style="color:var(--teal)">Phantom</a>,
+                set its network to <b>Devnet</b>, then reload this page.
+                (Brave: check brave://wallet is off or that Phantom has site access on localhost.)
+              </p>
+              <button class="cta" id="sol-connect-phantom">Check again</button>`;
+            $('sol-connect-phantom')?.addEventListener('click', connectPhantom);
+        }
+        window.open('https://phantom.com', '_blank');
+        setStatus('no wallet detected');
+        return;
+    }
+    try {
+        // Some injected providers hang connect() forever when their popup
+        // can't render — cap the wait so the UI doesn't stick on "Connecting…".
+        const resp = await Promise.race([
+            prov.connect(),
+            new Promise((_, rej) => setTimeout(() => rej(new Error('connect timed out — wallet popup never appeared?')), 90000)),
+        ]);
+        wallet = prov;
+        attachWallet(wallet);
+        log(`connected ${wallet.publicKey.toBase58()} via ${isPhantom(prov) ? "Phantom" : "solana wallet"}`);
+        setWalletChrome();
+        checkCluster();
+        await refreshAll().catch((e) => log('refresh failed: ' + e.message));
+        resumeTracked();
+        watchHistory();
+        refreshColpPositions();
+    } catch (e) {
+        log('connect failed: ' + e.message);
+    }
+}
+
+async function disconnectPhantom() {
+    try { await getSolanaProvider()?.disconnect(); } catch {}
+    wallet = null;
+    setWalletChrome();
+    const tb = $('sol-history');
+    if (tb) tb.innerHTML = '<tr><td colspan="4" style="color:var(--muted);padding:8px 6px">Connect wallet…</td></tr>';
+    log('disconnected');
+}
+
+// ── Tabs ────────────────────────────────────────────────────────────────────
+function wireTabs() {
+    document.querySelectorAll('#sol-tabs .tab').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            document.querySelectorAll('#sol-tabs .tab').forEach((b) => b.classList.remove('active'));
+            document.querySelectorAll('[data-sol-panel]').forEach((p) => p.classList.add('hidden'));
+            btn.classList.add('active');
+            const panel = document.querySelector(`[data-sol-panel="${btn.dataset.solTab}"]`);
+            if (panel) panel.classList.remove('hidden');
+            if (btn.dataset.solTab === 'lp') renderLpPanel(vaultsCache);
+            if (btn.dataset.solTab === 'colp') refreshColpPositions();
+        });
+    });
+}
+
+// ── Mint flow ───────────────────────────────────────────────────────────────
+function mintFeeRate() {
+    return myVault ? 1 - Number(myVault.account.mintFeeBps) / 10000 : 1;
+}
+function burnRewardRate() {
+    return myVault ? 1 - Number(myVault.account.burnRewardBps) / 10000 : 1;
+}
+
+let mintOverCapacity = false;
+
+function updateMintEstimate() {
+    const amt = parseFloat($('sol-mint-amount')?.value);
+    const recv = $('sol-mint-receive');
+    const rate = $('sol-mint-rate');
+    const usd = $('sol-mint-usd');
+    if (usd) usd.textContent = amt > 0 && xmrUsd ? `≈ $${(amt * xmrUsd).toFixed(2)}` : '';
+    if (!myVault) { mintOverCapacity = false; if (rate) rate.textContent = 'Select a vault'; if (recv) recv.value = ''; return; }
+    mintOverCapacity = false;
+    if (amt > 0) {
+        const out = amt * mintFeeRate();
+        const reqW = xmrToWsxmrAtomic(amt);
+        const cap = mintCapacity(myVault.account);
+        if (reqW > cap.maxWsxmrAtomic) {
+            mintOverCapacity = true;
+            const capXmr = (Number(cap.maxWsxmrAtomic) / 1e8).toFixed(4);
+            if (rate) rate.textContent = `⚠ exceeds vault capacity (~${capXmr} XMR max)`;
+            if (rate) rate.style.color = 'var(--danger,#ff5470)';
+        } else {
+            if (rate) { rate.textContent = `~${out.toFixed(8)} wsXMR`; rate.style.color = ''; }
+        }
+        if (recv) recv.value = out.toFixed(8);
+    } else {
+        if (recv) recv.value = '';
+        if (rate) { rate.textContent = '1 XMR → wsXMR (minus fee)'; rate.style.color = ''; }
+    }
+}
+
+function updateBurnEstimate() {
+    const amt = parseFloat($('sol-burn-amount')?.value);
+    const recv = $('sol-burn-receive');
+    const rate = $('sol-burn-rate');
+    const usd = $('sol-burn-usd');
+    if (usd) usd.textContent = amt > 0 && xmrUsd ? `≈ $${(amt * xmrUsd).toFixed(2)}` : '';
+    if (!myVault) { if (rate) rate.textContent = 'Select a vault'; if (recv) recv.value = ''; return; }
+    if (amt > 0) {
+        // wsXMR is 1:1 XMR-backed; burn reward is paid in collateral on top.
+        if (recv) recv.value = amt.toFixed(8);
+        if (rate) rate.textContent = `~${amt.toFixed(8)} XMR + reward`;
+    } else {
+        if (recv) recv.value = '';
+        if (rate) rate.textContent = '1 wsXMR → ~1 XMR';
+    }
+}
+
+function updateActionButtons() {
+    const mAmt = parseFloat($('sol-mint-amount')?.value);
+    const bAmt = parseFloat($('sol-burn-amount')?.value);
+    const sm = $('sol-start-mint');
+    const sb = $('sol-start-burn');
+    if (sm) {
+        sm.disabled = !(mAmt > 0 && wallet && myVault) || mintOverCapacity;
+        sm.textContent = !wallet ? 'Connect wallet'
+            : !(mAmt > 0) ? 'Enter an amount'
+            : mintOverCapacity ? 'Exceeds vault capacity'
+            : 'Mint';
+    }
+    if (sb) {
+        sb.disabled = !(bAmt > 0 && wallet && myVault);
+        sb.textContent = !wallet ? 'Connect wallet' : !(bAmt > 0) ? 'Enter an amount' : 'Burn';
+    }
+    const co = $('sol-colp-open');
+    if (co) co.disabled = true; // no whirlpool on devnet yet
+}
+
+async function doMint() {
+    const xmrAmt = BigInt(Math.round(parseFloat($('sol-mint-amount').value) * 1e12)); // XMR 12-dec atomic
+    if (xmrAmt <= 0n) return;
+    if (mintOverCapacity || xmrToWsxmrAtomic(parseFloat($('sol-mint-amount').value)) > mintCapacity(myVault.account).maxWsxmrAtomic) {
+        log('mint blocked: amount exceeds vault collateral capacity');
+        updateMintEstimate();
+        updateActionButtons();
+        return;
+    }
+    const vpda = myVault.pda;
+
+    const secret = secrets.makeSecret();
+    const id = pdas.mintRequestId(wallet.publicKey, vpda, xmrAmt, secret.commitment, await nextNonce());
+    const pda = pdas.mintRequestPda(id, program.programId);
+    const idHex = Buffer.from(id).toString('hex');
+
+    // pendingReturns must exist before settle paths credit it
+    const pr = pendingReturns(wallet.publicKey);
+    if (!(await conn.getAccountInfo(pr))) {
+        log('creating pending-returns account…');
+        await walletTx(program.methods.initializePendingReturns().accounts({
+            owner: wallet.publicKey, pendingReturns: pr, systemProgram: SystemProgram.programId,
+        }), wallet);
+    }
+    // finalize_mint requires the recipient wsXMR ATA to already exist.
+    await ensureAta(cfg.wsxmrMint, wallet.publicKey).catch((e) => log('wsXMR ATA setup failed: ' + e.message));
+
+    setStatus('initiating…');
+    setStep('sol-mint', 0, 'Submitting mint request…');
+    try {
+        await walletTx(program.methods.initiateMint(
+            new BN(xmrAmt.toString()), Array.from(secret.commitment),
+            Array.from(secret.pubKey), Array.from(id)
+        ).accounts({
+            initiator: wallet.publicKey, recipient: wallet.publicKey,
+            vault: vpda, globalState: cfg.globalState, mintRequest: pda,
+            griefingEscrow: cfg.raw.authority || wallet.publicKey,
+            initiatorPendingReturns: pr,
+        }), wallet);
+    } catch (e) {
+        setStatus('failed');
+        const msg = /6005|0x1775|InsufficientCollateral/i.test(e.message)
+            ? 'initiate failed: InsufficientCollateral — vault free collateral cannot cover this mint. Lower the amount or wait for LP deposits.'
+            : 'initiate failed: ' + e.message;
+        log(msg);
+        hideStep('sol-mint');
+        return;
+    }
+
+    mintState[idHex] = { secret, pda, id };
+    localStorage.setItem('sol-mint-' + idHex, JSON.stringify({
+        secret: Buffer.from(secret.secret).toString('hex'), pda: pda.toBase58(),
+    }));
+    log('mint initiated — LP server should pick it up shortly');
+    trackMint(idHex);
+}
+
+async function trackMint(idHex) {
+    const st = mintState[idHex];
+    for (let i = 0; i < 1200; i++) {
+        await sleep(3000);
+        let req = null;
+        try { req = await program.account.mintRequest.fetch(st.pda); } catch {}
+        if (!req) continue;
+        st.req = req;
+        const status = statusName(req.status);
+        let addr = null;
+        try {
+            const srv = await (await fetch(`${lpServer}/mint/${idHex}`, { signal: AbortSignal.timeout(5000) })).json();
+            addr = srv?.depositAddress;
+        } catch {}
+        // Step mapping: pending/keyProvided → send XMR (1); ready → LP confirms (2);
+        // secretRevealed/completed → finalize (3).
+        const stepIdx = ['completed'].includes(status) ? 3
+            : status === 'secretRevealed' ? 3
+            : status === 'ready' ? 2
+            : (status === 'keyProvided' || status === 'pending') ? 1 : 0;
+        setStep('sol-mint', stepIdx, `${status || '?'}${addr ? ` · deposit → ${short(addr, 10)}` : ''}`);
+        setStatus(status || '?');
+
+        // Deadline countdown from the on-chain timeout.
+        const dl = $('sol-mint-deadline');
+        if (dl && req.timeout) {
+            const remain = Number(req.timeout.toString()) - Math.floor(Date.now() / 1000);
+            dl.classList.toggle('hidden', remain <= 0);
+            const tr = $('sol-mint-time-remaining');
+            if (tr && remain > 0) {
+                const h = Math.floor(remain / 3600), m = Math.floor((remain % 3600) / 60), s = remain % 60;
+                tr.textContent = `Deposit window closes in ${h}h ${m}m ${s}s — send the exact XMR amount before then.`;
+            }
+            // Cancel becomes available once the request has timed out —
+            // but never on terminal states (completed/cancelled).
+            const terminal = ['completed', 'cancelled', 'keyCancelled', 'expiredReady'].includes(status);
+            $('sol-mint-cancel-row')?.classList.toggle('hidden', remain > 0 || terminal);
+        }
+
+        // Deposit panel: address + QR once the LP posts keys.
+        const dep = $('sol-mint-deposit');
+        const showDep = !!(addr && !['completed', 'cancelled', 'keyCancelled', 'expiredReady'].includes(status));
+        dep?.classList.toggle('hidden', !showDep);
+        if (showDep) {
+            const box = $('sol-deposit-addrbox');
+            if (box && box.dataset.addr !== addr) {
+                box.dataset.addr = addr;
+                box.style.display = 'flex';
+                box.style.flexDirection = 'column';
+                box.style.gap = '12px';
+                box.innerHTML = `
+                  <span style="font-size:12px;word-break:break-all;color:var(--fg);line-height:1.6;letter-spacing:.01em">${addr}</span>
+                  <button type="button" id="sol-copy-deposit"
+                    style="display:flex;align-items:center;justify-content:center;gap:6px;width:100%;padding:7px 0;background:rgba(255,255,255,.05);border:1px solid var(--line);border-radius:6px;cursor:pointer;color:var(--muted);font-size:12px;font-family:inherit;transition:background .15s,border-color .15s,color .15s">
+                    Copy address
+                  </button>`;
+                $('sol-copy-deposit')?.addEventListener('click', () => {
+                    navigator.clipboard.writeText(addr).then(() => {
+                        const cb = $('sol-copy-deposit');
+                        if (cb) { cb.textContent = 'Copied!'; cb.style.color = 'var(--teal)'; }
+                        setTimeout(() => { if (cb) { cb.textContent = 'Copy address'; cb.style.color = ''; } }, 2000);
+                    }).catch(() => log('copy failed — select the address manually'));
+                });
+                const qr = $('sol-mint-qr');
+                if (qr) {
+                    qr.style.display = 'block';
+                    qr.offsetHeight;
+                    generateQr(qr, `monero:${addr}?tx_amount=${fmtXmr(req.xmrAmount)}`);
+                }
+            }
+            const damt = $('sol-deposit-amount');
+            if (damt) { damt.textContent = `${fmtXmr(req.xmrAmount)} XMR`; damt.style.display = 'block'; }
+            const cs = $('sol-confirm-sent');
+            if (cs) cs.style.display = 'block';
+        }
+
+        // EVM parity: the user explicitly reveals — never auto-sign.
+        // 'ready' → reveal+finalize; 'secretRevealed' → finalize only (retry path).
+        if (status === 'ready' || status === 'secretRevealed') {
+            setStep('sol-mint', 3, status === 'ready'
+                ? 'LP confirmed receipt — reveal your secret to claim wsXMR'
+                : 'Secret revealed — finalize to receive wsXMR');
+            const crow = $('sol-mint-claim-row');
+            crow?.classList.remove('hidden');
+            const cbtn = $('sol-mint-claim');
+            if (cbtn && !st.claiming) cbtn.textContent = status === 'ready' ? 'Reveal secret & claim wsXMR' : 'Finalize mint — claim wsXMR';
+        }
+        if (status === 'completed') {
+            $('sol-mint-claim-row')?.classList.add('hidden');
+            setStep('sol-mint', 3, 'Completed — wsXMR delivered');
+            setStatus('completed — wsXMR delivered');
+            log(`mint ${idHex.slice(0, 8)} completed`);
+            await refreshAll();
+            return;
+        }
+        if (['cancelled', 'keyCancelled', 'expiredReady'].includes(status)) {
+            $('sol-mint-claim-row')?.classList.add('hidden');
+            setStep('sol-mint', status === 'expiredReady' ? 3 : 2, 'Resolved: ' + status);
+            setStatus('resolved: ' + status);
+            log(`mint ${idHex.slice(0, 8)} resolved as ${status}`);
+            return;
+        }
+    }
+}
+
+// Permissionless cancel — only valid after request.timeout (see cancel_mint).
+$('sol-cancel-mint')?.addEventListener('click', async () => {
+    const active = Object.entries(mintState).find(([, st]) => st.req && !['completed', 'cancelled', 'keyCancelled', 'expiredReady'].includes(statusName(st.req.status)));
+    if (!active || !wallet || !myVault) return;
+    const [idHex, st] = active;
+    try {
+        const req = st.req;
+        const lp = myVault.account.lpAddress;
+        await walletTx(program.methods.cancelMint().accounts({
+            caller: wallet.publicKey, vault: myVault.pda, globalState: cfg.globalState,
+            mintRequest: st.pda,
+            initiatorReturns: pendingReturns(req.initiator),
+            lpReturns: pendingReturns(lp),
+            wsxmrMint: cfg.wsxmrMint,
+            recipientWsxmrAta: ataOf(cfg.wsxmrMint, req.recipient),
+            lpWsxmrAta: ataOf(cfg.wsxmrMint, lp),
+            vaultCollateralEscrow: pdas.vaultCollateralAtaPda(myVault.pda, program.programId),
+            collateralEscrow: cfg.programCollateralAta,
+            tokenProgram: TOKEN_2022_PROGRAM_ID,
+            systemProgram: SystemProgram.programId,
+        }), wallet).then(() => log(`mint ${idHex.slice(0, 8)} cancelled`))
+          .catch((e) => log('cancel failed: ' + e.message));
+    } catch (e) { log('cancel error: ' + e.message); }
+});
+
+// EVM parity (_doFinalize): user reveals secret then finalizeMint pays out.
+// Solana improvement over EVM: both instructions go in ONE transaction —
+// a single signature, fully atomic (EVM needs two txs).
+$('sol-mint-claim')?.addEventListener('click', async () => {
+    const active = Object.entries(mintState).find(([, st]) => st.req && ['ready', 'secretRevealed'].includes(statusName(st.req.status)) && !st.claiming);
+    if (!active || !wallet) return;
+    const [idHex, st] = active;
+    const btn = $('sol-mint-claim');
+    st.claiming = true;
+    if (btn) { btn.disabled = true; btn.textContent = 'Working…'; }
+    try {
+        // Fresh status — reveal may already be on-chain from a prior attempt.
+        const cur = await program.account.mintRequest.fetch(st.pda).catch(() => st.req);
+        const curStatus = statusName(cur.status);
+        if (curStatus !== 'ready' && curStatus !== 'secretRevealed') {
+            throw new Error('mint status changed to ' + (curStatus || '?') + ' — cannot finalize');
+        }
+        const req = st.req;
+        const vaultAcc = await program.account.vault.fetch(req.lpVault).catch(() => myVault?.account);
+        const lp = vaultAcc?.lpAddress || myVault?.account?.lpAddress;
+        await ensureAta(cfg.wsxmrMint, wallet.publicKey);
+        if (lp) await ensureAta(cfg.wsxmrMint, lp).catch(() => {});
+
+        const finalizeIx = await program.methods.finalizeMint()
+            .accounts({
+                caller: wallet.publicKey,
+                vault: req.lpVault,
+                globalState: cfg.globalState,
+                mintRequest: st.pda,
+                wsxmrMint: cfg.wsxmrMint,
+                recipientWsxmrAta: ataOf(cfg.wsxmrMint, req.recipient),
+                lpWsxmrAta: ataOf(cfg.wsxmrMint, lp),
+                pendingReturns: pendingReturns(req.initiator),
+                vaultCollateralEscrow: pdas.vaultCollateralAtaPda(req.lpVault, program.programId),
+                collateralEscrow: cfg.programCollateralAta,
+                tokenProgram: TOKEN_2022_PROGRAM_ID,
+                systemProgram: SystemProgram.programId,
+            }).instruction();
+
+        const ixs = [CU(1_400_000)];
+        if (curStatus === 'ready') {
+            log(`mint ${idHex.slice(0, 8)} — reveal + finalize in one tx (single signature)`);
+            const revealIx = await program.methods.revealSecret(Array.from(st.secret.secret))
+                .accounts({ caller: wallet.publicKey, mintRequest: st.pda }).instruction();
+            ixs.push(revealIx);
+        } else {
+            log(`mint ${idHex.slice(0, 8)} — secret already revealed, finalizing`);
+        }
+        ixs.push(finalizeIx);
+
+        const tx = new Transaction().add(...ixs);
+        tx.feePayer = wallet.publicKey;
+        tx.recentBlockhash = (await conn.getLatestBlockhash('confirmed')).blockhash;
+        const sig = await conn.sendRawTransaction((await wallet.signTransaction(tx)).serialize());
+        await confirm(sig);
+        log(`mint ${idHex.slice(0, 8)} finalized — wsXMR delivered (${sig.slice(0, 12)}…)`);
+        $('sol-mint-claim-row')?.classList.add('hidden');
+        setStatus('completed');
+        await refreshAll();
+    } catch (e) {
+        log('claim failed: ' + e.message);
+        setStatus('claim failed');
+    } finally {
+        st.claiming = false;
+        if (btn) { btn.disabled = false; btn.textContent = 'Reveal secret & claim wsXMR'; }
+    }
+});
+
+$('sol-reset-mint')?.addEventListener('click', () => {
+    hideStep('sol-mint');
+    $('sol-mint-deposit')?.classList.add('hidden');
+    $('sol-mint-deadline')?.classList.add('hidden');
+    $('sol-mint-cancel-row')?.classList.add('hidden');
+    $('sol-mint-claim-row')?.classList.add('hidden');
+    setStatus('—');
+});
+
+$('sol-confirm-sent')?.addEventListener('click', async () => {
+    // No on-chain action — the LP server detects the XMR deposit. Just nudge
+    // the tracker and show feedback.
+    const el = $('sol-confirm-sent');
+    if (el) { el.textContent = 'Checking…'; el.disabled = true; }
+    log('confirm-sent clicked — LP server scans for the deposit');
+    await sleep(4000);
+    if (el) { el.textContent = "I've sent the XMR"; el.disabled = false; }
+});
+
+// (deposit copy button is rendered dynamically inside #sol-deposit-addrbox)
+
+// ── Burn flow ───────────────────────────────────────────────────────────────
+async function doBurn() {
+    const wsxmrAmt = BigInt(Math.round(parseFloat($('sol-burn-amount').value) * 1e8));
+    if (wsxmrAmt <= 0n) return;
+    const minBurn = BigInt(myVault?.account?.minBurnAmount?.toString?.() ?? myVault?.account?.minBurnAmount ?? 0);
+    if (minBurn > 0n && wsxmrAmt < minBurn) {
+        log(`below vault minimum: ${fmtWsxmr(minBurn)} wsXMR`); return;
+    }
+    if (wsxmrAmt < 1_000_000n) { log('below protocol minimum: 0.01 wsXMR'); return; }
+    const bal = await tokenBal(ataOf(cfg.wsxmrMint, wallet.publicKey));
+    if (wsxmrAmt > bal) { log(`insufficient wsXMR — balance ${fmtWsxmr(bal)}`); return; }
+    const vpda = myVault.pda;
+    const userAta = await ensureAta(cfg.wsxmrMint, wallet.publicKey);
+
+    const secret = secrets.makeSecret();
+    const tryRequest = async (nonce) => {
+        const id = pdas.burnRequestId(wallet.publicKey, vpda, wsxmrAmt, nonce);
+        const pda = pdas.burnRequestPda(id, program.programId);
+        await walletTx(program.methods.requestBurn(
+            new BN(wsxmrAmt.toString()), Array.from(secret.commitment),
+            Array.from(secret.pubKey), Array.from(secret.pubKey), Array.from(id)
+        ).accounts({
+            user: wallet.publicKey, vault: vpda, globalState: cfg.globalState, burnRequest: pda,
+            wsxmrMint: cfg.wsxmrMint, userWsxmrAta: userAta,
+            systemProgram: SystemProgram.programId,
+        }), wallet);
+        return { id, pda };
+    };
+
+    const idHexOf = (id) => Buffer.from(id).toString('hex');
+    let req;
+    setStatus('requesting…');
+    setStep('sol-burn', 0, 'Submitting burn request…');
+    try {
+        req = await tryRequest(await nextNonce());
+    } catch (e) {
+        if (!/InvalidBurnRequest|0x1778/.test(e.message)) {
+            setStatus('failed'); log('burn request failed: ' + e.message); hideStep('sol-burn'); return;
+        }
+        log('nonce raced — retrying with fresh request id');
+        try { req = await tryRequest(await nextNonce()); }
+        catch (e2) { setStatus('failed'); log('burn retry failed: ' + e2.message); hideStep('sol-burn'); return; }
+    }
+
+    const idHex = idHexOf(req.id);
+    burnState[idHex] = { secret, pda: req.pda, id: req.id };
+    localStorage.setItem('sol-burn-' + idHex, JSON.stringify({
+        secret: Buffer.from(secret.secret).toString('hex'), pda: req.pda.toBase58(),
+    }));
+    log('burn requested — waiting for LP proposal');
+    trackBurn(idHex);
+}
+
+async function trackBurn(idHex) {
+    const st = burnState[idHex];
+    for (let i = 0; i < 1200; i++) {
+        await sleep(3000);
+        let req = null;
+        try { req = await program.account.burnRequest.fetch(st.pda); } catch {}
+        if (!req) continue;
+        st.req = req;
+        const status = statusName(req.status);
+        setStatus(status || '?');
+        // requested→0, proposed→1, committed→2, completed→4 (LP finalize = 3)
+        const stepIdx = status === 'completed' ? 4
+            : status === 'committed' ? 2
+            : status === 'proposed' ? 1 : 0;
+        const notes = {
+            requested: 'Waiting for the LP to send XMR…',
+            proposed: 'LP posted the XMR tx — verify receipt, then confirm below.',
+            committed: 'Receipt confirmed — waiting for the LP to finalize.',
+            completed: 'Completed — reward credited to pending returns.',
+        };
+        setStep('sol-burn', stepIdx, notes[status] || status);
+        $('sol-burn-verify')?.classList.toggle('hidden', status !== 'proposed');
+        $('sol-burn-abort-row')?.classList.toggle('hidden', status !== 'requested');
+
+        if (status === 'proposed' && !st.confirmed) {
+            st.confirmed = true;
+            log('LP proposed — confirming monero lock on-chain');
+            await walletTx(program.methods.confirmMoneroLock().accounts({
+                user: wallet.publicKey, burnRequest: st.pda }), wallet)
+                .then(() => { log('lock confirmed — LP finalizing'); setStep('sol-burn', 2, 'Receipt confirmed — waiting for LP finalize.'); })
+                .catch((e) => { st.confirmed = false; log('confirm failed: ' + e.message); });
+        }
+        if (status === 'completed') {
+            setStep('sol-burn', 4, 'Completed — claim reward from pending returns.');
+            setStatus('completed — reward pending');
+            log(`burn ${idHex.slice(0, 8)} completed — claim from pending returns`);
+            await refreshAll();
+            return;
+        }
+        if (['slashed', 'cancelled'].includes(status)) {
+            setStep('sol-burn', 4, 'Resolved: ' + status);
+            setStatus('resolved: ' + status);
+            return;
+        }
+    }
+}
+
+$('sol-abort-burn')?.addEventListener('click', async () => {
+    const active = Object.entries(burnState).find(([, st]) => st.req && statusName(st.req.status) === 'requested');
+    if (!active || !wallet || !myVault) return;
+    const [idHex, st] = active;
+    try {
+        const userAta = await ensureAta(cfg.wsxmrMint, wallet.publicKey);
+        await walletTx(program.methods.abortBurn().accounts({
+            caller: wallet.publicKey, vault: myVault.pda, globalState: cfg.globalState,
+            burnRequest: st.pda, wsxmrMint: cfg.wsxmrMint, userWsxmrAta: userAta,
+            tokenProgram: TOKEN_2022_PROGRAM_ID, systemProgram: SystemProgram.programId,
+        }), wallet).then(() => log(`burn ${idHex.slice(0, 8)} aborted`))
+          .catch((e) => log('abort failed: ' + e.message));
+    } catch (e) { log('abort error: ' + e.message); }
+});
+
+$('sol-reset-burn')?.addEventListener('click', () => {
+    hideStep('sol-burn');
+    $('sol-burn-verify')?.classList.add('hidden');
+    $('sol-burn-abort-row')?.classList.add('hidden');
+    setStatus('—');
+});
+
+// ── Pending returns (shared by Co-LP panel + header button) ─────────────────
+async function doWithdrawReturns() {
+    if (!wallet) return;
+    const pr = pendingReturns(wallet.publicKey);
+    const acc = await conn.getAccountInfo(pr);
+    if (!acc) return log('no pending returns account');
+    const prAcc = await program.account.pendingReturns.fetch(pr);
+    const hasCol = BigInt(prAcc.collateralAmount.toString()) > 0n;
+    const hasSol = BigInt(prAcc.solAmount.toString()) > 0n;
+    if (!hasCol && !hasSol) return log('nothing to withdraw');
+
+    if (hasSol) {
+        await walletTx(program.methods.withdrawSolReturns().accounts({
+            owner: wallet.publicKey, pendingReturns: pr, globalState: cfg.globalState,
+            solEscrow: cfg.solEscrow, systemProgram: SystemProgram.programId,
+        }), wallet).then(() => log('withdrew SOL returns')).catch((e) => log('sol withdraw failed: ' + e.message));
+    }
+    if (hasCol) {
+        await walletTx(program.methods.withdrawCollateralReturns().accounts({
+            owner: wallet.publicKey, pendingReturns: pr, globalState: cfg.globalState,
+            collateralEscrow: cfg.programCollateralAta, systemProgram: SystemProgram.programId,
+        }), wallet).then(() => log('withdrew collateral returns')).catch((e) => log('collateral withdraw failed: ' + e.message));
+    }
+    await refreshAll();
+}
+$('sol-withdraw')?.addEventListener('click', doWithdrawReturns);
+$('sol-colp-withdraw')?.addEventListener('click', doWithdrawReturns);
+$('withdraw-returns-btn')?.addEventListener('click', doWithdrawReturns);
+
+// ── Co-LP ───────────────────────────────────────────────────────────────────
+// Position PDAs are [co_lp_position, vault, user, nonce] where nonce is the
+// GLOBAL request nonce at open time — not enumerable without an indexer.
+// Devnet has no Orca whirlpool for wSOL/wsXMR yet, so open/unwind/collect
+// stay disabled; the list shows an honest empty state.
+async function refreshColpPositions() {
+    const el = $('sol-colp-positions');
+    if (!el) return;
+    if (!wallet) { el.innerHTML = '<div style="text-align:center;padding:20px;color:var(--muted);font-size:13px">Connect wallet to see positions</div>'; return; }
+    el.innerHTML = '<div style="text-align:center;padding:20px;color:var(--muted);font-size:13px">No positions — Co-LP requires the wSOL/wsXMR whirlpool (not yet deployed on devnet).</div>';
+}
+$('sol-colp-refresh')?.addEventListener('click', refreshColpPositions);
+document.querySelectorAll('.colp-percentage-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+        const bal = parseFloat($('sol-colp-balance')?.textContent) || 0;
+        const pct = Number(btn.dataset.solColpPct);
+        const amt = $('sol-colp-amount');
+        if (amt && bal > 0) amt.value = (bal * pct / 100).toFixed(8);
+    });
+});
+
+// ── Vaults (LP) panel ───────────────────────────────────────────────────────
+function renderLpPanel(vaults) {
+    const grid = $('sol-lp-vaults');
+    if (!grid) return;
+    vaultsCache = vaults || [];
+    if (!vaultsCache.length) {
+        grid.innerHTML = '<div style="text-align:center;padding:20px;color:var(--muted);font-size:13px">No vaults found.</div>';
+        $('sol-lp-manage')?.classList.add('hidden');
+        return;
+    }
+    grid.innerHTML = vaultsCache.map(({ publicKey: pda, account: v }) => {
+        const own = wallet && v.lpAddress?.equals?.(wallet.publicKey);
+        const locked = BigInt(v.lockedCollateral?.toString?.() ?? v.lockedCollateral ?? 0);
+        const free = BigInt(v.collateralAmount?.toString?.() ?? v.collateralAmount ?? 0) - locked;
+        return `<div class="vault-card" style="border:1px solid var(--line-2);border-radius:10px;padding:12px;margin-bottom:10px">
+          <div class="label-row"><span>${short(pda.toBase58(), 8)}</span><b>${own ? 'your vault' : 'LP vault'}</b></div>
+          <div class="meta" style="margin-top:8px">
+            <div class="r"><span>Collateral</span><b>${fmtSol(v.collateralAmount)} SOL</b></div>
+            <div class="r"><span>Free collateral</span><b>${fmtSol(free)} SOL</b></div>
+            <div class="r"><span>Debt</span><b>${fmtWsxmr(v.normalizedDebt)} wsXMR</b></div>
+            <div class="r"><span>Pending debt</span><b>${fmtWsxmr(v.pendingDebt)} wsXMR</b></div>
+            <div class="r"><span>Threshold</span><b>${fmtSol(v.thresholdLamportsPerWsxmr)} SOL/1e8</b></div>
+            <div class="r"><span>Fees</span><b>${Number(v.mintFeeBps) / 100}% mint / ${Number(v.burnRewardBps) / 100}% burn</b></div>
+            <div class="r"><span>LP</span><a href="${explorerUrl('address', v.lpAddress?.toBase58())}" target="_blank" rel="noopener" style="font-size:12px">${short(v.lpAddress?.toBase58(), 8)} ↗</a></div>
+          </div>
+        </div>`;
+    }).join('');
+
+    // Owner management card — only when the connected wallet is the vault LP.
+    const ownEntry = vaultsCache.find(({ account: v }) => wallet && v.lpAddress?.equals?.(wallet.publicKey));
+    const manage = $('sol-lp-manage');
+    if (!manage) return;
+    if (!ownEntry) { manage.classList.add('hidden'); return; }
+    manage.classList.remove('hidden');
+    const v = ownEntry.account;
+    const locked = BigInt(v.lockedCollateral?.toString?.() ?? v.lockedCollateral ?? 0);
+    const free = BigInt(v.collateralAmount?.toString?.() ?? v.collateralAmount ?? 0) - locked;
+    const os = $('sol-lp-own-stats');
+    if (os) os.innerHTML = [
+        ['Vault', short(ownEntry.publicKey.toBase58(), 8)],
+        ['Collateral', `${fmtSol(v.collateralAmount)} SOL`],
+        ['Free to withdraw', `${fmtSol(free > 0n ? free : 0n)} SOL`],
+        ['Active', v.active ? 'yes' : 'no'],
+        ['Frozen', v.frozen ? 'yes' : 'no'],
+        ['Kick active', v.kickActive ? 'yes' : 'no'],
+    ].map(([k, val]) => `<div class="r"><span>${k}</span><b>${val}</b></div>`).join('');
+    // Prefill config inputs from current vault state.
+    const setv = (id, val) => { const el = $(id); if (el && document.activeElement !== el) el.value = val; };
+    setv('sol-cfg-threshold', v.thresholdLamportsPerWsxmr?.toString?.() ?? v.thresholdLamportsPerWsxmr);
+    setv('sol-cfg-maxmint', fmtWsxmr(v.maxMintWsxmr).replace(/0+$/, '').replace(/\.$/, '') || '0');
+    setv('sol-cfg-minburn', fmtWsxmr(v.minBurnAmount).replace(/0+$/, '').replace(/\.$/, '') || '0');
+    setv('sol-cfg-minttimeout', v.mintTimeoutSeconds?.toString?.() ?? v.mintTimeoutSeconds);
+    setv('sol-cfg-burntimeout', v.burnTimeoutSeconds?.toString?.() ?? v.burnTimeoutSeconds);
+    setv('sol-cfg-griefing', v.mintGriefingDeposit?.toString?.() ?? v.mintGriefingDeposit);
+    window.__solOwnVault = ownEntry;
+}
+
+$('sol-new-vault')?.addEventListener('click', async () => {
+    if (!wallet) return log('connect wallet first');
+    const pda = vaultPda(wallet.publicKey);
+    if (await conn.getAccountInfo(pda)) return log('you already have a vault');
+    try {
+        await walletTx(program.methods.createVault().accounts({
+            lp: wallet.publicKey, vault: pda, globalState: cfg.globalState,
+            systemProgram: SystemProgram.programId,
+        }), wallet).then(() => log('vault created')).catch((e) => log('create vault failed: ' + e.message));
+        await refreshVaults();
+    } catch (e) { log('create vault error: ' + e.message); }
+});
+
+$('sol-lp-deposit-btn')?.addEventListener('click', async () => {
+    const own = window.__solOwnVault;
+    if (!own || !wallet) return;
+    const sol = parseFloat($('sol-lp-deposit-amt')?.value);
+    const lamports = BigInt(Math.round(sol * LAMPORTS_PER_SOL));
+    if (!(lamports > 0n)) return log('enter an amount');
+    try {
+        await walletTx(program.methods.depositCollateral(new BN(lamports.toString())).accounts({
+            lp: wallet.publicKey, vault: own.publicKey, globalState: cfg.globalState,
+            vaultCollateralEscrow: pdas.vaultCollateralAtaPda(own.publicKey, program.programId),
+            auction: null, bondEscrow: null,
+            systemProgram: SystemProgram.programId,
+        }), wallet).then(() => log(`deposited ${sol} SOL`)).catch((e) => log('deposit failed: ' + e.message));
+        await refreshVaults();
+    } catch (e) { log('deposit error: ' + e.message); }
+});
+
+$('sol-lp-withdraw-btn')?.addEventListener('click', async () => {
+    const own = window.__solOwnVault;
+    if (!own || !wallet) return;
+    const sol = parseFloat($('sol-lp-withdraw-amt')?.value);
+    const lamports = BigInt(Math.round(sol * LAMPORTS_PER_SOL));
+    if (!(lamports > 0n)) return log('enter an amount');
+    try {
+        await walletTx(program.methods.withdrawCollateral(new BN(lamports.toString())).accounts({
+            lp: wallet.publicKey, vault: own.publicKey, globalState: cfg.globalState,
+            vaultCollateralEscrow: pdas.vaultCollateralAtaPda(own.publicKey, program.programId),
+            systemProgram: SystemProgram.programId,
+        }), wallet).then(() => log(`withdrew ${sol} SOL`)).catch((e) => log('withdraw failed: ' + e.message));
+        await refreshVaults();
+    } catch (e) { log('withdraw error: ' + e.message); }
+});
+
+$('sol-lp-deposit-max')?.addEventListener('click', () => {
+    const own = window.__solOwnVault;
+    if (!own) return;
+    const v = own.account;
+    const free = BigInt(v.collateralAmount?.toString?.() ?? 0) - BigInt(v.lockedCollateral?.toString?.() ?? 0);
+    // MAX deposit ≈ free SOL balance minus a small fee buffer.
+    conn.getBalance(wallet.publicKey).then((lamports) => {
+        const usable = lamports - 5_000_000n; // ~0.005 SOL fee buffer
+        $('sol-lp-deposit-amt').value = (Number(usable > 0n ? usable : 0n) / LAMPORTS_PER_SOL).toFixed(4);
+    });
+});
+$('sol-lp-withdraw-max')?.addEventListener('click', () => {
+    const own = window.__solOwnVault;
+    if (!own) return;
+    const v = own.account;
+    const free = BigInt(v.collateralAmount?.toString?.() ?? 0) - BigInt(v.lockedCollateral?.toString?.() ?? 0);
+    $('sol-lp-withdraw-amt').value = (Number(free > 0n ? free : 0n) / LAMPORTS_PER_SOL).toFixed(4);
+});
+
+$('sol-cfg-save')?.addEventListener('click', async () => {
+    const own = window.__solOwnVault;
+    if (!own || !wallet) return log('connect the vault owner wallet');
+    const num = (id) => { const el = $(id); return el ? el.value.trim() : ''; };
+    const calls = [
+        ['setThreshold', num('sol-cfg-threshold') && new BN(num('sol-cfg-threshold'))],
+        ['setMaxMintWsxmr', num('sol-cfg-maxmint') && new BN(Math.round(parseFloat(num('sol-cfg-maxmint')) * 1e8))],
+        ['setMinBurnAmount', num('sol-cfg-minburn') && new BN(Math.round(parseFloat(num('sol-cfg-minburn')) * 1e8))],
+        ['setMintTimeout', num('sol-cfg-minttimeout') && new BN(Math.round(parseFloat(num('sol-cfg-minttimeout'))))],
+        ['setBurnTimeout', num('sol-cfg-burntimeout') && new BN(Math.round(parseFloat(num('sol-cfg-burntimeout'))))],
+        ['setMintGriefingDeposit', num('sol-cfg-griefing') && new BN(num('sol-cfg-griefing'))],
+    ].filter(([, arg]) => arg !== false && arg !== '' && arg !== null && arg !== undefined);
+    if (!calls.length) return log('nothing to save');
+    for (const [method, arg] of calls) {
+        try {
+            await walletTx(program.methods[method](arg).accounts({
+                lp: wallet.publicKey, vault: own.publicKey,
+            }), wallet).then(() => log(`${method} saved`)).catch((e) => log(`${method} failed: ${e.message}`));
+        } catch (e) { log(`${method} error: ${e.message}`); }
+    }
+    await refreshVaults();
+});
+
+// ── History + resume ────────────────────────────────────────────────────────
+// History is rendered from locally-tracked requests (mintState/burnState,
+// restored from localStorage) with per-account fetches — avoids the
+// rate-limited getProgramAccounts scan entirely.
+async function watchHistory() {
+    const render = async () => {
+        if (!wallet) return;
+        const tb = $('sol-history');
+        if (!tb) return;
+        const entries = [
+            ...Object.entries(mintState).map(([id, st]) => ({ type: 'mint', st, id })),
+            ...Object.entries(burnState).map(([id, st]) => ({ type: 'burn', st, id })),
+        ];
+        if (!entries.length) {
+            tb.innerHTML = '<tr><td colspan="4" style="color:var(--muted);padding:8px 6px">no requests yet</td></tr>';
+            return;
+        }
+        const rows = await Promise.all(entries.map(async ({ type, st, id }) => {
+            let status = '?', amt = '';
+            try {
+                const acc = type === 'mint'
+                    ? await program.account.mintRequest.fetch(st.pda)
+                    : await program.account.burnRequest.fetch(st.pda);
+                status = statusName(acc.status) || '?';
+                amt = fmtWsxmr(acc.wsxmrAmount) + ' wsXMR';
+            } catch { /* request account not found yet */ }
+            return `<tr><td>${type}</td><td>${amt}</td><td>${status}</td><td>${id.slice(0, 10)}…</td></tr>`;
+        }));
+        tb.innerHTML = rows.join('');
+    };
+    render();
+    setInterval(render, 30000);
+}
+
+function resumeTracked() {
+    for (const k of Object.keys(localStorage)) {
+        try {
+            if (k.startsWith('sol-mint-')) {
+                const { secret, pda } = JSON.parse(localStorage.getItem(k));
+                const id = k.slice(9);
+                mintState[id] = { secret: { secret: Buffer.from(secret, 'hex') }, pda: new PublicKey(pda) };
+                trackMint(id);
+            } else if (k.startsWith('sol-burn-')) {
+                const { secret, pda } = JSON.parse(localStorage.getItem(k));
+                burnState[k.slice(9)] = { secret, pda: new PublicKey(pda) };
+                trackBurn(k.slice(9));
+            }
+        } catch {}
+    }
+}
+
+// ── Stats strip + prices ────────────────────────────────────────────────────
+async function refreshStats() {
+    try {
+        const vaults = await discoverVaults();
+        if (!vaults.length) return;
+        vaultsCache = vaults;
+        const n = $('vaults-stat'); if (n) n.textContent = String(vaults.length);
+        let lamports = 0n;
+        for (const v of vaults) lamports += BigInt(v.account.collateralAmount.toString());
+        // SOL price — same-origin proxy first (serve.mjs), then the usual
+        // public sources. Proxy 404s on static hosts → falls through.
+        let solUsd = 0;
+        const cgSol = async (url) => (await (await fetch(url, { signal: AbortSignal.timeout(5000) })).json())?.solana?.usd || 0;
+        const yahooSol = async (url) => (await (await fetch(url, { signal: AbortSignal.timeout(5000) })).json())?.chart?.result?.[0]?.meta?.regularMarketPrice || 0;
+        // Proxy endpoints first — they share this server's egress IP, so if
+        // CoinGecko rate-limits the proxy the direct call would 429 too.
+        // Direct sources are last-resort for static hosts without /api/*.
+        for (const fn of [
+            () => cgSol('/api/price?ids=solana&vs_currencies=usd'),
+            () => yahooSol('/api/yahoo?symbol=SOL-USD'),
+            () => yahooSol('https://query1.finance.yahoo.com/v8/finance/chart/SOL-USD'),
+            () => cgSol('https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd'),
+        ]) { try { solUsd = await fn(); if (solUsd) break; } catch {} }
+        if (!solUsd) {
+            try {
+                const c = await (await fetch('https://api.coincap.io/v2/assets/solana', { signal: AbortSignal.timeout(5000) })).json();
+                solUsd = parseFloat(c?.data?.priceUsd) || 0;
+            } catch {}
+        }
+        const tvl = $('tvl-stat');
+        if (tvl) tvl.textContent = solUsd ? '$' + (Number(lamports) / LAMPORTS_PER_SOL * solUsd).toFixed(2) : (fmtSol(lamports) + ' SOL');
+        const vol = $('volume-stat'); if (vol) vol.textContent = '—';
+    } catch {}
+}
+
+async function refreshXmrPrice() {
+    const el = $('xmrPx');
+    if (!el) return;
+    const cgXmr = async (url) => (await (await fetch(url, { signal: AbortSignal.timeout(5000) })).json())?.monero?.usd || 0;
+    const yahooXmr = async (url) => (await (await fetch(url, { signal: AbortSignal.timeout(5000) })).json())?.chart?.result?.[0]?.meta?.regularMarketPrice || 0;
+    for (const fn of [
+        () => cgXmr('/api/price?ids=monero&vs_currencies=usd'),
+        () => yahooXmr('/api/yahoo?symbol=XMR-USD'),
+        () => yahooXmr('https://query1.finance.yahoo.com/v8/finance/chart/XMR-USD'),
+        () => cgXmr('https://api.coingecko.com/api/v3/simple/price?ids=monero&vs_currencies=usd'),
+    ]) {
+        try { const usd = await fn(); if (usd) { xmrUsd = usd; el.textContent = '$' + Number(usd).toLocaleString(); updateMintEstimate(); updateBurnEstimate(); return; } } catch {}
+    }
+    try {
+        const c = await (await fetch('https://api.coincap.io/v2/assets/monero', { signal: AbortSignal.timeout(5000) })).json();
+        const usd = parseFloat(c?.data?.priceUsd);
+        if (usd) { xmrUsd = usd; el.textContent = '$' + usd.toLocaleString(); updateMintEstimate(); updateBurnEstimate(); }
+    } catch {}
+}
+
+// ── Boot ────────────────────────────────────────────────────────────────────
+export async function initSolanaWorkspace() {
+    document.body.classList.add('js-loaded'); // same anti-flash gate as EVM init
+    buildWorkspace();
+
+    // No DEX pool exists for the Solana deployment — hide the Trade pill.
+    $('dexscreener-link')?.classList.add('hidden');
+
+    // Footer address strip → program/mint/global-state on the explorer.
+    // The inline footer script already fills the links from CONTRACTS
+    // (wsXmrHub=program, liquidityRouter=globalState in the solana manifest);
+    // here we just retitle the labels to Solana terms.
+    const labs = document.querySelectorAll('#app-addrs .lab');
+    if (labs[0]) labs[0].textContent = 'wsXMR mint';
+    if (labs[1]) labs[1].textContent = 'Program';
+    if (labs[2]) labs[2].textContent = 'Global state';
+    // Set the links ourselves too — don't rely on the inline footer script
+    // having won the bootChain() race. Solscan needs ?cluster=devnet.
+    const cl = cfg.raw.cluster || 'devnet';
+    const setAddr = (linkId, kind, addr) => {
+        const a = document.getElementById(linkId);
+        if (a && addr) { a.textContent = short(addr, 6); a.href = explorerUrl(kind, addr); }
+    };
+    setAddr('addr-link-wsxmr', 'token', cfg.wsxmrMint.toBase58());
+    setAddr('addr-link-hub', 'address', cfg.programId.toBase58());
+    setAddr('addr-link-router', 'address', cfg.globalState.toBase58());
+
+    // Wallet chrome buttons (shared header) + in-panel prompt button.
+    // Synchronous label change proves the click reached our handler even
+    // if the wallet popup never appears.
+    const wireConnect = (btn) => {
+        btn?.addEventListener('click', () => {
+            const label = btn.textContent;
+            btn.textContent = 'Connecting…';
+            btn.disabled = true;
+            connectPhantom().finally(() => {
+                if (!wallet) { btn.textContent = label; btn.disabled = false; }
+            });
+        });
+    };
+    wireConnect($('connect-wallet'));
+    wireConnect($('sol-connect-phantom'));
+    $('disconnect-wallet')?.addEventListener('click', disconnectPhantom);
+
+    wireTabs();
+    wireWorkspace();
+
+    setWalletChrome();
+    probeLpServerVaults().then(() => refreshVaults()).catch((e) => log('vault load failed: ' + e.message));
+    refreshStats();
+    refreshXmrPrice();
+    setInterval(refreshStats, 60000);
+    setInterval(refreshXmrPrice, 5 * 60 * 1000);
+
+    // Auto-connect if Phantom already trusts this origin
+    const prov = getSolanaProvider();
+    if (prov) {
+        try {
+            const resp = await prov.connect({ onlyIfTrusted: true });
+            wallet = prov;
+            attachWallet(wallet);
+            setWalletChrome();
+            checkCluster();
+            refreshAll().catch(() => {});
+            resumeTracked();
+            watchHistory();
+            refreshColpPositions();
+            log(`auto-connected ${wallet.publicKey.toBase58()} via ${isPhantom(prov) ? "Phantom" : "solana wallet"}`);
+        } catch { /* user gesture required */ }
+    }
+    log(`solana workspace ready — program ${short(cfg.programId.toBase58(), 8)} · cluster ${cfg.raw.cluster}`);
+}
+
+function wireWorkspace() {
+    $('sol-mint-amount')?.addEventListener('input', () => { updateMintEstimate(); updateActionButtons(); });
+    $('sol-burn-amount')?.addEventListener('input', () => { updateBurnEstimate(); updateActionButtons(); });
+    $('sol-start-mint')?.addEventListener('click', doMint);
+    $('sol-start-burn')?.addEventListener('click', doBurn);
+    $('sol-mint-lp-detail-toggle')?.addEventListener('click', () => {
+        $('sol-mint-lp-detail')?.classList.toggle('hidden');
+    });
+    // burn percentage chips
+    document.querySelectorAll('.percentage-btn[data-sol-pct]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            const bal = parseFloat($('sol-burn-balance')?.textContent?.match(/[\d.]+/)?.[0]) || 0;
+            // balance text is "Balance: X wsXMR" — read the live ATA instead
+            tokenBal(ataOf(cfg.wsxmrMint, wallet?.publicKey || PublicKey.default)).then((raw) => {
+                const b = Number(raw) / 1e8;
+                const pct = Number(btn.dataset.solPct);
+                const inp = $('sol-burn-amount');
+                if (inp) inp.value = (b * pct / 100).toFixed(8);
+                updateBurnEstimate();
+                updateActionButtons();
+                const fb = $('sol-burn-pct-feedback');
+                if (fb) fb.textContent = `${pct === 100 ? 'MAX' : pct + '%'} of ${b.toFixed(8)}`;
+            });
+        });
+    });
+    // vault picker dropdown toggles — CSS shows .vp-list under .vault-picker.open
+    for (const p of PICKER_PREFIXES) {
+        $(`${p}-vp-selected`)?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            $(`${p}-picker`)?.classList.toggle('open');
+        });
+    }
+    document.addEventListener('click', (e) => {
+        if (!e.target.closest('.vault-picker')) {
+            document.querySelectorAll('#solana-panel .vault-picker.open').forEach((el) => el.classList.remove('open'));
+        }
+    });
+    renderSolFunding('mint');
+    renderSolFunding('burn');
+    updateActionButtons();
+}

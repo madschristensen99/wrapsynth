@@ -10,6 +10,7 @@ want".
 | BNB Chain | wsXMR ⇄ QQQB | QQQB | Tokenized Invesco QQQ (Nasdaq-100 ETF) — bStocks | BNB |
 | Base | wsXMR ⇄ cbBTC | cbBTC | Coinbase Wrapped BTC (1:1 BTC) | ETH |
 | Robinhood Chain | wsXMR ⇄ SPY | SPY | Robinhood stock token tracking SPDR S&P 500 | ETH |
+| Ethereum | wsXMR ⇄ DAI | DAI | MakerDAO collateral-backed USD stablecoin | ETH |
 
 ## What each action requires
 
@@ -28,11 +29,11 @@ want".
 ### Buy wsXMR on the DEX
 - Any token the router can path through. The wsXMR pool pairs with the
   collateral asset, so routes look like `USDT → QQQB → wsXMR` (PancakeSwap
-  on BNB), `USDC → cbBTC → wsXMR` (Uniswap on Base). You do **not** need to
+  on BNB), `USDC → cbBTC → wsXMR` (Uniswap on Base), or `USDC/ETH → DAI → wsXMR` (Uniswap on Ethereum). You do **not** need to
   hold the collateral token yourself.
 
 ### Provide LP liquidity
-- **The collateral token itself** (QQQB / cbBTC / SPY). The hub holds it raw
+- **The collateral token itself** (QQQB / cbBTC / SPY / DAI). The hub holds it raw
   and normalizes to 18-dec units at the boundary — no separate step.
 - Native gas token.
 
@@ -59,6 +60,13 @@ want".
   aggregators (0x RFQ, 1inch Fusion, LiFi); third-party swap frontends
   such as Gifted Stock and Rift route these.
 - **Jurisdiction**: Robinhood stock tokens are *not* offered to US persons.
+
+### Ethereum
+- **ETH (gas)**: withdraw directly to Ethereum mainnet from an exchange or
+  bridge back from an L2. Mainnet gas can be expensive — check fees before
+  starting a mint, burn, vault deposit, or co-LP transaction.
+- **DAI**: available with deep liquidity on Uniswap and across major
+  exchanges/aggregators. DAI is 18-decimal and is held raw by the hub.
 
 ## In-app helpers
 

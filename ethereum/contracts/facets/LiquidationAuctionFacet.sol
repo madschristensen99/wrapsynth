@@ -11,33 +11,39 @@ import {IwsXmrLiquidityRouter} from "../interfaces/router/IwsXmrLiquidityRouter.
 
 /**
  * @title LiquidationAuctionFacet
- * @notice Bonded-kick Dutch haircut liquidation — the oracle-free replacement
- *         for the old oracle-triggered liquidate().
- * @dev Mechanism (docs/ORACLE_FREE_MIGRATION_SPEC.md §2.2):
+ * @notice Bonded-kick Dutch haircut liquidation with endogenous market-priced
+ *         trigger gating when the deployment's pool oracle is active.
+ * @dev Mechanism:
  *
  *      1. kick(vault): anyone posts a bond (2% of vault collateral, floored at
- *         kickBondMin). Opens a GRACE window where the LP cancels the kick by
- *         acting — depositCollateral or repayDebt — proving liveness; the bond
+ *         kickBondMin). When the endogenous engine is active, the vault must
+ *         objectively be below market-priced liquidation coverage. Opens a
+ *         GRACE window where the LP cancels only by restoring coverage —
+ *         depositCollateral or repayDebt must leave the vault covered; the bond
  *         is paid to the vault either way the kick resolves in the LP's favor.
  *      2. After grace the auction opens. In-flight burns are settled and co-LP
  *         positions unwound so the offer is clean, then offeredCollateral is
  *         snapshotted (free collateral; key bonds excluded). During
  *         AUCTION_OPEN_DELAY bids still revert — the LP may repayDebt in full
  *         to cancel outright (bond → LP).
- *      3. ACTIVE: X(t) decays linearly from 100% to 5% over AUCTION_DURATION.
+ *      3. ACTIVE: X(t) rises linearly from 5% to 100% over AUCTION_DURATION.
  *         First bid wins: bidder burns wsXMR equal to the vault's FULL actual
- *         debt and receives X% of offeredCollateral. Surplus above X returns to
+ *         debt and receives X% of offeredCollateral. Because payment is fixed,
+ *         the rising offer creates price discovery: competitive bidders clear
+ *         at the smallest X covering the debt. Surplus above X returns to
  *         the LP; the kicker receives CHIP_BPS of the surplus plus their bond.
- *         If clearing X* ≤ KICK_SANE (80%) the kick was wrongful — the vault was
- *         ≥125% collateralized at its own threshold — and the bond goes to the LP.
+ *         In fallback mode, clearing X* ≤ KICK_SANE (80%) classifies the kick as
+ *         wrongful and sends the bond to the LP. Under endogenous triggering there
+ *         is no self-declared threshold for that ex-post comparison.
  *      4. ENDED with no bid → resolveKick freezes the vault: mints/burns/
  *         withdrawals revert; only repayDebt, depositCollateral, reauction and
  *         backstopVault remain. Bond returns to the kicker.
  *      5. reauction retries discovery exactly once per vault. backstopVault lets
  *         a healthy LP absorb a frozen vault's debt+collateral outright.
  *
- *      No price is ever consulted — the auction discovers the settlement
- *      haircut in the market.
+ *      The endogenous TWAP can only gate whether a kick starts. It never sets
+ *      the collateral seizure price — the auction discovers execution in the
+ *      market. In fallback mode the permissionless bonded challenge remains.
  */
 contract LiquidationAuctionFacet is wsXmrStorage, ILiquidationAuctionFacet {
     using SafeERC20 for IERC20;
@@ -71,9 +77,10 @@ contract LiquidationAuctionFacet is wsXmrStorage, ILiquidationAuctionFacet {
 
     /**
      * @notice Kick a vault — post a bond and open the grace window.
-     * @dev Permissionless. No solvency proof required: the auction itself is
-     *      the solvency test. Requires the vault be active, unfrozen, not
-     *      already kicked, past its re-kick cooldown, and carrying debt.
+     * @dev Permissionless. When endogenous pricing is active, the vault must
+     *      objectively fail market-priced liquidation coverage; in fallback mode
+     *      the bonded challenge remains open without a solvency proof. Requires
+     *      the vault be active, unfrozen, not already kicked, past cooldown, and carrying debt.
      */
     function kick(address lpVault) external {
         if (_reentrancyStatus == _ENTERED) revert ReentrancyGuard();
@@ -83,10 +90,24 @@ contract LiquidationAuctionFacet is wsXmrStorage, ILiquidationAuctionFacet {
         if (!v.active) revert IErrors.VaultDoesNotExist();
         if (vaultFrozen[lpVault]) revert VaultIsFrozen();
         if (vaultKicks[lpVault].active) revert KickActive();
-        if (block.number < vaultLastKickResolved[lpVault] + KICK_COOLDOWN_BLOCKS) {
+        if (block.timestamp < vaultLastKickResolved[lpVault] + KICK_COOLDOWN_BLOCKS) {
             revert KickOnCooldown();
         }
-        if (_denormalizeDebt(v.normalizedDebt) == 0) revert IErrors.InsufficientDebt();
+        uint256 debt = _denormalizeDebt(v.normalizedDebt);
+        if (debt == 0) revert IErrors.InsufficientDebt();
+
+        // When the endogenous market engine has enough liquidity, a kick must be
+        // objectively justified: collateral backing below the multi-window TWAP
+        // liquidation threshold. In fallback mode the bonded kick remains the
+        // permissionless challenge mechanism. Either way, the auction — not the
+        // TWAP — determines collateral execution.
+        EndogenousRisk memory risk = _endogenousRisk();
+        if (risk.active) {
+            uint256 obligations = debt + v.pendingDebt + v.interLPPayableTotal;
+            if (_marketLiquidationCoverageOk(v, obligations, risk.liquidationThreshold)) {
+                revert NotLiquidatable();
+            }
+        }
 
         _startKick(lpVault, v, false);
 
@@ -107,7 +128,7 @@ contract LiquidationAuctionFacet is wsXmrStorage, ILiquidationAuctionFacet {
         if (!vaultFrozen[lpVault]) revert IErrors.InvalidStatus();
         if (vaultReauctionUsed[lpVault]) revert NoReauctionAvailable();
         if (vaultKicks[lpVault].active) revert KickActive();
-        if (block.number < vaultLastKickResolved[lpVault] + KICK_COOLDOWN_BLOCKS) {
+        if (block.timestamp < vaultLastKickResolved[lpVault] + KICK_COOLDOWN_BLOCKS) {
             revert KickOnCooldown();
         }
         if (_denormalizeDebt(v.normalizedDebt) == 0) revert IErrors.InsufficientDebt();
@@ -131,11 +152,11 @@ contract LiquidationAuctionFacet is wsXmrStorage, ILiquidationAuctionFacet {
 
         IERC20(collateralToken).safeTransferFrom(msg.sender, address(this), bondRaw);
 
-        uint256 end = block.number + KICK_GRACE_BLOCKS + AUCTION_OPEN_DELAY_BLOCKS + AUCTION_DURATION_BLOCKS;
+        uint256 end = block.timestamp + KICK_GRACE_BLOCKS + AUCTION_OPEN_DELAY_BLOCKS + AUCTION_DURATION_BLOCKS;
         vaultKicks[lpVault] = Kick({
             kicker: msg.sender,
             bond: bondMoved,
-            kickBlock: block.number,
+            kickBlock: block.timestamp,
             auctionEnd: end,
             offeredCollateral: 0,
             auctionOpened: false,
@@ -164,7 +185,7 @@ contract LiquidationAuctionFacet is wsXmrStorage, ILiquidationAuctionFacet {
 
         Kick storage k = vaultKicks[lpVault];
         if (!k.active) revert NoActiveKick();
-        if (block.number < k.kickBlock + KICK_GRACE_BLOCKS) revert BidNotOpen();
+        if (block.timestamp < k.kickBlock + KICK_GRACE_BLOCKS) revert BidNotOpen();
 
         _ensureAuctionOpened(lpVault, _vaults[lpVault], k);
 
@@ -232,7 +253,11 @@ contract LiquidationAuctionFacet is wsXmrStorage, ILiquidationAuctionFacet {
         uint256 totalOutNorm = _normFromRaw(bidderRaw) + _normFromRaw(chipRaw);
         v.collateralShares = totalOutNorm > v.collateralShares ? 0 : v.collateralShares - totalOutNorm;
 
-        bool wrongful = xBps <= KICK_SANE_BPS;
+        // Under endogenous triggering there is no self-declared ex-post "sane"
+        // threshold to compare against — the auction clearing result is execution
+        // discovery, not proof that the objective trigger was wrongful. In fallback
+        // bonded-kick mode retain the legacy wrongful-kick classification.
+        bool wrongful = _endogenousRisk().active ? false : xBps <= KICK_SANE_BPS;
         uint256 kickerPayout;
         if (wrongful) {
             // Wrongful kick — bond compensates the LP (credited to vault equity).
@@ -252,7 +277,7 @@ contract LiquidationAuctionFacet is wsXmrStorage, ILiquidationAuctionFacet {
         globalTotalDebt = globalTotalDebt > actualDebt ? globalTotalDebt - actualDebt : 0;
 
         // Nonces were bumped at auction open; record resolution + clear the kick.
-        vaultLastKickResolved[lpVault] = block.number;
+        vaultLastKickResolved[lpVault] = block.timestamp;
         delete vaultKicks[lpVault];
 
         IwsXmrHub(address(this)).burnTokens(msg.sender, actualDebt);
@@ -287,7 +312,7 @@ contract LiquidationAuctionFacet is wsXmrStorage, ILiquidationAuctionFacet {
         _ensureAuctionOpened(lpVault, v, k);
 
         vaultFrozen[lpVault] = true;
-        vaultLastKickResolved[lpVault] = block.number;
+        vaultLastKickResolved[lpVault] = block.timestamp;
 
         uint256 bondRaw = _rawFromNorm(k.bond);
         if (bondRaw > 0) {
@@ -303,21 +328,32 @@ contract LiquidationAuctionFacet is wsXmrStorage, ILiquidationAuctionFacet {
     ///      Cancels the kick and pays the bond to the LP's vault equity.
     function _cancelKickBondToLP(Vault storage v, Kick storage k, address lpVault) internal {
         v.collateralShares += k.bond;
-        vaultLastKickResolved[lpVault] = block.number;
+        vaultLastKickResolved[lpVault] = block.timestamp;
         delete vaultKicks[lpVault];
         emit KickCancelled(lpVault, k.kicker, k.bond, true);
     }
 
-    /// @dev Dutch haircut X(t): linear decay from HAIRCUT_START_BPS to
-    ///      HAIRCUT_FLOOR_BPS over AUCTION_DURATION_BLOCKS, measured from the
+    /// @dev Dutch haircut X(t): linear ASCENT from HAIRCUT_FLOOR_BPS to
+    ///      HAIRCUT_START_BPS over AUCTION_DURATION_BLOCKS, measured from the
     ///      end of the open delay.
+    ///
+    ///      The bidder's payment is fixed (the vault's full debt), so the offer
+    ///      must IMPROVE over time for price discovery to exist: X starts low
+    ///      (5% of offered collateral — unprofitable for any realistically
+    ///      collateralized vault) and rises toward 100%. Competing bidders then
+    ///      clear at the smallest X that covers debt at market value, returning
+    ///      the remaining surplus to the LP. If X instead decayed from 100%,
+    ///      waiting would strictly worsen the deal (same debt, less collateral),
+    ///      so every profitable auction would be sniped at t=0 at X=100% — zero
+    ///      discovery, LP always wiped out, and the wrongful-kick test
+    ///      (clearing X* ≤ KICK_SANE) could never trigger.
     function _currentXBps(Kick memory k) internal view returns (uint256) {
         uint256 auctionStart = k.kickBlock + KICK_GRACE_BLOCKS + AUCTION_OPEN_DELAY_BLOCKS;
-        if (block.number <= auctionStart) return HAIRCUT_START_BPS;
-        uint256 elapsed = block.number - auctionStart;
-        if (elapsed >= AUCTION_DURATION_BLOCKS) return HAIRCUT_FLOOR_BPS;
+        if (block.timestamp <= auctionStart) return HAIRCUT_FLOOR_BPS;
+        uint256 elapsed = block.timestamp - auctionStart;
+        if (elapsed >= AUCTION_DURATION_BLOCKS) return HAIRCUT_START_BPS;
         uint256 span = HAIRCUT_START_BPS - HAIRCUT_FLOOR_BPS;
-        return HAIRCUT_START_BPS - (span * elapsed) / AUCTION_DURATION_BLOCKS;
+        return HAIRCUT_FLOOR_BPS + (span * elapsed) / AUCTION_DURATION_BLOCKS;
     }
 
     // ========== BACKSTOP ==========
@@ -328,7 +364,7 @@ contract LiquidationAuctionFacet is wsXmrStorage, ILiquidationAuctionFacet {
      *      unresolved, which is resolved to frozen inline first). No wsXMR
      *      sourcing needed — the new vault takes on the normalized debt and
      *      absorbs all remaining collateral. Post-check: the absorbing vault
-     *      must still cover debt+pendingDebt at its OWN declared threshold.
+     *      must still cover debt+pendingDebt at its effective coverage threshold.
      */
     function backstopVault(address oldVault) external {
         if (_reentrancyStatus == _ENTERED) revert ReentrancyGuard();
@@ -371,6 +407,7 @@ contract LiquidationAuctionFacet is wsXmrStorage, ILiquidationAuctionFacet {
         oldV.collateralShares = 0;
         oldV.lockedCollateral = 0;
         oldV.deployedCollateral = 0;
+        oldV.deployedWsxmr = 0;
         oldV.liquidationNonce++;
         oldV.mintNonce++;
         vaultFrozen[oldVault] = false;
@@ -378,7 +415,10 @@ contract LiquidationAuctionFacet is wsXmrStorage, ILiquidationAuctionFacet {
         // Post-check: absorbing vault must cover debt+pendingDebt at its own threshold.
         uint256 newDebt = _denormalizeDebt(newV.normalizedDebt);
         uint256 freeNew = _freeCollateral(newV);
-        if (freeNew < _requiredCollateral(newDebt + newV.pendingDebt, newV.thresholdSharesPerWsxmr)) {
+        if (
+            freeNew
+                < _requiredCollateral(newDebt + newV.pendingDebt + newV.interLPPayableTotal, _coverageThreshold(newV))
+        ) {
             revert IErrors.InsufficientCollateral();
         }
 
@@ -422,7 +462,7 @@ contract LiquidationAuctionFacet is wsXmrStorage, ILiquidationAuctionFacet {
         return (
             true,
             uint8(p),
-            p == KickPhase.ACTIVE ? _currentXBps(k) : HAIRCUT_START_BPS,
+            p == KickPhase.ACTIVE ? _currentXBps(k) : (p == KickPhase.ENDED ? HAIRCUT_START_BPS : HAIRCUT_FLOOR_BPS),
             k.offeredCollateral,
             k.bond,
             k.kicker,
@@ -446,9 +486,7 @@ contract LiquidationAuctionFacet is wsXmrStorage, ILiquidationAuctionFacet {
     function _settleCommittedBurnSlash(BurnRequest storage burnReq, Vault storage v) internal {
         uint256 parCollateral = _parCollateral(burnReq.wsxmrAmount, burnReq.thresholdAtRequest);
 
-        uint256 userBase = parCollateral < burnReq.lockedCollateral
-            ? parCollateral
-            : burnReq.lockedCollateral;
+        uint256 userBase = parCollateral < burnReq.lockedCollateral ? parCollateral : burnReq.lockedCollateral;
         uint256 userPayout = userBase + burnReq.rewardCollateral;
 
         uint256 totalLockSlash = burnReq.lockedCollateral + burnReq.rewardCollateral;
@@ -470,6 +508,7 @@ contract LiquidationAuctionFacet is wsXmrStorage, ILiquidationAuctionFacet {
         }
         v.normalizedDebt -= normalizedBurnAmount;
         globalTotalDebt -= _denormalizeDebt(normalizedBurnAmount);
+        IwsXmrHub(address(this)).burnTokens(address(this), burnReq.wsxmrAmount);
 
         if (payoutRaw > 0) {
             pendingReturns[burnReq.user][collateralToken] += payoutRaw;
@@ -502,6 +541,7 @@ contract LiquidationAuctionFacet is wsXmrStorage, ILiquidationAuctionFacet {
         }
         v.normalizedDebt -= normalizedBurnAmount;
         globalTotalDebt -= _denormalizeDebt(normalizedBurnAmount);
+        IwsXmrHub(address(this)).burnTokens(address(this), burnReq.wsxmrAmount);
 
         if (globalPendingBurnDebt < burnReq.wsxmrAmount) globalPendingBurnDebt = 0;
         else globalPendingBurnDebt -= burnReq.wsxmrAmount;
@@ -534,12 +574,11 @@ contract LiquidationAuctionFacet is wsXmrStorage, ILiquidationAuctionFacet {
                 if (globalPendingBurnDebt < burnReq.wsxmrAmount) globalPendingBurnDebt = 0;
                 else globalPendingBurnDebt -= burnReq.wsxmrAmount;
 
-                // Re-mint wsXMR to user
-                IwsXmrHub(address(this)).mintTokens(burnReq.user, burnReq.wsxmrAmount);
+                // Return the escrowed wsXMR to the user.
+                IwsXmrHub(address(this)).transferAsset(wsxmrToken, burnReq.user, burnReq.wsxmrAmount);
 
                 burnReq.status = BurnStatus.CANCELLED;
                 emit BurnCancelled(burnReq.requestId);
-
             } else if (burnReq.status == BurnStatus.COMMITTED) {
                 if (burnReq.revealedSecret != bytes32(0)) {
                     // LP already revealed — the user can claim the XMR. Settle rather than
@@ -567,21 +606,25 @@ contract LiquidationAuctionFacet is wsXmrStorage, ILiquidationAuctionFacet {
             uint256 tokenId = _vaultPositions[lpVault][idx];
             PositionMetadata memory meta = _positionMetadata[tokenId];
 
-            (uint256 collOut, uint256 wsxmrOut) = IwsXmrLiquidityRouter(liquidityRouter)
-                .drainPosition(tokenId, uint16(DEFAULT_COLP_SLIPPAGE_BPS));
+            (uint256 collOut, uint256 wsxmrOut) =
+                IwsXmrLiquidityRouter(liquidityRouter).drainPosition(tokenId, uint16(DEFAULT_COLP_SLIPPAGE_BPS));
 
-            if (collOut > 0) {
-                vault.collateralShares += _normFromRaw(collOut);
-            }
-            if (wsxmrOut > 0) {
-                pendingReturns[meta.user][wsxmrToken] += wsxmrOut;
-            }
+            // Same 50/50 distribution as voluntary unwind — the vault's wsXMR
+            // share burns against its debt (shrinking what bidders must cover)
+            // and its collateral share enlarges the auctionable backing.
+            _distributeCoLPProceeds(vault, meta.user, collOut, wsxmrOut);
 
             if (vault.deployedCollateral >= meta.collateralOriginal) {
                 vault.deployedCollateral -= meta.collateralOriginal;
             } else {
                 vault.deployedCollateral = 0;
             }
+            if (vault.deployedWsxmr >= meta.wsxmrOriginal) {
+                vault.deployedWsxmr -= meta.wsxmrOriginal;
+            } else {
+                vault.deployedWsxmr = 0;
+            }
+            _removeProtocolCoLPLiquidity(lpVault, meta.liquidity);
 
             _vaultPositions[lpVault].pop();
 

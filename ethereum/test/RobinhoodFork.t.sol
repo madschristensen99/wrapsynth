@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {IBurnFacet} from "../contracts/interfaces/facets/IBurnFacet.sol";
 import {console} from "forge-std/Test.sol";
 import {RobinhoodTestBase} from "./RobinhoodTestBase.sol";
 import {wsXmrHub} from "../contracts/core/wsXmrHub.sol";
 import {VaultFacet} from "../contracts/facets/VaultFacet.sol";
 import {CoLPFacet} from "../contracts/facets/CoLPFacet.sol";
 import {MintFacet} from "../contracts/facets/MintFacet.sol";
-import {BurnFacet} from "../contracts/facets/BurnFacet.sol";
 import {wsXMR} from "../contracts/wsXMR.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Ed25519} from "../contracts/Ed25519.sol";
@@ -137,7 +137,7 @@ contract RobinhoodForkTest is RobinhoodTestBase {
 
         vm.startPrank(user);
         wsxmr.approve(address(hub), burnAmount);
-        bytes32 burnId = BurnFacet(address(hub)).requestBurn(
+        bytes32 burnId = IBurnFacet(address(hub)).requestBurn(
             burnAmount,
             lp,
             user,
@@ -150,10 +150,10 @@ contract RobinhoodForkTest is RobinhoodTestBase {
         assertEq(wsxmr.balanceOf(user), burnAmount, "wsXMR should be burned/locked at request");
 
         // User aborts after the request deadline passes
-        (,,,,,,,, uint256 deadline,,,,,,,,) = hub.burnRequests(burnId);
-        vm.roll(deadline + 1);
+        (,,,,,,,, uint256 deadline,,,,,,,,,) = hub.burnRequests(burnId);
+        vm.warp(deadline + 1);
         vm.prank(user);
-        BurnFacet(address(hub)).abortBurn(burnId);
+        IBurnFacet(address(hub)).abortBurn(burnId);
 
         assertEq(wsxmr.balanceOf(user), burnAmount * 2, "abortBurn should restore wsXMR");
     }

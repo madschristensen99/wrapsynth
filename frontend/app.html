@@ -6,18 +6,18 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<title>Wrapsynth — Monero DeFi</title>
-<meta name="description" content="Mint and burn wsXMR. Bridge your Monero across BNB Chain, Base, and Robinhood Chain with trustless atomic swaps backed by >200% collateral.">
-<meta property="og:title" content="Wrapsynth | Atomic Liquidity for Monero">
-<meta property="og:description" content="Mint and burn wsXMR. Bridge your Monero across BNB Chain, Base, and Robinhood Chain with trustless atomic swaps backed by >200% collateral.">
+<title>WrapSynth — Trust-Minimized XMR Issuance</title>
+<meta name="description" content="Mint and redeem wsXMR through atomic key-reveal swaps. Market-priced collateral triggers auctions; atomic execution stays independent of price feeds.">
+<meta property="og:title" content="WrapSynth | Atomic XMR Issuance">
+<meta property="og:description" content="Mint and redeem wsXMR through atomic key-reveal swaps. Market-priced collateral triggers auctions; atomic execution stays independent of price feeds.">
 <meta property="og:image" content="https://wrapsynth.com/frontend/og-image.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:url" content="https://wrapsynth.com/app">
 <meta property="og:type" content="website">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="Wrapsynth | Atomic Liquidity for Monero">
-<meta name="twitter:description" content="Mint and burn wsXMR. Bridge your Monero across BNB Chain, Base, and Robinhood Chain with trustless atomic swaps backed by >200% collateral.">
+<meta name="twitter:title" content="WrapSynth | Atomic XMR Issuance">
+<meta name="twitter:description" content="Mint and redeem wsXMR through atomic key-reveal swaps. Market-priced collateral triggers auctions; atomic execution stays independent of price feeds.">
 <meta name="twitter:image" content="https://wrapsynth.com/frontend/og-image.png">
 <link rel="icon" type="image/x-icon" href="./favicon_monero/favicon.ico">
 <link rel="icon" type="image/png" sizes="32x32" href="./favicon_monero/favicon-32x32.png">
@@ -163,7 +163,7 @@ if ('serviceWorker' in navigator) {
           <div class="r" id="mint-vault-info" style="display:none"><span>Vault capacity</span><b id="mint-capacity">—</b></div>
           <div class="r"><span id="mint-fee-label">LP mint fee</span><b id="mint-fee">—</b></div>
           <div class="r"><span>LP timeout window</span><b id="mint-timeout">—</b></div>
-          <div class="r"><span>Backing collateral</span><b id="mint-backing-collateral">—</b></div>
+          <div class="r"><span>Insurance collateral</span><b id="mint-backing-collateral">—</b></div>
         </div>
 
         <div id="mint-lp-detail" class="lp-detail hidden">
@@ -175,7 +175,8 @@ if ('serviceWorker' in navigator) {
             <div class="lp-detail-top">
               <div class="lp-detail-chart" id="mint-lp-chart"></div>
               <div class="lp-detail-stats">
-                <div class="lp-stat-row"><span>Collateral ratio</span><b id="mint-lp-cr" class="lp-cr">—</b></div>
+                <div class="lp-stat-row"><span>CR (thr / mkt)</span><b id="mint-lp-cr" class="lp-cr">—</b></div>
+                <div class="lp-stat-row"><span>Auction state</span><b id="mint-lp-auction">—</b></div>
                 <div class="lp-stat-row"><span>Total collateral</span><b id="mint-lp-collateral">—</b></div>
                 <div class="lp-stat-row"><span>Total debt</span><b id="mint-lp-debt">—</b></div>
                 <div class="lp-stat-row"><span>Mint capacity</span><b id="mint-lp-capacity">—</b></div>
@@ -266,7 +267,8 @@ if ('serviceWorker' in navigator) {
             <div class="lp-detail-top">
               <div class="lp-detail-chart" id="burn-lp-chart"></div>
               <div class="lp-detail-stats">
-                <div class="lp-stat-row"><span>Collateral ratio</span><b id="burn-lp-cr" class="lp-cr">—</b></div>
+                <div class="lp-stat-row"><span>CR (thr / mkt)</span><b id="burn-lp-cr" class="lp-cr">—</b></div>
+                <div class="lp-stat-row"><span>Auction state</span><b id="burn-lp-auction">—</b></div>
                 <div class="lp-stat-row"><span>Total collateral</span><b id="burn-lp-collateral">—</b></div>
                 <div class="lp-stat-row"><span>Total debt</span><b id="burn-lp-debt">—</b></div>
                 <div class="lp-stat-row"><span>Burn reward</span><b id="burn-lp-reward">—</b></div>
@@ -445,8 +447,17 @@ if ('serviceWorker' in navigator) {
   </div>
 
   <div class="strip">
+    <div class="risk-strip" id="risk-strip">
+      <div class="risk-title"><b>Collateral risk engine</b><span id="risk-mode-detail">Reading pool security...</span></div>
+      <div class="risk-grid">
+        <div class="risk-cell"><span>Mode</span><b id="risk-mode">—</b></div>
+        <div class="risk-cell"><span>Pool liquidity</span><b id="risk-liquidity">—</b></div>
+        <div class="risk-cell"><span>Mint coverage</span><b id="risk-mint-threshold">—</b></div>
+        <div class="risk-cell"><span>Liquidation trigger</span><b id="risk-liquidation-threshold">—</b></div>
+      </div>
+    </div>
     <div class="global">
-      <div class="g"><div class="n" id="tvl-stat">$--</div><div class="k">TVL</div></div>
+      <div class="g"><div class="n" id="tvl-stat">$--</div><div class="k">Insurance collateral</div></div>
       <div class="g"><div class="n" id="vaults-stat">--</div><div class="k">Active Vaults</div></div>
       <div class="g"><div class="n" id="volume-stat">$--</div><div class="k">24h Volume</div></div>
     </div>
@@ -482,8 +493,8 @@ if ('serviceWorker' in navigator) {
 
 <!-- Populate footer address links from the active chain's manifest -->
 <script type="module">
-  const { bootChain } = await import('./js/chainPicker.js?v=3.60');
-  const { getActiveChain, CONTRACTS } = await import('./js/config.js?v=3.60');
+  const { bootChain } = await import('./js/chainPicker.js?v=3.66');
+  const { getActiveChain, CONTRACTS } = await import('./js/config.js?v=3.66');
   const key = await bootChain();
   if (key) {
     const explorer = getActiveChain().explorer;
@@ -496,6 +507,6 @@ if ('serviceWorker' in navigator) {
     if (router && CONTRACTS.liquidityRouter) { router.textContent = short(CONTRACTS.liquidityRouter); router.href = `${explorer}/address/${CONTRACTS.liquidityRouter}`; }
   }
 </script>
-<script type="module" src="./js/main.js?v=3.60"></script>
+<script type="module" src="./js/main.js?v=3.66"></script>
 </body>
 </html>

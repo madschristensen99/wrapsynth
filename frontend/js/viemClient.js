@@ -2,7 +2,7 @@
 // Uses createPublicClient and createWalletClient as required
 
 import { createPublicClient, createWalletClient, custom, http, fallback, parseAbi, defineChain } from 'https://esm.sh/viem@2.7.0';
-import { CHAINS, CONTRACTS, ABIS, RAW_ABIS, getActiveChain, getActiveChainKey } from './config.js?v=3.60';
+import { CHAINS, CONTRACTS, ABIS, RAW_ABIS, getActiveChain, getActiveChainKey } from './config.js?v=3.66';
 
 // viem chain definitions, built lazily from the CHAINS registry so every
 // supported chain (including ones viem doesn't ship built-in) works.
@@ -10,6 +10,7 @@ const _viemChains = {};
 export function getViemChain(chainKey = getActiveChainKey()) {
     const cfg = CHAINS[chainKey];
     if (!cfg) throw new Error(`Unknown chain: ${chainKey}`);
+    if (cfg.evm === false) throw new Error(`${cfg.name} is not an EVM chain`);
     if (!_viemChains[chainKey]) {
         _viemChains[chainKey] = defineChain({
             id: cfg.chainId,
@@ -28,11 +29,29 @@ const _extraHubAbi = parseAbi([
     'function abortBurn(bytes32 requestId) external',
     'function forceSettleBurn(bytes32 requestId) external',
     'function resolveDeclinedProposal(bytes32 requestId, bytes32 userSecret) external',
+    'function refundCommittedBurn(bytes32 requestId, bytes32 userSecret) external',
+    'function requestBurnWithIssuer(uint256 wsxmrAmount, address lpVault, address issuerVault, address user, bytes32 claimCommitment, bytes32 userPublicKey, bytes32 userViewKey) external returns (bytes32 requestId)',
     'function abandonedBurns(bytes32 requestId) external view returns (bool)',
     'function getVaultBurnRequests(address vault) external view returns (bytes32[])'
 ]);
+const _endogenousRiskAbi = [{
+    type: 'function', name: 'getEndogenousRisk', stateMutability: 'view',
+    inputs: [],
+    outputs: [{
+        type: 'tuple', name: '', internalType: 'struct wsXmrStorage.EndogenousRisk',
+        components: [
+            { type: 'bool', name: 'active', internalType: 'bool' },
+            { type: 'uint256', name: 'shortPrice', internalType: 'uint256' },
+            { type: 'uint256', name: 'mediumPrice', internalType: 'uint256' },
+            { type: 'uint256', name: 'longPrice', internalType: 'uint256' },
+            { type: 'uint256', name: 'mintThreshold', internalType: 'uint256' },
+            { type: 'uint256', name: 'liquidationThreshold', internalType: 'uint256' },
+            { type: 'uint256', name: 'harmonicLiquidity', internalType: 'uint256' }
+        ]
+    }]
+}];
 export const parsedABIs = {
-    hub: [...parseAbi(ABIS.hub), ..._extraHubAbi],
+    hub: [...parseAbi(ABIS.hub), ..._extraHubAbi, ..._endogenousRiskAbi],
     wsxmr: parseAbi(ABIS.wsxmr),
     liquidityRouter: parseAbi(ABIS.liquidityRouter)
 };
@@ -82,6 +101,14 @@ export async function initializeClients() {
 
 // Re-bind clients when the user picks a different chain.
 window.addEventListener('wrapsynth:chainChanged', () => {
+    const cfg = getActiveChain();
+    if (cfg?.evm === false) {
+        // Non-EVM chain — drop stale EVM clients; the chain's own module
+        // (e.g. js/solana/) owns wallet + RPC from here on.
+        publicClient = null;
+        walletClient = null;
+        return;
+    }
     publicClient = createPublicClient({ chain: getViemChain(), transport: getTransport() });
     if (typeof window.ethereum !== 'undefined') {
         walletClient = createWalletClient({

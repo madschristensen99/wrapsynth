@@ -3,16 +3,22 @@ import * as ethers from 'ethers';
 /**
  * Bonded-kick liquidation auction watcher + optional seeded bidder.
  *
- * Oracle-free liquidation: anyone can post a bond to kick() a vault. The LP
- * gets a grace window to cancel (any depositCollateral or partial repayDebt),
- * then the auction opens with a Dutch haircut decaying 100% -> 5%. A no-bid
+ * Endogenous-CDP liquidation: when the pool risk engine is active, kick() is
+ * objectively gated by multi-window market-priced coverage. In fallback mode a
+ * bonded permissionless challenge remains. The LP gets a grace window to
+ * cancel — but only if the action leaves the vault covered at the effective
+ * threshold afterwards. Then the auction
+ * opens with a Dutch haircut decaying 100% -> 5%. A no-bid
  * auction freezes the vault until reauction/backstop.
  *
  * Behavior:
  *  - Tracks KickStarted/ReauctionStarted for every vault on this deployment.
  *  - Own vault: logs the grace deadline; with KICK_AUTOCANCEL=true cancels the
- *    kick ourselves — a 1-unit repayDebt, or a small depositCollateral top-up
- *    when we hold no wsXMR. Either credits the kicker's bond to vault equity.
+ *    kick ourselves. Grace cancels are coverage-gated on-chain: the kick only
+ *    clears if the vault is covered at its declared threshold AFTER the action.
+ *    Covered vaults take the cheap path (repayDebt(1) or a dust depositCollateral);
+ *    under-covered vaults get a sized top-up deposit or wsXMR repay that restores
+ *    coverage. Either way the kicker's bond is credited to vault equity.
  *  - Seeded bidder (SEEDED_BIDDER=true): bids on ACTIVE auctions while the
  *    haircut X(t) >= SEEDED_BIDDER_MIN_X_BPS (default 7000 = 70% of offered
  *    collateral). Bidding burns the vault's full debt in wsXMR, so the bid is
@@ -57,6 +63,7 @@ export function createKickWatcher(ctx) {
     'function balanceOf(address) view returns (uint256)',
     'function allowance(address owner, address spender) view returns (uint256)',
     'function approve(address spender, uint256 amount) returns (bool)',
+    'function decimals() view returns (uint8)',
   ];
   async function wsxmrToken() {
     if (!wsxmr) {
@@ -103,50 +110,165 @@ export function createKickWatcher(ctx) {
   }
 
   // ─── Own-vault cancel ────────────────────────────────────────────────────
-  // During GRACE, any repayDebt or depositCollateral cancels the kick and pays
-  // the kicker's bond into our vault equity. Cheapest path first: burn 1 unit
-  // of wsXMR debt; fall back to a tiny collateral deposit when we hold none.
+  // During GRACE a depositCollateral or repayDebt cancels the kick ONLY if the
+  // vault is covered at its declared threshold afterwards (Phase-1 coverage
+  // gate). Covered vaults take the cheap path; under-covered vaults need a
+  // sized cure or the kick runs into the auction.
+  //
+  // Mirrors VaultFacet._coverageOk: backing = freeCollateral + deployedCollateral;
+  // effective = (debt + pendingDebt) - deployedWsxmr; covered iff
+  // backing >= effective * threshold / 1e8. Collateral values normalized
+  // 18-dec; debt passed in as actual wsXMR units (normalizedDebt × index).
+  // When endogenous pricing is active the caller passes risk.mintThreshold as
+  // the effective threshold if it exceeds the vault's self-quote.
+  const WSXMR_UNIT = 100000000n;
+  const WEI = 1000000000000000000n;
+  function coverageState(v, debtActual, thresholdOverride = null) {
+    const free = v.collateralShares > v.lockedCollateral
+      ? v.collateralShares - v.lockedCollateral : 0n;
+    const backing = free + (v.deployedCollateral || 0n);
+    const obligations = debtActual + (v.pendingDebt || 0n) + (v.interLPPayableTotal || 0n);
+    const deployedWsxmr = v.deployedWsxmr || 0n;
+    const effective = obligations > deployedWsxmr ? obligations - deployedWsxmr : 0n;
+    const threshold = thresholdOverride || (v.thresholdSharesPerWsxmr || 0n);
+    const required = effective * threshold / WSXMR_UNIT;
+    return { backing, required, shortfall: required > backing ? required - backing : 0n, obligations, deployedWsxmr };
+  }
+
+  // wsXMR repay needed so post-repay coverage holds. Solves
+  // backing >= (obligations - repay - deployedWsxmr) * threshold / 1e8.
+  function repayNeededForCoverage(v, cov, thresholdOverride = null) {
+    const threshold = thresholdOverride || (v.thresholdSharesPerWsxmr || 0n);
+    if (threshold === 0n) return null;
+    // Max effective obligations the backing can support.
+    const effMax = (cov.backing * WSXMR_UNIT) / threshold;
+    const obligationsMax = effMax + cov.deployedWsxmr;
+    const needed = cov.obligations > obligationsMax ? cov.obligations - obligationsMax : 0n;
+    return needed;
+  }
+
   async function cancelOwnKick(vaultAddr, state) {
     const entry = watched.get(vaultAddr);
     if (entry && entry.cancelAttempted) return;
     watched.set(vaultAddr, { ...(entry || {}), cancelAttempted: true });
 
     try {
-      const token = await wsxmrToken();
-      const balance = await token.balanceOf(wallet.address);
-      if (balance > 0n) {
-        const nonce = await getNextNonce();
-        console.log(`${LTAG} Cancelling kick on our vault via repayDebt(1) — burns 1 unit, takes kicker bond`);
-        const tx = await hub.repayDebt(1n, { nonce });
-        console.log(`${LTAG} repayDebt tx: ${tx.hash}`);
-        await tx.wait();
-        console.log(`${LTAG} Kick cancelled — kicker bond credited to vault equity`);
-        return;
+      const vault = await hub.getVault(vaultAddr);
+      const index = typeof hub.globalDebtIndex === 'function'
+        ? await hub.globalDebtIndex().catch(() => WEI)
+        : WEI;
+      const debtActual = ((vault.normalizedDebt || 0n) * index) / WEI;
+      let effectiveThreshold = vault.thresholdSharesPerWsxmr || 0n;
+      try {
+        if (typeof hub.getEndogenousRisk === 'function') {
+          const risk = await hub.getEndogenousRisk();
+          if (risk && risk.active && BigInt(risk.mintThreshold || 0) > effectiveThreshold) {
+            effectiveThreshold = BigInt(risk.mintThreshold);
+          }
+        }
+      } catch { /* older deployment — threshold fallback */ }
+      const cov = coverageState(vault, debtActual, effectiveThreshold);
+
+      if (cov.shortfall === 0n) {
+        await cheapCancel(vaultAddr);
+      } else {
+        // Under-covered: sized cure required. Prefer a collateral top-up that
+        // covers the shortfall (+0.5% buffer); fall back to a wsXMR repay that
+        // restores coverage; warn if neither is affordable.
+        const coll = await collateralToken();
+        const collBalance = await coll.balanceOf(wallet.address);
+        const token = await wsxmrToken();
+        const wsxmrBalance = await token.balanceOf(wallet.address);
+
+        // Normalized→raw scale: prefer the hub's collateralScale; fall back to
+        // the token's decimals() if an older ABI lacks the getter.
+        let scale = typeof hub.collateralScale === 'function'
+          ? await hub.collateralScale().catch(() => 0n)
+          : 0n;
+        if (scale === 0n) {
+          try {
+            const dec = Number(await coll.decimals());
+            scale = dec >= 18 ? 1n : 10n ** BigInt(18 - dec);
+          } catch { scale = 1n; }
+        }
+        const depositNorm = (cov.shortfall * 1005n) / 1000n;
+        const depositRaw = depositNorm / scale + 1n;
+
+        if (collBalance >= depositRaw) {
+          const allowance = await coll.allowance(wallet.address, ctx.hubAddress);
+          if (allowance < depositRaw) {
+            const an = await getNextNonce();
+            const atx = await coll.approve(ctx.hubAddress, ethers.MaxUint256, { nonce: an });
+            console.log(`${LTAG} Collateral approve tx: ${atx.hash}`);
+            await atx.wait();
+          }
+          const nonce = await getNextNonce();
+          console.log(`${LTAG} Under-covered kick cancel: depositCollateral(${depositRaw} raw) to restore threshold coverage`);
+          const tx = await hub.depositCollateral(depositRaw, { nonce });
+          console.log(`${LTAG} depositCollateral tx: ${tx.hash}`);
+          await tx.wait();
+        } else {
+          const needed = repayNeededForCoverage(vault, cov, effectiveThreshold);
+          const repay = needed === null ? null : (needed > debtActual ? debtActual : needed);
+          if (repay !== null && repay > 0n && wsxmrBalance >= repay) {
+            const nonce = await getNextNonce();
+            console.log(`${LTAG} Under-covered kick cancel: repayDebt(${repay}) to restore threshold coverage`);
+            const tx = await hub.repayDebt(repay, { nonce });
+            console.log(`${LTAG} repayDebt tx: ${tx.hash}`);
+            await tx.wait();
+          } else {
+            console.warn(`${LTAG} AUTOCANCEL: vault under-covered (shortfall ${cov.shortfall} norm) and cannot afford cure — collateral ${collBalance} < ${depositRaw} raw, wsXMR ${wsxmrBalance} < repay ${repay ?? 'n/a'}. Kick will run to auction; top up collateral or repay debt!`);
+            return;
+          }
+        }
       }
 
-      const coll = await collateralToken();
-      const collBalance = await coll.balanceOf(wallet.address);
-      if (collBalance < DEPOSIT_RAW) {
-        console.warn(`${LTAG} AUTOCANCEL: no wsXMR and collateral balance ${collBalance} < ${DEPOSIT_RAW} — cannot cancel, add funds!`);
-        return;
+      // Verify the kick actually cancelled — coverage-gated cancels can
+      // silently no-op if our sizing was off.
+      const after = await hub.auctionState(vaultAddr);
+      if (after.active) {
+        console.warn(`${LTAG} Cancel attempt did not clear the kick on ${vaultAddr} — vault still under-covered at its effective market/static threshold. Manual intervention needed.`);
+      } else {
+        console.log(`${LTAG} Kick cancelled — kicker bond credited to vault equity`);
       }
-      const allowance = await coll.allowance(wallet.address, ctx.hubAddress);
-      if (allowance < DEPOSIT_RAW) {
-        const an = await getNextNonce();
-        const atx = await coll.approve(ctx.hubAddress, ethers.MaxUint256, { nonce: an });
-        console.log(`${LTAG} Collateral approve tx: ${atx.hash}`);
-        await atx.wait();
-      }
-      const nonce = await getNextNonce();
-      console.log(`${LTAG} Cancelling kick on our vault via depositCollateral(${DEPOSIT_RAW} raw)`);
-      const tx = await hub.depositCollateral(DEPOSIT_RAW, { nonce });
-      console.log(`${LTAG} depositCollateral tx: ${tx.hash}`);
-      await tx.wait();
-      console.log(`${LTAG} Kick cancelled — kicker bond credited to vault equity`);
     } catch (err) {
       resetNonceCache();
       console.error(`${LTAG} Autocancel failed for ${vaultAddr}: ${err.shortMessage || err.message}`);
     }
+  }
+
+  // Cheapest cancel for an already-covered vault: burn 1 unit of wsXMR debt;
+  // fall back to a tiny collateral deposit when we hold none.
+  async function cheapCancel(vaultAddr) {
+    const token = await wsxmrToken();
+    const balance = await token.balanceOf(wallet.address);
+    if (balance > 0n) {
+      const nonce = await getNextNonce();
+      console.log(`${LTAG} Cancelling kick on our vault via repayDebt(1) — burns 1 unit, takes kicker bond`);
+      const tx = await hub.repayDebt(1n, { nonce });
+      console.log(`${LTAG} repayDebt tx: ${tx.hash}`);
+      await tx.wait();
+      return;
+    }
+
+    const coll = await collateralToken();
+    const collBalance = await coll.balanceOf(wallet.address);
+    if (collBalance < DEPOSIT_RAW) {
+      console.warn(`${LTAG} AUTOCANCEL: no wsXMR and collateral balance ${collBalance} < ${DEPOSIT_RAW} — cannot cancel, add funds!`);
+      return;
+    }
+    const allowance = await coll.allowance(wallet.address, ctx.hubAddress);
+    if (allowance < DEPOSIT_RAW) {
+      const an = await getNextNonce();
+      const atx = await coll.approve(ctx.hubAddress, ethers.MaxUint256, { nonce: an });
+      console.log(`${LTAG} Collateral approve tx: ${atx.hash}`);
+      await atx.wait();
+    }
+    const nonce = await getNextNonce();
+    console.log(`${LTAG} Cancelling kick on our vault via depositCollateral(${DEPOSIT_RAW} raw)`);
+    const tx = await hub.depositCollateral(DEPOSIT_RAW, { nonce });
+    console.log(`${LTAG} depositCollateral tx: ${tx.hash}`);
+    await tx.wait();
   }
 
   // ─── Seeded bid ──────────────────────────────────────────────────────────

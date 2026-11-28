@@ -51,6 +51,8 @@ interface IBurnOperations is IErrors {
     event BurnAborted(bytes32 indexed requestId);
     event BurnForceSettled(bytes32 indexed requestId, uint256 collateralPayout);
     event BurnProposalDeclined(bytes32 indexed requestId, bytes32 userSecret);
+    event BurnRefunded(bytes32 indexed requestId, bytes32 userSecret);
+    event InterLPClaimCreated(bytes32 indexed claimId, address indexed issuerVault, address indexed claimantVault, uint256 wsxmrAmount, bytes32 burnRequestId);
     /// @notice Emitted when the LP reveals the burn secret via revealBurnSecret (pre-settlement).
     event BurnSecretRevealed(bytes32 indexed requestId, bytes32 secret);
     
@@ -129,6 +131,23 @@ interface IBurnOperations is IErrors {
     /// @param requestId The burn request ID
     /// @param userSecret The user's Ed25519 private spend key half (revealed on-chain for LP recovery)
     function claimSlashedCollateral(bytes32 requestId, bytes32 userSecret) external;
+
+    /// @notice Refund a committed burn after the LP fails to reveal/finalize.
+    /// @dev This is the atomic reversal path: wsXMR is restored rather than collateral
+    ///      being paid. The caller must reveal the user's Monero spend key half, which
+    ///      lets the LP recover the shared XMR. Mutually exclusive with claimSlashedCollateral.
+    function refundCommittedBurn(bytes32 requestId, bytes32 userSecret) external;
+
+    /// @notice Request a burn through a servicing LP while settling another issuer's obligation.
+    function requestBurnWithIssuer(
+        uint256 wsxmrAmount,
+        address lpVault,
+        address issuerVault,
+        address user,
+        bytes32 claimCommitment,
+        bytes32 userPublicKey,
+        bytes32 userViewKey
+    ) external returns (bytes32 requestId);
     
     /// @notice Holder aborts a REQUESTED burn after timeout. wsXMR restored.
     /// @param requestId The burn request ID

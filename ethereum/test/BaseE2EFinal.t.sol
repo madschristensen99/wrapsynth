@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {IBurnFacet} from "../contracts/interfaces/facets/IBurnFacet.sol";
 import {console} from "forge-std/Test.sol";
 import {BaseMockTestBase} from "./BaseTestBase.sol";
 import {VaultFacet} from "../contracts/facets/VaultFacet.sol";
 import {MintFacet} from "../contracts/facets/MintFacet.sol";
-import {BurnFacet} from "../contracts/facets/BurnFacet.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Ed25519} from "../contracts/Ed25519.sol";
 
@@ -74,7 +74,7 @@ contract E2EFinalTestBase is BaseMockTestBase {
         // User burns half
         uint256 burnAmount = balance / 2;
         vm.prank(user);
-        bytes32 burnId = BurnFacet(address(hub)).requestBurn(burnAmount, lp, user, bytes32(uint256(1)), bytes32(uint256(2)), bytes32(uint256(3)));
+        bytes32 burnId = IBurnFacet(address(hub)).requestBurn(burnAmount, lp, user, bytes32(uint256(1)), bytes32(uint256(2)), bytes32(uint256(3)));
         console.log("[6] Burn requested:", burnAmount, "\n");
         
         // LP proposes hash (using Ed25519)
@@ -84,17 +84,17 @@ contract E2EFinalTestBase is BaseMockTestBase {
         vm.prank(lp);
         bytes32 lpPublicSpendKey = bytes32(uint256(0x1111111111111111111111111111111111111111111111111111111111111111));
         bytes32 lpPublicViewKey = bytes32(uint256(0x2222222222222222222222222222222222222222222222222222222222222222));
-        BurnFacet(address(hub)).proposeHash(burnId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
+        IBurnFacet(address(hub)).proposeHash(burnId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
         console.log("[7] LP proposed hash\n");
         
         // User confirms Monero lock
         vm.prank(user);
-        BurnFacet(address(hub)).confirmMoneroLock(burnId);
+        IBurnFacet(address(hub)).confirmMoneroLock(burnId);
         console.log("[8] User confirmed Monero lock\n");
         
         // LP finalizes burn
         vm.prank(lp);
-        BurnFacet(address(hub)).finalizeBurn(burnId, burnSecret);
+        IBurnFacet(address(hub)).finalizeBurn(burnId, burnSecret);
         
         uint256 finalBalance = wsxmr.balanceOf(user);
         console.log("[9] Burn finalized!");

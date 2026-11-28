@@ -726,11 +726,13 @@ function attachEventListeners() {
     'event BurnAborted(bytes32 indexed requestId)',
     'event BurnProposalDeclined(bytes32 indexed requestId, bytes32 userSecret)',
     'event BurnSlashed(bytes32 indexed requestId, address indexed user, uint256 collateralSeized, bytes32 userSecret)',
+  'event BurnRefunded(bytes32 indexed requestId, bytes32 userSecret)',
     'function proposeHash(bytes32 requestId, bytes32 secretHash, bytes32 lpPublicSpendKey, bytes32 lpPublicViewKey) external',
     'function finalizeBurn(bytes32 requestId, bytes32 secret) external',
     'function revealBurnSecret(bytes32 requestId, bytes32 secret) external',
     'function settleBurn(bytes32 requestId) external',
     'function claimSlashedCollateral(bytes32 requestId, bytes32 userSecret) external',
+  'function refundCommittedBurn(bytes32 requestId, bytes32 userSecret) external',
     'function resolveDeclinedProposal(bytes32 requestId, bytes32 userSecret) external',
     'function getBurnRequest(bytes32 requestId) external view returns (tuple(bytes32 requestId, address user, address lpVault, uint256 wsxmrAmount, uint256 xmrAmount, uint256 lockedCollateral, uint256 rewardCollateral, bytes32 secretHash, uint256 deadline, uint256 vaultLiquidationNonce, uint256 normalizedDebtAmount, uint8 status, bytes32 userClaimCommitment, bytes32 userPublicKey, bytes32 userViewKey, uint256 thresholdAtRequest, bytes32 revealedSecret))',
   ];
@@ -807,10 +809,16 @@ function attachEventListeners() {
         handleBurnProposalDeclined(event.args.requestId, event.args.userSecret);
       }
 
-      // Poll for BurnSlashed (user slashed a committed burn — LP should sweep shared XMR)
+      // Poll for BurnSlashed (collateral compensation path — LP should sweep shared XMR)
       const slashed = await safeQuery(hubContract.filters.BurnSlashed(), fromBlock, currentBlock);
       for (const event of slashed) {
         handleBurnSlashed(event.args.requestId, event.args.userSecret);
+      }
+
+      // Poll for BurnRefunded (atomic reversal path — same shared-XMR recovery)
+      const refunded = await safeQuery(hubContract.filters.BurnRefunded(), fromBlock, currentBlock);
+      for (const event of refunded) {
+        handleBurnRefunded(event.args.requestId, event.args.userSecret);
       }
 
       lastCheckedBlock = currentBlock;
@@ -825,6 +833,16 @@ function attachEventListeners() {
   }, 15000);
 
   console.log(`[${CHAIN}][Burn] Event listeners attached for burn operations`);
+}
+
+/**
+ * Handle BurnRefunded event. This is the atomic-reversal analogue of a slash:
+ * the user revealed their key half to recover escrowed wsXMR, so the LP uses
+ * the same shared-key sweep path to recover any XMR it locked.
+ */
+async function handleBurnRefunded(requestId, userSecret) {
+  console.log(`[${CHAIN}][Burn] BurnRefunded ${ethers.hexlify(requestId)} — sweeping shared XMR like a slash reversal`);
+  await handleBurnSlashed(requestId, userSecret);
 }
 
 // ─── HTTP Routes ────────────────────────────────────────────────────────────
@@ -883,6 +901,28 @@ function registerRoutes(app, prefix = '') {
       });
     } catch (err) {
       console.error(`[${CHAIN}][Burn] POST /burn/finalize error:`, err);
+      res.status(500).json({ error: err.message, requestId: reqIdHex });
+    }
+  });
+
+  // Refund a committed burn (requires the user's secret; revealing it lets the LP recover shared XMR)
+  app.post(prefix + '/burn/refund', async (req, res) => {
+    const { requestId, userSecret } = req.body;
+    if (!requestId) return res.status(400).json({ error: 'requestId required' });
+    if (!userSecret) return res.status(400).json({ error: 'userSecret required (user private spend key)' });
+
+    const reqIdHex = ethers.hexlify(requestId);
+    try {
+      console.log(`[${CHAIN}][Burn] Calling refundCommittedBurn(${reqIdHex}, userSecret...)`);
+      const refundNonce = await getNextNonce();
+      const tx = await hubContract.refundCommittedBurn(reqIdHex, userSecret, { nonce: refundNonce });
+      const receipt = await tx.wait();
+      const burn = pendingBurns.get(reqIdHex);
+      if (burn) burn.state = 'refunded';
+      updateBurnSecretState(reqIdHex, 'refunded', { userSecret: userSecret });
+      res.json({ success: true, requestId: reqIdHex, txHash: tx.hash, blockNumber: receipt.blockNumber });
+    } catch (err) {
+      console.error(`[${CHAIN}][Burn] POST /burn/refund error:`, err);
       res.status(500).json({ error: err.message, requestId: reqIdHex });
     }
   });

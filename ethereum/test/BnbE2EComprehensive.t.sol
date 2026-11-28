@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {IBurnFacet} from "../contracts/interfaces/facets/IBurnFacet.sol";
 import {console} from "forge-std/Test.sol";
 import {BnbMockTestBase} from "./BnbTestBase.sol";
 import {VaultFacet} from "../contracts/facets/VaultFacet.sol";
 import {MintFacet} from "../contracts/facets/MintFacet.sol";
-import {BurnFacet} from "../contracts/facets/BurnFacet.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Ed25519} from "../contracts/Ed25519.sol";
 
@@ -71,7 +71,7 @@ contract E2EComprehensiveTestBnb is BnbMockTestBase {
         // Burn
         uint256 burnAmount = balance / 2;
         vm.prank(user);
-        bytes32 burnId = BurnFacet(address(hub)).requestBurn(burnAmount, lp, user, bytes32(uint256(1)), bytes32(uint256(2)), bytes32(uint256(3)));
+        bytes32 burnId = IBurnFacet(address(hub)).requestBurn(burnAmount, lp, user, bytes32(uint256(1)), bytes32(uint256(2)), bytes32(uint256(3)));
         
         bytes32 burnSecret = bytes32(uint256(0xcafebabe));
         (uint256 bpx, uint256 bpy) = Ed25519.scalarMultBase(uint256(burnSecret));
@@ -80,13 +80,13 @@ contract E2EComprehensiveTestBnb is BnbMockTestBase {
         vm.prank(lp);
         bytes32 lpPublicSpendKey = bytes32(uint256(0x1111111111111111111111111111111111111111111111111111111111111111));
         bytes32 lpPublicViewKey = bytes32(uint256(0x2222222222222222222222222222222222222222222222222222222222222222));
-        BurnFacet(address(hub)).proposeHash(burnId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
+        IBurnFacet(address(hub)).proposeHash(burnId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
         
         vm.prank(user);
-        BurnFacet(address(hub)).confirmMoneroLock(burnId);
+        IBurnFacet(address(hub)).confirmMoneroLock(burnId);
         
         vm.prank(lp);
-        BurnFacet(address(hub)).finalizeBurn(burnId, burnSecret);
+        IBurnFacet(address(hub)).finalizeBurn(burnId, burnSecret);
         
         uint256 finalBalance = wsxmr.balanceOf(user);
         console.log("  Final balance:", finalBalance);
@@ -110,7 +110,7 @@ contract E2EComprehensiveTestBnb is BnbMockTestBase {
         console.log("  Mint initiated with 1 hour timeout");
         
         // Jump past timeout
-        vm.roll(block.number + 3605);
+        vm.warp(block.timestamp + 3605);
         console.log("  Jumped 1 hour + 1 second");
         
         // Anyone can cancel now
@@ -143,7 +143,7 @@ contract E2EComprehensiveTestBnb is BnbMockTestBase {
         console.log("  LP set mint ready (extends timeout)");
         
         // Jump past extended timeout (MINT_READY_EXTENSION = 24 hours)
-        vm.roll(block.number + 86405);
+        vm.warp(block.timestamp + 86405);
         console.log("  Jumped 24 hours + 1 second");
         
         vm.prank(user2);
@@ -172,7 +172,7 @@ contract E2EComprehensiveTestBnb is BnbMockTestBase {
         MintFacet(address(hub)).setMintReady(requestId);
         
         // Jump past timeout
-        vm.roll(block.number + 86405);
+        vm.warp(block.timestamp + 86405);
         
         // Cancel it first
         vm.prank(user2);
@@ -199,7 +199,7 @@ contract E2EComprehensiveTestBnb is BnbMockTestBase {
             lp, user, xmrAmount, commitment, userPublicKey);
         
         // Jump past timeout
-        vm.roll(block.number + 3605);
+        vm.warp(block.timestamp + 3605);
         
         // LP tries to set ready - should fail
         vm.prank(lp);
@@ -219,16 +219,16 @@ contract E2EComprehensiveTestBnb is BnbMockTestBase {
         
         // User requests burn
         vm.prank(user);
-        bytes32 burnId = BurnFacet(address(hub)).requestBurn(balance / 2, lp, user, bytes32(uint256(1)), bytes32(uint256(2)), bytes32(uint256(3)));
+        bytes32 burnId = IBurnFacet(address(hub)).requestBurn(balance / 2, lp, user, bytes32(uint256(1)), bytes32(uint256(2)), bytes32(uint256(3)));
         console.log("  Burn requested");
         
         // Jump past BURN_REQUEST_TIMEOUT (24 hours)
-        vm.roll(block.number + 86405);
+        vm.warp(block.timestamp + 86405);
         console.log("  Jumped 24 hours + 1 second");
         
         // User aborts the abandoned request
         vm.prank(user);
-        BurnFacet(address(hub)).abortBurn(burnId);
+        IBurnFacet(address(hub)).abortBurn(burnId);
         console.log("  User aborted abandoned burn");
         console.log("  PASS - Abandoned burn handled\n");
     }
@@ -244,7 +244,7 @@ contract E2EComprehensiveTestBnb is BnbMockTestBase {
         bytes32 userPubKey = bytes32(Ed25519.compressPoint(upkx, upky));
 
         vm.prank(user);
-        bytes32 burnId = BurnFacet(address(hub)).requestBurn(balance / 2, lp, user, bytes32(uint256(1)), userPubKey, bytes32(uint256(3)));
+        bytes32 burnId = IBurnFacet(address(hub)).requestBurn(balance / 2, lp, user, bytes32(uint256(1)), userPubKey, bytes32(uint256(3)));
         
         bytes32 burnSecret = bytes32(uint256(0xcafebabe));
         (uint256 bpx, uint256 bpy) = Ed25519.scalarMultBase(uint256(burnSecret));
@@ -253,16 +253,16 @@ contract E2EComprehensiveTestBnb is BnbMockTestBase {
         vm.prank(lp);
         bytes32 lpPublicSpendKey = bytes32(uint256(0x1111111111111111111111111111111111111111111111111111111111111111));
         bytes32 lpPublicViewKey = bytes32(uint256(0x2222222222222222222222222222222222222222222222222222222222222222));
-        BurnFacet(address(hub)).proposeHash(burnId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
+        IBurnFacet(address(hub)).proposeHash(burnId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
         console.log("  LP proposed hash");
         
         // Jump past BURN_COMMIT_TIMEOUT (48 hours)
-        vm.roll(block.number + 172805);
+        vm.warp(block.timestamp + 172805);
         console.log("  Jumped 48 hours + 1 second");
         
         // Anyone can resolve the declined proposal after timeout
         vm.prank(lp);
-        BurnFacet(address(hub)).resolveDeclinedProposal(burnId, userSecret);
+        IBurnFacet(address(hub)).resolveDeclinedProposal(burnId, userSecret);
         console.log("  LP resolved declined proposal");
         console.log("  PASS\n");
     }
@@ -276,7 +276,7 @@ contract E2EComprehensiveTestBnb is BnbMockTestBase {
         (uint256 upkx, uint256 upky) = Ed25519.scalarMultBase(uint256(TEST_USER_SECRET));
         bytes32 userPubKey = bytes32(Ed25519.compressPoint(upkx, upky));
         vm.prank(user);
-        bytes32 burnId = BurnFacet(address(hub)).requestBurn(burnAmount, lp, user, bytes32(uint256(1)), userPubKey, bytes32(uint256(3)));
+        bytes32 burnId = IBurnFacet(address(hub)).requestBurn(burnAmount, lp, user, bytes32(uint256(1)), userPubKey, bytes32(uint256(3)));
         
         bytes32 burnSecret = bytes32(uint256(0xcafebabe));
         (uint256 bpx, uint256 bpy) = Ed25519.scalarMultBase(uint256(burnSecret));
@@ -285,19 +285,19 @@ contract E2EComprehensiveTestBnb is BnbMockTestBase {
         vm.prank(lp);
         bytes32 lpPublicSpendKey = bytes32(uint256(0x1111111111111111111111111111111111111111111111111111111111111111));
         bytes32 lpPublicViewKey = bytes32(uint256(0x2222222222222222222222222222222222222222222222222222222222222222));
-        BurnFacet(address(hub)).proposeHash(burnId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
+        IBurnFacet(address(hub)).proposeHash(burnId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
         
         vm.prank(user);
-        BurnFacet(address(hub)).confirmMoneroLock(burnId);
+        IBurnFacet(address(hub)).confirmMoneroLock(burnId);
         console.log("  User confirmed Monero lock");
         
         // Jump past deadline (48 hours from confirm)
-        vm.roll(block.number + 172805);
+        vm.warp(block.timestamp + 172805);
         console.log("  Jumped 48 hours + 1 second");
         
         // User claims slashed collateral — revealing userSecret lets the LP sweep the shared XMR
         vm.prank(user);
-        BurnFacet(address(hub)).claimSlashedCollateral(burnId, TEST_USER_SECRET);
+        IBurnFacet(address(hub)).claimSlashedCollateral(burnId, TEST_USER_SECRET);
         console.log("  User claimed slashed collateral (LP penalty)");
         console.log("  PASS - LP slashing works\n");
     }
@@ -308,7 +308,7 @@ contract E2EComprehensiveTestBnb is BnbMockTestBase {
         uint256 balance = _mintTokensForUser(user);
         
         vm.prank(user);
-        bytes32 burnId = BurnFacet(address(hub)).requestBurn(balance / 2, lp, user, bytes32(uint256(1)), bytes32(uint256(2)), bytes32(uint256(3)));
+        bytes32 burnId = IBurnFacet(address(hub)).requestBurn(balance / 2, lp, user, bytes32(uint256(1)), bytes32(uint256(2)), bytes32(uint256(3)));
         
         bytes32 burnSecret = bytes32(uint256(0xcafebabe));
         (uint256 bpx, uint256 bpy) = Ed25519.scalarMultBase(uint256(burnSecret));
@@ -317,18 +317,18 @@ contract E2EComprehensiveTestBnb is BnbMockTestBase {
         vm.prank(lp);
         bytes32 lpPublicSpendKey = bytes32(uint256(0x1111111111111111111111111111111111111111111111111111111111111111));
         bytes32 lpPublicViewKey = bytes32(uint256(0x2222222222222222222222222222222222222222222222222222222222222222));
-        BurnFacet(address(hub)).proposeHash(burnId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
+        IBurnFacet(address(hub)).proposeHash(burnId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
         
         vm.prank(user);
-        BurnFacet(address(hub)).confirmMoneroLock(burnId);
+        IBurnFacet(address(hub)).confirmMoneroLock(burnId);
         
         // Jump past deadline
-        vm.roll(block.number + 172805);
+        vm.warp(block.timestamp + 172805);
         
         // LP tries to finalize - should fail
         vm.prank(lp);
         vm.expectRevert();
-        BurnFacet(address(hub)).finalizeBurn(burnId, burnSecret);
+        IBurnFacet(address(hub)).finalizeBurn(burnId, burnSecret);
         
         console.log("  PASS - Cannot finalize after deadline\n");
     }
@@ -395,7 +395,7 @@ contract E2EComprehensiveTestBnb is BnbMockTestBase {
         
         // User1 starts a burn
         vm.prank(user);
-        bytes32 burnId = BurnFacet(address(hub)).requestBurn(existingBalance / 2, lp, user, bytes32(uint256(1)), bytes32(uint256(2)), bytes32(uint256(3)));
+        bytes32 burnId = IBurnFacet(address(hub)).requestBurn(existingBalance / 2, lp, user, bytes32(uint256(1)), bytes32(uint256(2)), bytes32(uint256(3)));
         console.log("  User1 started burn");
         
         // User2 starts a mint at the same time
@@ -418,20 +418,20 @@ contract E2EComprehensiveTestBnb is BnbMockTestBase {
         bytes32 lpPublicSpendKey = bytes32(uint256(0x1111111111111111111111111111111111111111111111111111111111111111));
         bytes32 lpPublicViewKey = bytes32(uint256(0x2222222222222222222222222222222222222222222222222222222222222222));
         vm.startPrank(lp);
-        BurnFacet(address(hub)).proposeHash(burnId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
+        IBurnFacet(address(hub)).proposeHash(burnId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
         MintFacet(address(hub)).provideLPKey(mintId, lpPublicKey, lpPublicKey, bytes32(uint256(0xdeadbeef)));
         MintFacet(address(hub)).setMintReady(mintId);
         vm.stopPrank();
         
         vm.prank(user);
-        BurnFacet(address(hub)).confirmMoneroLock(burnId);
+        IBurnFacet(address(hub)).confirmMoneroLock(burnId);
         
         vm.prank(user2);
         MintFacet(address(hub)).revealSecret(mintId, secret2);
         MintFacet(address(hub)).finalizeMint(mintId);
         
         vm.prank(lp);
-        BurnFacet(address(hub)).finalizeBurn(burnId, burnSecret);
+        IBurnFacet(address(hub)).finalizeBurn(burnId, burnSecret);
         
         console.log("  Both operations completed successfully");
         console.log("  PASS - Concurrent mint/burn works\n");

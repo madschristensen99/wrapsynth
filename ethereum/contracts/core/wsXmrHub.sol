@@ -12,10 +12,11 @@ import {IwsXMR} from "../interfaces/core/IwsXMR.sol";
  * @notice Central coordinator and state owner for the wsXMR system
  * @dev Holds all state, delegates logic to facets, controls token operations
  *
- * Oracle-free: no price feeds, no TWAP config, no perp index. Collateral is the
- * raw ERC-20 held by the hub, tracked in normalized 18-dec units. Vaults quote
- * their own thresholdSharesPerWsxmr; settlement happens at declared thresholds
- * and market-discovered auction clearing prices — never at oracle prices.
+ * Third-party-oracle-free: no external price-feed operator. Collateral is the
+ * raw ERC-20 held by the hub, tracked in normalized 18-dec units. Vault quotes
+ * remain static floor/settlement terms, while the endogenous wsXMR/collateral
+ * pool can gate minting and liquidation triggers. Collateral execution happens
+ * at market-discovered auction clearing prices — never directly at oracle prices.
  *
  * Architecture:
  * - Hub owns all state (inherits from wsXmrStorage)
@@ -43,6 +44,8 @@ contract wsXmrHub is wsXmrStorage, IwsXmrHub {
 
     /// @notice Emitted once when the deployment's collateral asset is wired.
     event ExternalAddressesSet(address collateralToken, uint256 collateralScale);
+    event EndogenousRiskConfigSet(address pool, uint256 minLiquidity);
+    event EndogenousMinDepthValueSet(uint256 minDepthValue);
 
     // ========== MODIFIERS ==========
 
@@ -72,15 +75,12 @@ contract wsXmrHub is wsXmrStorage, IwsXmrHub {
 
     // ========== CONSTRUCTOR ==========
 
-    constructor(
-        address _wsxmrToken,
-        address _verifierProxy,
-        uint256 _minThreshold,
-        uint256 _kickBondMin
-    ) wsXmrStorage(_wsxmrToken, _verifierProxy, _minThreshold, _kickBondMin) {
+    constructor(address _wsxmrToken, address _verifierProxy, uint256 _minThreshold, uint256 _kickBondMin)
+        wsXmrStorage(_wsxmrToken, _verifierProxy, _minThreshold, _kickBondMin)
+    {
         // Initialize allowed pool fee tiers
-        allowedPoolFeeTiers[500] = true;   // 0.05%
-        allowedPoolFeeTiers[3000] = true;  // 0.3%
+        allowedPoolFeeTiers[500] = true; // 0.05%
+        allowedPoolFeeTiers[3000] = true; // 0.3%
         allowedPoolFeeTiers[10000] = true; // 1%
     }
 
@@ -110,9 +110,10 @@ contract wsXmrHub is wsXmrStorage, IwsXmrHub {
         address _coLPFacet
     ) external onlyDeployer {
         if (vaultFacet != address(0)) revert AlreadyInitialized();
-        if (_vaultFacet == address(0) || _mintFacet == address(0) ||
-            _burnFacet == address(0) || _liquidationAuctionFacet == address(0) ||
-            _coLPFacet == address(0)) {
+        if (
+            _vaultFacet == address(0) || _mintFacet == address(0) || _burnFacet == address(0)
+                || _liquidationAuctionFacet == address(0) || _coLPFacet == address(0)
+        ) {
             revert ZeroAddress();
         }
 
@@ -135,22 +136,14 @@ contract wsXmrHub is wsXmrStorage, IwsXmrHub {
         _registerFacetSelectors(_liquidationAuctionFacet);
         _registerFacetSelectors(_coLPFacet);
 
-        emit FacetsRegistered(
-            _vaultFacet,
-            _mintFacet,
-            _burnFacet,
-            _liquidationAuctionFacet,
-            _coLPFacet
-        );
+        emit FacetsRegistered(_vaultFacet, _mintFacet, _burnFacet, _liquidationAuctionFacet, _coLPFacet);
     }
 
     /// @notice Register all selectors from a facet into the routing table
     /// @dev Calls facet.selectors() and maps each selector to the facet address
     /// @dev Reverts if any selector is already registered to prevent silent overwrites
     function _registerFacetSelectors(address facet) private {
-        (bool success, bytes memory data) = facet.staticcall(
-            abi.encodeWithSignature("selectors()")
-        );
+        (bool success, bytes memory data) = facet.staticcall(abi.encodeWithSignature("selectors()"));
         require(success, "Failed to get selectors");
 
         bytes4[] memory sels = abi.decode(data, (bytes4[]));
@@ -226,6 +219,25 @@ contract wsXmrHub is wsXmrStorage, IwsXmrHub {
         emit ExternalAddressesSet(_collateralToken, collateralScale);
     }
 
+    /// @notice Configure the endogenous wsXMR/collateral market-risk engine.
+    /// @dev Callable only before deployer lock. The pool's multi-window TWAP and
+    ///      time-weighted liquidity gate mint admission and liquidation triggering;
+    ///      the auction remains the sole collateral-execution price mechanism.
+    ///      Set pool or minLiquidity to zero to keep static fallback mode.
+    function setEndogenousRiskConfig(address pool, uint256 minLiquidity) external onlyDeployer {
+        endogenousRiskPool = pool;
+        endogenousMinLiquidity = minLiquidity;
+        emit EndogenousRiskConfigSet(pool, minLiquidity);
+    }
+
+    /// @notice Configure the dollar-denominated depth floor for endogenous activation.
+    /// @dev Callable only before deployer lock. Normalized collateral units; 0 disables
+    ///      the value floor. Complements the raw-L floor, which narrow positions can spoof.
+    function setEndogenousMinDepthValue(uint256 minDepthValue) external onlyDeployer {
+        endogenousMinDepthValue = minDepthValue;
+        emit EndogenousMinDepthValueSet(minDepthValue);
+    }
+
     /// @dev Best-effort ERC-20 decimals() probe; defaults to 18 on failure.
     function _tryDecimals(address token) private view returns (uint8) {
         (bool ok, bytes memory data) = token.staticcall(abi.encodeWithSignature("decimals()"));
@@ -293,17 +305,34 @@ contract wsXmrHub is wsXmrStorage, IwsXmrHub {
     ///      freeCollateral / (debt × threshold) × RATIO_PRECISION.
     ///      This is not a solvency oracle — the LP sets the threshold.
     /// @param lpAddress The LP address to check
-    /// @return ratio Coverage ratio (100 = vault covers debt at its own threshold)
+    /// @return ratio Coverage ratio at the effective static/market threshold
     function getVaultHealth(address lpAddress) external view returns (uint256 ratio) {
         Vault memory vault = _vaults[lpAddress];
-        uint256 actualDebt = (vault.normalizedDebt * globalDebtIndex) / 1e18;
-        uint256 freeCollateral = vault.collateralShares > vault.lockedCollateral
-            ? vault.collateralShares - vault.lockedCollateral
-            : 0;
-        if (actualDebt == 0) return type(uint256).max;
-        uint256 required = (actualDebt * vault.thresholdSharesPerWsxmr) / WSXMR_DECIMALS;
+        uint256 obligations = (vault.normalizedDebt * globalDebtIndex) / 1e18 + vault.pendingDebt + vault.interLPPayableTotal;
+        uint256 freeCollateral =
+            vault.collateralShares > vault.lockedCollateral ? vault.collateralShares - vault.lockedCollateral : 0;
+        if (obligations == 0) return type(uint256).max;
+        uint256 backing = freeCollateral + vault.deployedCollateral;
+        uint256 required = (obligations * _coverageThreshold(vault)) / WSXMR_DECIMALS;
         if (required == 0) return type(uint256).max;
-        return (freeCollateral * RATIO_PRECISION) / required;
+        return (backing * RATIO_PRECISION) / required;
+    }
+
+    /// @notice Endogenous market-risk engine state, implemented directly on the
+    ///         hub because EIP-1153 delegate context cannot enter staticcall.
+    function getEndogenousRisk() external view returns (EndogenousRisk memory) {
+        return _endogenousRisk();
+    }
+
+    /// @notice Whether the active endogenous engine proves a vault below its
+    ///         liquidation coverage threshold. Direct hub implementation.
+    function isVaultLiquidatable(address lpAddress) external view returns (bool) {
+        EndogenousRisk memory risk = _endogenousRisk();
+        if (!risk.active) return false;
+        Vault memory vault = _vaults[lpAddress];
+        uint256 obligations = _totalObligations(vault);
+        if (obligations == 0) return false;
+        return !_marketLiquidationCoverageOk(vault, obligations, risk.liquidationThreshold);
     }
 
     /// @notice Get vault debt for a given LP
@@ -317,29 +346,28 @@ contract wsXmrHub is wsXmrStorage, IwsXmrHub {
     /// @notice Get max wsXMR amount a vault can mint in a single transaction
     /// @dev Direct implementation to avoid TSTORE in staticcall issue.
     ///      Mirrors the bond-reserved coverage check in MintFacet so the
-    ///      reported capacity is actually mintable:
-    ///        free·1e8 >= T·(D0 + x) + 1.1·x·T
-    ///        x <= (free·1e8 − T·D0) / (T·(1 + MINT_LOCK_RATIO/RATIO_PRECISION))
+    ///      reported capacity is actually mintable. The mint's own debt is
+    ///      excluded (mutually exclusive with the bond):
+    ///        free·1e8 >= T·D0 + 1.1·x·T
+    ///        x <= (free·1e8 − T·D0)·100 / (T·MINT_LOCK_RATIO)
     ///      Then capped by the vault's LP-quoted maxMintWsxmr.
     /// @param lpVault LP vault address
     /// @return maxWsxmrAmount Maximum wsXMR (8 decimals) that can be minted
     function getMintCapacity(address lpVault) external view returns (uint256 maxWsxmrAmount) {
         Vault memory vault = _vaults[lpVault];
         if (!vault.active) return 0;
-        uint256 threshold = vault.thresholdSharesPerWsxmr;
+        uint256 threshold = _coverageThreshold(vault);
         if (threshold < minThreshold) return 0;
 
-        uint256 freeCollateral = vault.collateralShares > vault.lockedCollateral
-            ? vault.collateralShares - vault.lockedCollateral
-            : 0;
+        uint256 freeCollateral =
+            vault.collateralShares > vault.lockedCollateral ? vault.collateralShares - vault.lockedCollateral : 0;
         if (freeCollateral == 0) return 0;
 
         uint256 actualDebt = (vault.normalizedDebt * globalDebtIndex) / 1e18;
         uint256 headroom = freeCollateral * WSXMR_DECIMALS;
-        uint256 committed = threshold * (actualDebt + vault.pendingDebt);
+        uint256 committed = threshold * (actualDebt + vault.pendingDebt + vault.interLPPayableTotal);
         if (headroom <= committed) return 0;
-        maxWsxmrAmount = ((headroom - committed) * RATIO_PRECISION)
-            / (threshold * (RATIO_PRECISION + MINT_LOCK_RATIO));
+        maxWsxmrAmount = ((headroom - committed) * RATIO_PRECISION) / (threshold * MINT_LOCK_RATIO);
 
         if (vault.maxMintWsxmr > 0 && maxWsxmrAmount > vault.maxMintWsxmr) {
             maxWsxmrAmount = vault.maxMintWsxmr;

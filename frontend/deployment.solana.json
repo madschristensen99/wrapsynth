@@ -1,0 +1,33 @@
+{
+  "cluster": "devnet",
+  "rpc": "https://solana-devnet.g.alchemy.com/v2/alch_7wDL_t8oR_BiXDbZIsCEc",
+  "programId": "13yVZdDwtSYsfK4BsGHNPX9TwkYu4b1fm4gnaxN8cUm4",
+  "globalState": "44cYeeRSrDeRnPaW4v2Bi5Fchy5FnU1uR9ggLypfFHPK",
+  "wsxmrMint": "6RjRNyTeWbGegRDzH4hdT6mhDPmNjjeBMdEfAgWVBTBi",
+  "collateralMint": "So11111111111111111111111111111111111111112",
+  "collateralEscrow": "2WTGoawvZXVihpuU7UUMUm7WP1fUkKu3uEUtwfg9T9FV",
+  "solEscrow": "7m2qffmuosjkRyRyCspH9Fov23BYHDFDqmUuHFDNgNzi",
+  "authority": "7FvX1WSggPmLNVsoQSWkYabEFHGSzetYJGfbz4vwyowU",
+  "seeds": {
+    "globalState": "global_state",
+    "wsxmrMint": "wsxmr_mint",
+    "programCollateral": "program_collateral",
+    "vault": "vault",
+    "vaultCollateral": "vault_collateral",
+    "pendingReturns": "pending_returns",
+    "mintRequest": "mint_request",
+    "burnRequest": "burn_request",
+    "solEscrow": "sol_escrow",
+    "auction": "auction",
+    "auctionBond": "auction_bond"
+  },
+  "generatedAt": "2026-11-11T16:04:56.301Z",
+  "network": "solana",
+  "wsXmrHub": "13yVZdDwtSYsfK4BsGHNPX9TwkYu4b1fm4gnaxN8cUm4",
+  "wsXMR": "6RjRNyTeWbGegRDzH4hdT6mhDPmNjjeBMdEfAgWVBTBi",
+  "liquidityRouter": "44cYeeRSrDeRnPaW4v2Bi5Fchy5FnU1uR9ggLypfFHPK",
+  "vaults": [
+    "DqV47is1E19QMfbVVHT3AisiksYpRFAaA7kAVTe3Nr3X"
+  ],
+  "lpAddress": "9SBJ4AAXUWQzMntDPZXSafTQZtCfzTFAMizd4By9ZpqW"
+}

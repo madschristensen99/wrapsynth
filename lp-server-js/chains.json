@@ -39,6 +39,18 @@
       ],
       "logChunkSize": 900,
       "usesL1BlockNumber": true
+    },
+    {
+      "key": "ethereum",
+      "name": "Ethereum",
+      "chainId": 1,
+      "manifest": "../frontend/deployment.ethereum.json",
+      "rpcEnv": "ETH_RPC_URLS",
+      "rpcUrls": [
+        "https://ethereum-rpc.publicnode.com",
+        "https://eth.drpc.org"
+      ],
+      "logChunkSize": 2000
     }
   ]
 }

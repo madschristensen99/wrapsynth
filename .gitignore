@@ -337,3 +337,6 @@ solana/frontend/devnet-config.json
 
 # Hostinger FTP creds — never commit
 frontend/.ftp-creds
+
+# Generated Solana web3 bundle for the main frontend (rebuild: cd solana && npx esbuild frontend/mainapp-sdk.js --bundle --format=esm --inject:frontend/buffer-shim.js --outfile=../frontend/js/solana/sdk.js)
+frontend/js/solana/sdk.js

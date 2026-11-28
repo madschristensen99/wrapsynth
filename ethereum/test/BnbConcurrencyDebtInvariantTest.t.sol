@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {IBurnFacet} from "../contracts/interfaces/facets/IBurnFacet.sol";
 import {console} from "forge-std/Test.sol";
 import {BnbMockTestBase} from "./BnbTestBase.sol";
 import {wsXmrStorage} from "../contracts/core/wsXmrStorage.sol";
 import {VaultFacet} from "../contracts/facets/VaultFacet.sol";
 import {MintFacet} from "../contracts/facets/MintFacet.sol";
-import {BurnFacet} from "../contracts/facets/BurnFacet.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Ed25519} from "../contracts/Ed25519.sol";
 import {IErrors} from "../contracts/interfaces/IErrors.sol";
@@ -22,7 +22,7 @@ contract ConcurrencyDebtInvariantTestBnb is BnbMockTestBase {
     address user2 = makeAddr("user2");
     address keeper = makeAddr("keeper");
 
-    uint256 constant TEST_XMR_PRICE_8DEC = 300_00000000; // $300
+    uint256 constant TEST_XMR_PRICE_8DEC = 420_00000000; // $420
 
     function setUp() public override {
         super.setUp();
@@ -30,7 +30,7 @@ contract ConcurrencyDebtInvariantTestBnb is BnbMockTestBase {
         vm.deal(user2, 1000 ether);
         vm.deal(keeper, 1000 ether);
 
-        // Initialize the HyperSwap pool at a deploy-time display price ($300)
+        // Initialize the HyperSwap pool at a deploy-time display price ($420)
         vm.prank(address(hub));
         router.initializePool(TEST_XMR_PRICE_8DEC * 1e10);
 
@@ -71,7 +71,7 @@ contract ConcurrencyDebtInvariantTestBnb is BnbMockTestBase {
         // User requests burn while mint is READY — should succeed with enough collateral
         vm.startPrank(user);
         wsxmr.approve(address(hub), 100_000);
-        bytes32 burnId = BurnFacet(address(hub)).requestBurn(100_000, lp, user, bytes32(uint256(1)), bytes32(uint256(2)), bytes32(uint256(3)));
+        bytes32 burnId = IBurnFacet(address(hub)).requestBurn(100_000, lp, user, bytes32(uint256(1)), bytes32(uint256(2)), bytes32(uint256(3)));
         vm.stopPrank();
 
         // Verify burn was created
@@ -125,14 +125,14 @@ contract ConcurrencyDebtInvariantTestBnb is BnbMockTestBase {
         assertEq(_getTotalPendingMints(), 1, "Should have 1 pending mint");
 
         // Warp past timeout
-        vm.roll(block.number + 50000);
+        vm.warp(block.timestamp + 50000);
         MintFacet(address(hub)).cancelMint(reqId, bytes32(0));
 
         // Should still be locked (EXPIRED_READY, not yet claimed/swept)
         assertEq(_getTotalPendingMints(), 1, "EXPIRED_READY should still hold lock");
 
         // Warp past LP claim window, then sweep (no secret needed)
-        vm.roll(block.number + hub.LP_CLAIM_WINDOW_BLOCKS() + 5);
+        vm.warp(block.timestamp + hub.LP_CLAIM_WINDOW_BLOCKS() + 5);
         MintFacet(address(hub)).sweepUnclaimedExpiredMint(reqId);
 
         assertEq(_getTotalPendingMints(), 0, "Should have 0 pending mints after sweep");
@@ -172,11 +172,11 @@ contract ConcurrencyDebtInvariantTestBnb is BnbMockTestBase {
         uint256 globalDebtBefore = _getGlobalTotalDebt();
 
         // Warp past burn deadline
-        vm.roll(block.number + 50000);
+        vm.warp(block.timestamp + 50000);
 
         // User aborts the burn
         vm.prank(user);
-        BurnFacet(address(hub)).abortBurn(burnId);
+        IBurnFacet(address(hub)).abortBurn(burnId);
 
         // Debt should be unchanged
         assertEq(_getVaultNormalizedDebt(lp), vaultDebtBefore, "Vault debt must not change on abortBurn");
@@ -201,11 +201,11 @@ contract ConcurrencyDebtInvariantTestBnb is BnbMockTestBase {
         uint256 globalDebtBefore = _getGlobalTotalDebt();
 
         // Warp past proposal deadline
-        vm.roll(block.number + 50000);
+        vm.warp(block.timestamp + 50000);
 
         // User resolves declined proposal
         vm.prank(user);
-        BurnFacet(address(hub)).resolveDeclinedProposal(burnId, TEST_USER_SECRET);
+        IBurnFacet(address(hub)).resolveDeclinedProposal(burnId, TEST_USER_SECRET);
 
         assertEq(_getVaultNormalizedDebt(lp), vaultDebtBefore, "Vault debt must not change on resolveDeclined");
         assertEq(_getGlobalTotalDebt(), globalDebtBefore, "globalTotalDebt must not change on resolveDeclined");
@@ -222,7 +222,7 @@ contract ConcurrencyDebtInvariantTestBnb is BnbMockTestBase {
 
         // User confirms Monero lock
         vm.prank(user);
-        BurnFacet(address(hub)).confirmMoneroLock(burnId);
+        IBurnFacet(address(hub)).confirmMoneroLock(burnId);
 
         uint256 vaultDebtBefore = _getVaultNormalizedDebt(lp);
         uint256 globalDebtBefore = _getGlobalTotalDebt();
@@ -230,7 +230,7 @@ contract ConcurrencyDebtInvariantTestBnb is BnbMockTestBase {
 
         // Finalize burn with the secret
         vm.prank(user);
-        BurnFacet(address(hub)).finalizeBurn(burnId, bytes32(uint256(0xcafebabe)));
+        IBurnFacet(address(hub)).finalizeBurn(burnId, bytes32(uint256(0xcafebabe)));
 
         // Debt should now be reduced
         assertLt(_getVaultNormalizedDebt(lp), vaultDebtBefore, "Vault debt should decrease on finalizeBurn");
@@ -284,9 +284,9 @@ contract ConcurrencyDebtInvariantTestBnb is BnbMockTestBase {
         uint256 burnAmount = 100_000;
         bytes32 burnId = _requestBurn(user, lp, burnAmount);
 
-        vm.roll(block.number + 50000);
+        vm.warp(block.timestamp + 50000);
         vm.prank(user);
-        BurnFacet(address(hub)).abortBurn(burnId);
+        IBurnFacet(address(hub)).abortBurn(burnId);
 
         uint256 sum = _getActualDebt(lp) + _getActualDebt(lp2);
         assertEq(sum, _getGlobalTotalDebt(), "Sum of actualDebts should equal globalTotalDebt after abort");
@@ -302,10 +302,10 @@ contract ConcurrencyDebtInvariantTestBnb is BnbMockTestBase {
         _proposeHash(lp, burnId);
 
         vm.prank(user);
-        BurnFacet(address(hub)).confirmMoneroLock(burnId);
+        IBurnFacet(address(hub)).confirmMoneroLock(burnId);
 
         vm.prank(user);
-        BurnFacet(address(hub)).finalizeBurn(burnId, bytes32(uint256(0xcafebabe)));
+        IBurnFacet(address(hub)).finalizeBurn(burnId, bytes32(uint256(0xcafebabe)));
 
         uint256 sum = _getActualDebt(lp) + _getActualDebt(lp2);
         assertEq(sum, _getGlobalTotalDebt(), "Sum of actualDebts should equal globalTotalDebt after finalizeBurn");
@@ -353,21 +353,21 @@ contract ConcurrencyDebtInvariantTestBnb is BnbMockTestBase {
         _proposeHash(lp, burnId2);
 
         vm.startPrank(user);
-        BurnFacet(address(hub)).confirmMoneroLock(burnId1);
-        BurnFacet(address(hub)).confirmMoneroLock(burnId2);
+        IBurnFacet(address(hub)).confirmMoneroLock(burnId1);
+        IBurnFacet(address(hub)).confirmMoneroLock(burnId2);
 
         // LP finalizes the first burn — vault debt drops to ~25% of original,
         // below the second burn's wsxmrAmount.
-        BurnFacet(address(hub)).finalizeBurn(burnId1, bytes32(uint256(0xcafebabe)));
+        IBurnFacet(address(hub)).finalizeBurn(burnId1, bytes32(uint256(0xcafebabe)));
         vm.stopPrank();
 
         assertLt(_getVaultNormalizedDebt(lp), burnAmount, "Remaining debt must be below the second burn");
 
         // LP defaults on the second burn — deadline + finalize grace lapse.
-        vm.roll(block.number + 7200 + 600 + 1);
+        vm.warp(block.timestamp + 7200 + 600 + 1);
 
         vm.prank(user);
-        BurnFacet(address(hub)).claimSlashedCollateral(burnId2, TEST_USER_SECRET);
+        IBurnFacet(address(hub)).claimSlashedCollateral(burnId2, TEST_USER_SECRET);
 
         wsXmrStorage.BurnRequest memory req = _getBurnRequest(burnId2);
         assertEq(uint8(req.status), uint8(wsXmrStorage.BurnStatus.SLASHED), "Burn must be SLASHED");
@@ -391,7 +391,7 @@ contract ConcurrencyDebtInvariantTestBnb is BnbMockTestBase {
         _proposeHash(lp, burnId);
 
         vm.prank(user);
-        BurnFacet(address(hub)).confirmMoneroLock(burnId);
+        IBurnFacet(address(hub)).confirmMoneroLock(burnId);
 
         // LP fully repays the vault's actual (non-pending) debt → normalizedDebt = 0.
         uint256 actualDebt = _getActualDebt(lp);
@@ -404,10 +404,10 @@ contract ConcurrencyDebtInvariantTestBnb is BnbMockTestBase {
         assertEq(_getVaultNormalizedDebt(lp), 0, "Wipe must zero the vault's debt");
 
         // LP never reveals — slash deadline lapses.
-        vm.roll(block.number + 7200 + 600 + 1);
+        vm.warp(block.timestamp + 7200 + 600 + 1);
 
         vm.prank(user);
-        BurnFacet(address(hub)).claimSlashedCollateral(burnId, TEST_USER_SECRET);
+        IBurnFacet(address(hub)).claimSlashedCollateral(burnId, TEST_USER_SECRET);
 
         wsXmrStorage.BurnRequest memory req = _getBurnRequest(burnId);
         assertEq(uint8(req.status), uint8(wsXmrStorage.BurnStatus.SLASHED), "Burn must be SLASHED");
@@ -511,7 +511,7 @@ contract ConcurrencyDebtInvariantTestBnb is BnbMockTestBase {
         bytes32 userPubKey = bytes32(Ed25519.compressPoint(upkx, upky));
         vm.startPrank(_user);
         wsxmr.approve(address(hub), amount);
-        bytes32 burnId = BurnFacet(address(hub)).requestBurn(amount, _lp, _user, bytes32(uint256(1)), userPubKey, bytes32(uint256(3)));
+        bytes32 burnId = IBurnFacet(address(hub)).requestBurn(amount, _lp, _user, bytes32(uint256(1)), userPubKey, bytes32(uint256(3)));
         vm.stopPrank();
         return burnId;
     }
@@ -522,7 +522,7 @@ contract ConcurrencyDebtInvariantTestBnb is BnbMockTestBase {
         bytes32 secretHash = keccak256(abi.encodePacked(px, py));
 
         vm.prank(_lp);
-        BurnFacet(address(hub)).proposeHash(
+        IBurnFacet(address(hub)).proposeHash(
             burnId, secretHash,
             bytes32(uint256(0x1111111111111111111111111111111111111111111111111111111111111111)),
             bytes32(uint256(0x2222222222222222222222222222222222222222222222222222222222222222))

@@ -10,9 +10,9 @@ import {
   readHub,
   getPastEvents,
   onAccountsChanged
-} from './viemClient.js?v=3.60';
-import { CONTRACTS, DECIMALS, ASSET, explorerTxUrl, getActiveChain } from './config.js?v=3.60';
-import { bootChain, initChainPicker } from './chainPicker.js?v=3.60';
+} from './viemClient.js?v=3.66';
+import { CONTRACTS, DECIMALS, ASSET, explorerTxUrl, getActiveChain } from './config.js?v=3.66';
+import { bootChain, initChainPicker } from './chainPicker.js?v=3.66';
 import { parseAbi, formatUnits } from 'https://esm.sh/viem@2.7.0';
 
 const TRANSFER_ABI = ['event Transfer(address indexed from, address indexed to, uint256 value)'];
@@ -30,6 +30,13 @@ async function init() {
   // Simplest correct behavior for this read-only page: a chain switch
   // re-boots everything (fresh clients, fresh history scan).
   window.addEventListener('wrapsynth:chainChanged', () => location.reload());
+  if (getActiveChain()?.evm === false) {
+    // Non-EVM chain — account history lives in the Solana workspace on app.html
+    const prompt = document.getElementById('connect-prompt');
+    if (prompt) prompt.innerHTML = `<p>This deployment is non-EVM — connect Phantom and view activity on the <a href="app.html">app page</a>.</p>`;
+    showConnectPrompt();
+    return;
+  }
   await initializeClients();
   const address = await ensureConnected();
 
@@ -454,13 +461,13 @@ function renderHistory() {
     btn.disabled = true;
     btn.textContent = 'Loading keys…';
     try {
-      const { buildBurnClaimKeys } = await import('./burnSweep.js?v=3.60');
-      const { showBurnKeysFallback } = await import('./ui.js?v=3.60');
+      const { buildBurnClaimKeys } = await import('./burnSweep.js?v=3.66');
+      const { showBurnKeysFallback } = await import('./ui.js?v=3.66');
       const { keys, sharedAddress, restoreHeight } = await buildBurnClaimKeys(requestId);
       showBurnKeysFallback(keys, restoreHeight, sharedAddress);
     } catch (err) {
       console.error('Claim failed:', err);
-      const { showError } = await import('./ui.js?v=3.60');
+      const { showError } = await import('./ui.js?v=3.66');
       showError('Cannot Claim XMR', err.message || 'Could not rebuild your claim keys.');
     } finally {
       btn.disabled = false;

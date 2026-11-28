@@ -6,9 +6,11 @@ import "../contracts/core/wsXmrHub.sol";
 import "../contracts/facets/VaultFacet.sol";
 import "../contracts/facets/MintFacet.sol";
 import "../contracts/facets/BurnFacet.sol";
+import "../contracts/facets/BurnSettlementFacet.sol";
 import "../contracts/facets/LiquidationAuctionFacet.sol";
 import "../contracts/facets/CoLPFacet.sol";
 import "../contracts/wsXMR.sol";
+import "./VanityWsxmrDeployer.sol";
 import "../contracts/router/wsXMRLiquidityRouter.sol";
 import "../contracts/interfaces/external/IUniswapV3Factory.sol";
 import "../contracts/interfaces/external/IUniswapV3Pool.sol";
@@ -16,55 +18,78 @@ import "../contracts/BnbAddresses.sol";
 
 /**
  * @title DeployBnb
- * @notice Deploys the oracle-free WrapSynth stack on BNB Chain with QQQB
- *         (Binance bStocks tokenized QQQ) held raw as vault collateral.
+ * @notice Deploys the endogenous-CDP WrapSynth stack on BNB Chain with QQQB
+ *         held raw as vault collateral.
  *
- * Oracle-free model:
- *   - No external price feeds anywhere in the protocol. No RedStone, no
- *     Pyth, no precompiles, no TWAP. Nothing in consensus path reads a
- *     price.
- *   - Vaults declare `thresholdSharesPerWsxmr` (normalized collateral per
- *     1e8 wsXMR). It is the mint bound, the self-declared solvency line,
- *     and the par-settlement rate for burns and auctions.
- *   - Liquidation is a bonded kick → Dutch haircut auction, fully
- *     market-discovered.
- *   - The only prices in this script are the pool-initialization prices —
- *     deploy-time inputs for the AMM, never consensus.
+ * Security model:
+ *   - No trusted third-party oracle is read by protocol execution.
+ *   - Atomic mint/burn completion and refund paths are cryptographically enforced.
+ *   - Collateral risk is gated by the deployment's own QQQB/wsXMR PancakeSwap V3
+ *     multi-window TWAP once time-weighted total liquidity is sufficient. Protocol co-LP depth is trusted/circular and counts toward activation.
+ *   - The TWAP never sets a collateral seizure price. It can only gate minting
+ *     and trigger liquidation; Dutch auctions remain the execution-price
+ *     discovery mechanism.
+ *   - Before endogenous activation, minting falls back to a conservative static
+ *     deployment floor. That floor is immutable, so it must not be dust.
+ *
+ * Off-chain market prices fetched in this script are deploy-time inputs only:
+ * they seed the initial AMM tick and derive the anti-dust static floor when
+ * MIN_THRESHOLD is not explicitly supplied.
  */
-contract DeployBnb is Script {
+contract DeployBnb is VanityWsxmrDeployer {
     address constant VERIFIER = address(0);
 
     function run() external {
         uint256 deployerPrivateKey = vm.envUint("PRIVATE_KEY");
         address deployer = vm.addr(deployerPrivateKey);
 
-        // Deployment floors (normalized collateral units, 18-dec).
-        uint256 minThreshold = vm.envOr("MIN_THRESHOLD", uint256(1e15));
-        uint256 kickBondMin = vm.envOr("KICK_BOND_MIN", uint256(1e15));
+        // Deployment floors (normalized collateral units, 18-dec). A zero
+        // MIN_THRESHOLD means derive an anti-dust floor at 150% of the deploy-time
+        // XMR/QQQB ratio below. Set it explicitly for production parameter control.
+        uint256 minThreshold = vm.envOr("MIN_THRESHOLD", uint256(0));
+        uint256 kickBondMin = vm.envOr("KICK_BOND_MIN", uint256(0));
 
         console.log("============================================================");
-        console.log("Starting BNB Deployment (oracle-free, QQQB collateral)");
+        console.log("Starting BNB Deployment (endogenous CDP, QQQB collateral)");
         console.log("============================================================");
         console.log("Deployer:", deployer);
         console.log("Balance:", deployer.balance / 1e18, "BNB");
-        console.log("MIN_THRESHOLD:", minThreshold);
-        console.log("KICK_BOND_MIN:", kickBondMin);
         console.log("");
 
-        // Fetch XMR + QQQB prices for POOL INIT ONLY — never consensus.
+        // Fixed XMR input for POOL INIT / static-floor derivation only — never consensus.
+        // The pool must still acquire real trading history before endogenous activation.
+        uint256 xmrPrice = vm.envOr("XMR_INITIAL_PRICE_USD", uint256(420)) * 1e18;
+        console.log("XMR initial price input (pool init/static floor only):", xmrPrice / 1e18, "USD");
+
         string[] memory inputs = new string[](3);
         inputs[0] = "bash";
         inputs[1] = "-c";
-        inputs[2] = "curl -s 'https://api.coingecko.com/api/v3/simple/price?ids=monero&vs_currencies=usd' | jq -r '.monero.usd | floor | tostring'";
-        bytes memory res = vm.ffi(inputs);
-        uint256 xmrPrice = vm.parseUint(_trim(string(res))) * 1e18;
-        console.log("Fetched XMR price (pool init only):", xmrPrice / 1e18, "USD");
 
         // QQQB is not on Coingecko — deepest PCS pool price via DexScreener.
-        inputs[2] = "curl -s 'https://api.dexscreener.com/latest/dex/tokens/0x205812CdBed920aFf76C6580abD681a46D11efc7' | jq -r '(.pairs | sort_by(.liquidity.usd // 0) | reverse | .[0].priceUsd | tonumber | floor | tostring)'";
-        res = vm.ffi(inputs);
+        inputs[2] =
+            "curl -s 'https://api.dexscreener.com/latest/dex/tokens/0x205812CdBed920aFf76C6580abD681a46D11efc7' | jq -r '(.pairs | sort_by(.liquidity.usd // 0) | reverse | .[0].priceUsd | tonumber | floor | tostring)'";
+        bytes memory res = vm.ffi(inputs);
         uint256 qqqbPrice = vm.parseUint(_trim(string(res))) * 1e18;
-        console.log("Fetched QQQB price (pool init only):", qqqbPrice / 1e18, "USD");
+        console.log("Fetched QQQB price (pool init/static floor only):", qqqbPrice / 1e18, "USD");
+
+        if (minThreshold == 0) {
+            uint256 spotCollateralPerWsxmr = (xmrPrice * 1e18) / qqqbPrice;
+            minThreshold = (spotCollateralPerWsxmr * 150 + 99) / 100;
+            console.log("MIN_THRESHOLD auto-derived at 150% of deploy-time spot:", minThreshold);
+        } else {
+            console.log("MIN_THRESHOLD explicitly configured:", minThreshold);
+        }
+        require(minThreshold > 0, "MIN_THRESHOLD must be non-zero");
+        if (kickBondMin == 0) {
+            // Use roughly $50 of collateral as the absolute anti-spam bond floor.
+            // The percentage bond dominates for meaningful vaults; this only
+            // prevents dust-sized vaults from being griefed for free.
+            kickBondMin = (50e18 * 1e18) / qqqbPrice;
+            console.log("KICK_BOND_MIN auto-derived at approximately 50 USD:", kickBondMin);
+        } else {
+            console.log("KICK_BOND_MIN explicitly configured:", kickBondMin);
+        }
+        require(kickBondMin > 0, "KICK_BOND_MIN must be non-zero");
         console.log("");
 
         vm.startBroadcast(deployerPrivateKey);
@@ -72,8 +97,7 @@ contract DeployBnb is Script {
         console.log("============================================================");
         console.log("STEP 1: Deploying wsXMR Token");
         console.log("============================================================");
-        wsXMR wsxmr = new wsXMR();
-        console.log("wsXMR deployed to:", address(wsxmr));
+        wsXMR wsxmr = _deployVanityWsxmr(deployer);
         console.log("");
 
         console.log("============================================================");
@@ -96,6 +120,9 @@ contract DeployBnb is Script {
         BurnFacet burnFacet = new BurnFacet(address(wsxmr), VERIFIER, minThreshold, kickBondMin);
         console.log("BurnFacet deployed to:", address(burnFacet));
 
+        BurnSettlementFacet burnSettlementFacet = new BurnSettlementFacet(address(wsxmr), VERIFIER, minThreshold, kickBondMin);
+        console.log("BurnSettlementFacet deployed to:", address(burnSettlementFacet));
+
         LiquidationAuctionFacet liquidationAuctionFacet =
             new LiquidationAuctionFacet(address(wsxmr), VERIFIER, minThreshold, kickBondMin);
         console.log("LiquidationAuctionFacet deployed to:", address(liquidationAuctionFacet));
@@ -114,6 +141,7 @@ contract DeployBnb is Script {
             address(liquidationAuctionFacet),
             address(coLPFacet)
         );
+        hub.addFacet(address(burnSettlementFacet));
         console.log("All facets registered");
         console.log("");
 
@@ -133,13 +161,13 @@ contract DeployBnb is Script {
         console.log("============================================================");
         address token0 = BnbAddresses.QQQB < address(wsxmr) ? BnbAddresses.QQQB : address(wsxmr);
         address token1 = BnbAddresses.QQQB < address(wsxmr) ? address(wsxmr) : BnbAddresses.QQQB;
-        address pool = IUniswapV3Factory(BnbAddresses.PCS_V3_FACTORY)
-            .getPool(token0, token1, BnbAddresses.WSXMR_POOL_FEE);
+        address pool =
+            IUniswapV3Factory(BnbAddresses.PCS_V3_FACTORY).getPool(token0, token1, BnbAddresses.WSXMR_POOL_FEE);
 
         if (pool == address(0)) {
             console.log("Creating PancakeSwap V3 pool (fee 500)...");
-            pool = IUniswapV3Factory(BnbAddresses.PCS_V3_FACTORY)
-                .createPool(token0, token1, BnbAddresses.WSXMR_POOL_FEE);
+            pool =
+                IUniswapV3Factory(BnbAddresses.PCS_V3_FACTORY).createPool(token0, token1, BnbAddresses.WSXMR_POOL_FEE);
             console.log("Pool created:", pool);
         } else {
             console.log("Pool already exists:", pool);
@@ -171,7 +199,7 @@ contract DeployBnb is Script {
         if (success && data.length >= 32) {
             uint160 sqrtPriceX96 = abi.decode(data, (uint160));
             if (sqrtPriceX96 == 0) {
-                console.log("Initializing pool at fetched prices...");
+                console.log("Initializing pool at initial price inputs...");
                 bool qqqbIsToken0 = BnbAddresses.QQQB < address(wsxmr);
                 uint160 targetSqrtPriceX96 = _priceToSqrtPriceX96(xmrPrice, qqqbPrice, qqqbIsToken0);
                 (bool ok,) = pool.call(abi.encodeWithSignature("initialize(uint160)", targetSqrtPriceX96));
@@ -182,8 +210,23 @@ contract DeployBnb is Script {
             }
         }
 
-        IUniswapV3Pool(pool).increaseObservationCardinalityNext(64);
-        console.log("Observation cardinality bumped to 64");
+        IUniswapV3Pool(pool).increaseObservationCardinalityNext(1024);
+        console.log("Observation cardinality bumped to 1024");
+
+        // Endogenous market-risk engine. The configured floor is immutable after
+        // deployer lock. Zero permanently disables market-priced enforcement, so it
+        // is accepted only when ALLOW_ENDOGENOUS_DISABLED=true is explicit.
+        uint256 endogenousMinLiquidity = vm.envOr("ENDOGENOUS_MIN_LIQUIDITY", uint256(0));
+        bool allowEndogenousDisabled = vm.envOr("ALLOW_ENDOGENOUS_DISABLED", false);
+        require(endogenousMinLiquidity > 0 || allowEndogenousDisabled, "ENDOGENOUS_MIN_LIQUIDITY required");
+        hub.setEndogenousRiskConfig(pool, endogenousMinLiquidity);
+        uint256 endogenousMinDepthValue = vm.envOr("ENDOGENOUS_MIN_DEPTH_VALUE", uint256(0));
+        if (endogenousMinDepthValue > 0) {
+            hub.setEndogenousMinDepthValue(endogenousMinDepthValue);
+            console.log("Endogenous minimum depth value:", endogenousMinDepthValue);
+        }
+        console.log("Endogenous risk pool configured:", pool);
+        console.log("Endogenous minimum liquidity:", endogenousMinLiquidity);
         console.log("");
 
         console.log("============================================================");
@@ -213,6 +256,7 @@ contract DeployBnb is Script {
         console.log("  VaultFacet:       ", address(vaultFacet));
         console.log("  MintFacet:        ", address(mintFacet));
         console.log("  BurnFacet:        ", address(burnFacet));
+        console.log("  BurnSettlementFacet: ", address(burnSettlementFacet));
         console.log("  LiquidationAuction:", address(liquidationAuctionFacet));
         console.log("  CoLPFacet:        ", address(coLPFacet));
         console.log("");
@@ -225,14 +269,16 @@ contract DeployBnb is Script {
         console.log("1. Verify contracts on BscScan");
         console.log("2. Update frontend configuration with deployment.bnb.json");
         console.log("3. Configure LP server with deployed addresses");
-        console.log("4. Seed the wsXMR/QQQB pool");
+        console.log("4. Seed external wsXMR/QQQB liquidity and monitor endogenous activation");
     }
 
     /// @dev sqrtPriceX96 for token1/token0 where the pair is QQQB/wsXMR.
     ///      QQQB is 18-decimal, wsXMR is 8-decimal — the raw-token price
     ///      ratio needs a 1e10 decimal correction.
     function _priceToSqrtPriceX96(uint256 xmrPrice, uint256 qqqbPrice, bool qqqbIsToken0)
-        internal pure returns (uint160)
+        internal
+        pure
+        returns (uint160)
     {
         uint256 sqrtXmrPrice = _sqrt(xmrPrice);
         uint256 sqrtQqqbPrice = _sqrt(qqqbPrice);

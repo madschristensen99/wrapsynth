@@ -1,8 +1,8 @@
 // Protocol Stats - Calculate real-time protocol metrics
 
-import { getPublicClient, getContractEventsChunked, readHub } from './viemClient.js?v=3.60';
-import { CONTRACTS, getActiveChain, getDeployment } from './config.js?v=3.60';
-import { fetchDisplayPrices } from './prices.js?v=3.60';
+import { getPublicClient, getContractEventsChunked, readHub } from './viemClient.js?v=3.66';
+import { CONTRACTS, getActiveChain, getDeployment } from './config.js?v=3.66';
+import { fetchDisplayPrices } from './prices.js?v=3.66';
 import { formatUnits } from 'https://esm.sh/viem@2.7.0';
 
 // Correct inline event definitions matching the deployed contract ABI
@@ -34,6 +34,7 @@ function deploymentBlock() {
 }
 
 export async function updateProtocolStats() {
+    updateEndogenousRiskUI().catch(err => console.warn('[Risk UI] update failed:', err));
     try {
         const publicClient = getPublicClient();
         const currentBlock = await publicClient.getBlockNumber();
@@ -96,8 +97,8 @@ async function fetchVaultAggregates() {
         vaultAddresses.push(CONTRACTS.defaultLpVault);
     }
 
-    // Display-only market prices — the protocol itself is oracle-free, so
-    // the aggregate ratio below is informational, not a consensus value.
+    // Display-only market prices — the aggregate ratio below is display-only USD context, not the
+    // endogenous collateral-unit trigger used by the protocol.
     const live = await fetchDisplayPrices().catch(() => null);
     const xmrPrice = live?.xmr ?? 0;
     const collateralPrice = live?.coll ?? 0;
@@ -189,5 +190,65 @@ function updateStatsUI(totalMinted, collateralRatio, avgMintFee, avgBurnReward) 
 
     if (avgBurnRewardEl) {
         avgBurnRewardEl.textContent = `${avgBurnReward.toFixed(2)}%`;
+    }
+}
+
+
+function compactNumber(value) {
+    const n = Number(value);
+    if (!Number.isFinite(n) || n <= 0) return '0';
+    if (n >= 1e12) return `${(n / 1e12).toFixed(2)}T`;
+    if (n >= 1e9) return `${(n / 1e9).toFixed(2)}B`;
+    if (n >= 1e6) return `${(n / 1e6).toFixed(2)}M`;
+    if (n >= 1e3) return `${(n / 1e3).toFixed(2)}K`;
+    return n.toFixed(n >= 10 ? 1 : 2);
+}
+
+function thresholdX(value) {
+    if (!value) return '—';
+    const n = Number(formatUnits(BigInt(value.toString()), 18));
+    if (!Number.isFinite(n) || n <= 0) return '—';
+    return `${n.toFixed(2)}×`;
+}
+
+export async function updateEndogenousRiskUI() {
+    const modeEl = document.getElementById('risk-mode');
+    if (!modeEl) return;
+    const detailEl = document.getElementById('risk-mode-detail');
+    const liquidityEl = document.getElementById('risk-liquidity');
+    const mintEl = document.getElementById('risk-mint-threshold');
+    const liquidationEl = document.getElementById('risk-liquidation-threshold');
+
+    try {
+        const [risk, coLPLiquidity, minimumLiquidity] = await Promise.all([
+            readHub('getEndogenousRisk'),
+            readHub('protocolCoLPLiquidity').catch(() => 0n),
+            readHub('endogenousMinLiquidity').catch(() => 0n)
+        ]);
+
+        const active = Boolean(risk.active);
+        modeEl.textContent = active ? 'Endogenous active' : 'Floor-only';
+        modeEl.style.color = active ? '#22c55e' : '#fb923c';
+        liquidityEl.textContent = active ? compactNumber(risk.harmonicLiquidity) : 'below floor';
+        mintEl.textContent = active ? thresholdX(risk.mintThreshold) : 'static floor';
+        liquidationEl.textContent = active ? thresholdX(risk.liquidationThreshold) : 'bonded challenge';
+
+        const short = thresholdX(risk.shortPrice);
+        const medium = thresholdX(risk.mediumPrice);
+        const long = thresholdX(risk.longPrice);
+        const coLP = compactNumber(coLPLiquidity || 0n);
+        const minimum = compactNumber(minimumLiquidity || 0n);
+        detailEl.textContent = active
+            ? `TWAP windows ${short}/${medium}/${long}; co-LP liquidity ${coLP} counted (circular)`
+            : `market pricing inactive until time-weighted and current liquidity ≥ ${minimum}`;
+        detailEl.title = 'Prices are collateral units per wsXMR across short/medium/long windows. Co-LP liquidity is counted as endogenous depth; because it is backed by vault collateral, it is circular rather than independent manipulation resistance. Current active liquidity caps historical samples so withdrawn depth cannot activate the engine. The pool oracle only gates risk creation and liquidation triggers; auctions execute collateral settlement.';
+    } catch (err) {
+        modeEl.textContent = 'Unavailable';
+        modeEl.style.color = 'var(--muted)';
+        liquidityEl.textContent = '—';
+        mintEl.textContent = '—';
+        liquidationEl.textContent = '—';
+        detailEl.textContent = 'risk oracle views unavailable on this deployment';
+        throw err;
     }
 }

@@ -20,6 +20,7 @@ interface IVaultFacet is IErrors {
     event VaultMarketMetricsUpdated(address indexed lpVault, uint16 mintFeeBps, uint16 burnRewardBps);
     event ThresholdUpdated(address indexed lpVault, uint256 newThreshold);
     event MaxMintWsxmrUpdated(address indexed lpVault, uint256 newMaxMintWsxmr);
+    event MaxDebtWsxmrUpdated(address indexed lpVault, uint256 newMaxDebtWsxmr);
     event DebtRepaid(address indexed lpVault, uint256 wsxmrAmount);
     event MinBurnAmountUpdated(address indexed lpVault, uint256 newMinBurnAmount);
     event MintTimeoutBlocksUpdated(address indexed lpVault, uint256 newBlocks);
@@ -27,6 +28,8 @@ interface IVaultFacet is IErrors {
     event MinterWhitelistUpdated(address indexed lpVault, address indexed minter, bool whitelisted);
     // Note: ReturnQueued event is defined in wsXmrStorage
     event ReturnsWithdrawn(address indexed recipient, address indexed token, uint256 amount);
+    event InterLPClaimSettled(bytes32 indexed claimId, address indexed issuerVault, address indexed claimantVault, uint256 wsxmrAmount);
+    event InterLPClaimCollateralPaid(bytes32 indexed claimId, address indexed issuerVault, address indexed claimantVault, uint256 collateralPaid);
     
     // ========== ERRORS ==========
     
@@ -70,14 +73,17 @@ interface IVaultFacet is IErrors {
     function setVaultMarketMetrics(uint16 mintFeeBps, uint16 burnRewardBps) external;
     
     /// @notice Set the vault's threshold quote — normalized collateral required
-    ///         per 1e8 wsXMR of debt. Mint bound, self-declared solvency line,
-    ///         and par-settlement rate for in-flight requests.
+    ///         per 1e8 wsXMR of debt. This is the static floor and par-settlement
+    ///         rate; endogenous market pricing can impose a stricter coverage threshold.
     /// @param newThreshold New threshold (must be >= deployment minThreshold)
     function setThreshold(uint256 newThreshold) external;
 
     /// @notice Set maximum single mint size (LP-quoted absolute cap)
     /// @param maxMintWsxmr Max wsXMR mintable in one request (0 = uncapped)
     function setMaxMintWsxmr(uint256 maxMintWsxmr) external;
+
+    /// @notice Set maximum aggregate wsXMR-denominated obligations (0 = uncapped)
+    function setMaxDebtWsxmr(uint256 maxDebtWsxmr) external;
 
     /// @notice Repay vault debt by burning the LP's own wsXMR
     /// @dev During kick GRACE any repay cancels the kick; post-grace only a
@@ -114,6 +120,14 @@ interface IVaultFacet is IErrors {
     /// @param token Token address (address(0) for ETH)
     function withdrawReturns(address token) external;
     
+    /// @notice Confirm that an inter-LP settlement claim was satisfied off-chain.
+    /// @dev Callable only by the claimant vault. In v1 the XMR settlement leg is verified
+    ///      off-chain by the claimant; collateral default remains available before confirmation.
+    function confirmInterLPClaimSettled(bytes32 claimId) external;
+
+    /// @notice Claim issuer collateral for an expired unsettled inter-LP obligation.
+    function claimInterLPCollateral(bytes32 claimId) external;
+
     // ========== VIEW FUNCTIONS ==========
     
     /// @notice Get vault details
@@ -125,6 +139,7 @@ interface IVaultFacet is IErrors {
     
     /// @notice Get vault's actual debt (after applying debt index)
     function getVaultDebt(address lpAddress) external view returns (uint256);
+    function getTotalObligations(address lpAddress) external view returns (uint256);
 
     /// @notice Get max wsXMR amount a vault can mint in a single transaction
     /// @dev Threshold-derived and quote-capped — mirrors the bond-reserved

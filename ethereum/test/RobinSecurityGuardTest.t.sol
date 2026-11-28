@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {IBurnFacet} from "../contracts/interfaces/facets/IBurnFacet.sol";
 import {console} from "forge-std/Test.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {RobinhoodMockTestBase} from "./RobinhoodTestBase.sol";
 import {wsXmrStorage} from "../contracts/core/wsXmrStorage.sol";
 import {VaultFacet} from "../contracts/facets/VaultFacet.sol";
 import {MintFacet} from "../contracts/facets/MintFacet.sol";
-import {BurnFacet} from "../contracts/facets/BurnFacet.sol";
 import {LiquidationAuctionFacet} from "../contracts/facets/LiquidationAuctionFacet.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Ed25519} from "../contracts/Ed25519.sol";
@@ -67,7 +67,7 @@ contract SecurityGuardTestRobin is RobinhoodMockTestBase {
         _setMintReady(lp, reqId);
 
         // Warp past READY timeout, then cancelMint to reach EXPIRED_READY
-        vm.roll(block.number + 50000);
+        vm.warp(block.timestamp + 50000);
         MintFacet(address(hub)).cancelMint(reqId, bytes32(0));
 
         vm.prank(attacker);
@@ -123,7 +123,7 @@ contract SecurityGuardTestRobin is RobinhoodMockTestBase {
         bytes32 reqId = _initiateMint(user, lp);
 
         // Warp past timeout
-        vm.roll(block.number + 50000);
+        vm.warp(block.timestamp + 50000);
 
         vm.prank(lp);
         vm.expectRevert(IErrors.DeadlineExpired.selector);
@@ -136,7 +136,7 @@ contract SecurityGuardTestRobin is RobinhoodMockTestBase {
         _provideLPKey(lp, reqId);
 
         // Warp past timeout
-        vm.roll(block.number + 50000);
+        vm.warp(block.timestamp + 50000);
 
         vm.prank(lp);
         vm.expectRevert(IErrors.DeadlineExpired.selector);
@@ -151,7 +151,7 @@ contract SecurityGuardTestRobin is RobinhoodMockTestBase {
 
         vm.prank(attacker);
         vm.expectRevert(IBurnOperations.OnlyUserCanInitiate.selector);
-        BurnFacet(address(hub)).requestBurn(minted / 2, lp, user, bytes32(uint256(1)), bytes32(uint256(2)), bytes32(uint256(3)));
+        IBurnFacet(address(hub)).requestBurn(minted / 2, lp, user, bytes32(uint256(1)), bytes32(uint256(2)), bytes32(uint256(3)));
     }
 
     /// @notice Non-router cannot call requestBurnFromRouter
@@ -160,7 +160,7 @@ contract SecurityGuardTestRobin is RobinhoodMockTestBase {
 
         vm.prank(attacker);
         vm.expectRevert(IBurnOperations.OnlyRouter.selector);
-        BurnFacet(address(hub)).requestBurnFromRouter(minted, lp, user, bytes32(uint256(1)), bytes32(uint256(2)), bytes32(uint256(3)));
+        IBurnFacet(address(hub)).requestBurnFromRouter(minted, lp, user, bytes32(uint256(1)), bytes32(uint256(2)), bytes32(uint256(3)));
     }
 
     /// @notice Non-LP cannot call proposeHash
@@ -174,7 +174,7 @@ contract SecurityGuardTestRobin is RobinhoodMockTestBase {
 
         vm.prank(attacker);
         vm.expectRevert(IErrors.Unauthorized.selector);
-        BurnFacet(address(hub)).proposeHash(burnId, secretHash, bytes32(uint256(0x1111)), bytes32(uint256(0x2222)));
+        IBurnFacet(address(hub)).proposeHash(burnId, secretHash, bytes32(uint256(0x1111)), bytes32(uint256(0x2222)));
     }
 
     /// @notice Non-user cannot call confirmMoneroLock
@@ -185,7 +185,7 @@ contract SecurityGuardTestRobin is RobinhoodMockTestBase {
 
         vm.prank(attacker);
         vm.expectRevert(IErrors.Unauthorized.selector);
-        BurnFacet(address(hub)).confirmMoneroLock(burnId);
+        IBurnFacet(address(hub)).confirmMoneroLock(burnId);
     }
 
     /// @notice Non-user cannot call abortBurn
@@ -194,11 +194,11 @@ contract SecurityGuardTestRobin is RobinhoodMockTestBase {
         bytes32 burnId = _requestBurn(user, lp, minted / 2);
 
         // Warp past deadline
-        vm.roll(block.number + 172805);
+        vm.warp(block.timestamp + 172805);
 
         vm.prank(attacker);
         vm.expectRevert(IErrors.Unauthorized.selector);
-        BurnFacet(address(hub)).abortBurn(burnId);
+        IBurnFacet(address(hub)).abortBurn(burnId);
     }
 
     /// @notice Non-user cannot call forceSettleBurn
@@ -206,11 +206,11 @@ contract SecurityGuardTestRobin is RobinhoodMockTestBase {
         uint256 minted = _mintForUser(user, lp);
         bytes32 burnId = _requestBurn(user, lp, minted / 2);
 
-        vm.roll(block.number + 172805);
+        vm.warp(block.timestamp + 172805);
 
         vm.prank(attacker);
         vm.expectRevert(IErrors.Unauthorized.selector);
-        BurnFacet(address(hub)).forceSettleBurn(burnId);
+        IBurnFacet(address(hub)).forceSettleBurn(burnId);
     }
 
     /// @notice Non-user cannot call claimSlashedCollateral
@@ -220,13 +220,13 @@ contract SecurityGuardTestRobin is RobinhoodMockTestBase {
         _proposeHash(lp, burnId);
 
         vm.prank(user);
-        BurnFacet(address(hub)).confirmMoneroLock(burnId);
+        IBurnFacet(address(hub)).confirmMoneroLock(burnId);
 
-        vm.roll(block.number + 172805);
+        vm.warp(block.timestamp + 172805);
 
         vm.prank(attacker);
         vm.expectRevert(IErrors.Unauthorized.selector);
-        BurnFacet(address(hub)).claimSlashedCollateral(burnId, TEST_USER_SECRET);
+        IBurnFacet(address(hub)).claimSlashedCollateral(burnId, TEST_USER_SECRET);
     }
 
     // ========== BURN: STATE ORDERING ==========
@@ -239,7 +239,7 @@ contract SecurityGuardTestRobin is RobinhoodMockTestBase {
         // Skip proposeHash, go straight to confirm
         vm.prank(user);
         vm.expectRevert(IErrors.InvalidStatus.selector);
-        BurnFacet(address(hub)).confirmMoneroLock(burnId);
+        IBurnFacet(address(hub)).confirmMoneroLock(burnId);
     }
 
     /// @notice finalizeBurn on REQUESTED (before confirm) must revert
@@ -251,7 +251,7 @@ contract SecurityGuardTestRobin is RobinhoodMockTestBase {
         // Skip confirmMoneroLock, try to finalize
         vm.prank(lp);
         vm.expectRevert(IErrors.InvalidStatus.selector);
-        BurnFacet(address(hub)).finalizeBurn(burnId, bytes32(uint256(0xcafebabe)));
+        IBurnFacet(address(hub)).finalizeBurn(burnId, bytes32(uint256(0xcafebabe)));
     }
 
     /// @notice finalizeBurn with wrong secret must revert
@@ -261,11 +261,11 @@ contract SecurityGuardTestRobin is RobinhoodMockTestBase {
         _proposeHash(lp, burnId);
 
         vm.prank(user);
-        BurnFacet(address(hub)).confirmMoneroLock(burnId);
+        IBurnFacet(address(hub)).confirmMoneroLock(burnId);
 
         vm.prank(lp);
         vm.expectRevert(IErrors.InvalidSecret.selector);
-        BurnFacet(address(hub)).finalizeBurn(burnId, bytes32(uint256(0xbadbad)));
+        IBurnFacet(address(hub)).finalizeBurn(burnId, bytes32(uint256(0xbadbad)));
     }
 
     /// @notice proposeHash on already-proposed request must revert
@@ -276,7 +276,7 @@ contract SecurityGuardTestRobin is RobinhoodMockTestBase {
 
         vm.prank(lp);
         vm.expectRevert(IErrors.InvalidStatus.selector);
-        BurnFacet(address(hub)).proposeHash(burnId, bytes32(uint256(0xaaaa)), bytes32(uint256(0x1111)), bytes32(uint256(0x2222)));
+        IBurnFacet(address(hub)).proposeHash(burnId, bytes32(uint256(0xaaaa)), bytes32(uint256(0x1111)), bytes32(uint256(0x2222)));
     }
 
     // ========== BURN: DEADLINE ENFORCEMENT ==========
@@ -288,7 +288,7 @@ contract SecurityGuardTestRobin is RobinhoodMockTestBase {
 
         vm.prank(user);
         vm.expectRevert(IBurnOperations.DeadlineNotExpired.selector);
-        BurnFacet(address(hub)).abortBurn(burnId);
+        IBurnFacet(address(hub)).abortBurn(burnId);
     }
 
     /// @notice forceSettleBurn before deadline must revert
@@ -298,7 +298,7 @@ contract SecurityGuardTestRobin is RobinhoodMockTestBase {
 
         vm.prank(user);
         vm.expectRevert(IBurnOperations.DeadlineNotExpired.selector);
-        BurnFacet(address(hub)).forceSettleBurn(burnId);
+        IBurnFacet(address(hub)).forceSettleBurn(burnId);
     }
 
     /// @notice claimSlashedCollateral before deadline must revert
@@ -308,12 +308,12 @@ contract SecurityGuardTestRobin is RobinhoodMockTestBase {
         _proposeHash(lp, burnId);
 
         vm.prank(user);
-        BurnFacet(address(hub)).confirmMoneroLock(burnId);
+        IBurnFacet(address(hub)).confirmMoneroLock(burnId);
 
         // Don't warp — deadline not expired yet
         vm.prank(user);
         vm.expectRevert(IBurnOperations.DeadlineNotExpired.selector);
-        BurnFacet(address(hub)).claimSlashedCollateral(burnId, TEST_USER_SECRET);
+        IBurnFacet(address(hub)).claimSlashedCollateral(burnId, TEST_USER_SECRET);
     }
 
     /// @notice claimSlashedCollateral with zero userSecret must revert
@@ -323,13 +323,13 @@ contract SecurityGuardTestRobin is RobinhoodMockTestBase {
         _proposeHash(lp, burnId);
 
         vm.prank(user);
-        BurnFacet(address(hub)).confirmMoneroLock(burnId);
+        IBurnFacet(address(hub)).confirmMoneroLock(burnId);
 
-        vm.roll(block.number + 172805);
+        vm.warp(block.timestamp + 172805);
 
         vm.prank(user);
         vm.expectRevert(IErrors.InvalidUserSecret.selector);
-        BurnFacet(address(hub)).claimSlashedCollateral(burnId, bytes32(0));
+        IBurnFacet(address(hub)).claimSlashedCollateral(burnId, bytes32(0));
     }
 
     /// @notice claimSlashedCollateral with wrong userSecret must revert
@@ -339,13 +339,13 @@ contract SecurityGuardTestRobin is RobinhoodMockTestBase {
         _proposeHash(lp, burnId);
 
         vm.prank(user);
-        BurnFacet(address(hub)).confirmMoneroLock(burnId);
+        IBurnFacet(address(hub)).confirmMoneroLock(burnId);
 
-        vm.roll(block.number + 172805);
+        vm.warp(block.timestamp + 172805);
 
         vm.prank(user);
         vm.expectRevert(IErrors.InvalidUserSecret.selector);
-        BurnFacet(address(hub)).claimSlashedCollateral(burnId, bytes32(uint256(0xbadc0ffee)));
+        IBurnFacet(address(hub)).claimSlashedCollateral(burnId, bytes32(uint256(0xbadc0ffee)));
     }
 
     /// @notice claimSlashedCollateral with correct userSecret succeeds and emits the secret
@@ -356,13 +356,13 @@ contract SecurityGuardTestRobin is RobinhoodMockTestBase {
         _proposeHash(lp, burnId);
 
         vm.prank(user);
-        BurnFacet(address(hub)).confirmMoneroLock(burnId);
+        IBurnFacet(address(hub)).confirmMoneroLock(burnId);
 
-        vm.roll(block.number + 172805);
+        vm.warp(block.timestamp + 172805);
 
         vm.recordLogs();
         vm.prank(user);
-        BurnFacet(address(hub)).claimSlashedCollateral(burnId, TEST_USER_SECRET);
+        IBurnFacet(address(hub)).claimSlashedCollateral(burnId, TEST_USER_SECRET);
 
         // BurnSlashed(requestId, user, collateralSeized, userSecret) — requestId and user
         // are indexed; the non-indexed data is abi.encode(collateralSeized, userSecret).
@@ -390,7 +390,7 @@ contract SecurityGuardTestRobin is RobinhoodMockTestBase {
 
         vm.prank(lp);
         vm.expectRevert(IBurnOperations.DeadlineNotExpired.selector);
-        BurnFacet(address(hub)).resolveDeclinedProposal(burnId, bytes32(uint256(1)));
+        IBurnFacet(address(hub)).resolveDeclinedProposal(burnId, bytes32(uint256(1)));
     }
 
     /// @notice resolveDeclinedProposal with zero userSecret must revert
@@ -399,11 +399,11 @@ contract SecurityGuardTestRobin is RobinhoodMockTestBase {
         bytes32 burnId = _requestBurn(user, lp, minted / 2);
         _proposeHash(lp, burnId);
 
-        vm.roll(block.number + 172805);
+        vm.warp(block.timestamp + 172805);
 
         vm.prank(lp);
         vm.expectRevert(IErrors.InvalidUserSecret.selector);
-        BurnFacet(address(hub)).resolveDeclinedProposal(burnId, bytes32(0));
+        IBurnFacet(address(hub)).resolveDeclinedProposal(burnId, bytes32(0));
     }
 
     /// @notice resolveDeclinedProposal with wrong userSecret must revert
@@ -412,11 +412,11 @@ contract SecurityGuardTestRobin is RobinhoodMockTestBase {
         bytes32 burnId = _requestBurn(user, lp, minted / 2);
         _proposeHash(lp, burnId);
 
-        vm.roll(block.number + 172805);
+        vm.warp(block.timestamp + 172805);
 
         vm.prank(lp);
         vm.expectRevert(IErrors.InvalidUserSecret.selector);
-        BurnFacet(address(hub)).resolveDeclinedProposal(burnId, bytes32(uint256(0xbadc0ffee)));
+        IBurnFacet(address(hub)).resolveDeclinedProposal(burnId, bytes32(uint256(0xbadc0ffee)));
     }
 
     // ========== LIQUIDATION: GUARDS ==========
@@ -734,7 +734,7 @@ contract SecurityGuardTestRobin is RobinhoodMockTestBase {
         bytes32 userPubKey = bytes32(Ed25519.compressPoint(upkx, upky));
         vm.startPrank(_user);
         wsxmr.approve(address(hub), amount);
-        bytes32 burnId = BurnFacet(address(hub)).requestBurn(amount, _lp, _user, bytes32(uint256(1)), userPubKey, bytes32(uint256(3)));
+        bytes32 burnId = IBurnFacet(address(hub)).requestBurn(amount, _lp, _user, bytes32(uint256(1)), userPubKey, bytes32(uint256(3)));
         vm.stopPrank();
         return burnId;
     }
@@ -745,7 +745,7 @@ contract SecurityGuardTestRobin is RobinhoodMockTestBase {
         bytes32 secretHash = keccak256(abi.encodePacked(px, py));
 
         vm.prank(_lp);
-        BurnFacet(address(hub)).proposeHash(
+        IBurnFacet(address(hub)).proposeHash(
             burnId, secretHash,
             bytes32(uint256(0x1111111111111111111111111111111111111111111111111111111111111111)),
             bytes32(uint256(0x2222222222222222222222222222222222222222222222222222222222222222))

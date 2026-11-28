@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {IBurnFacet} from "../contracts/interfaces/facets/IBurnFacet.sol";
 import {console} from "forge-std/Test.sol";
 import {BaseMockTestBase} from "./BaseTestBase.sol";
 import {wsXmrStorage} from "../contracts/core/wsXmrStorage.sol";
 import {VaultFacet} from "../contracts/facets/VaultFacet.sol";
 import {MintFacet} from "../contracts/facets/MintFacet.sol";
-import {BurnFacet} from "../contracts/facets/BurnFacet.sol";
 import {LiquidationAuctionFacet} from "../contracts/facets/LiquidationAuctionFacet.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Ed25519} from "../contracts/Ed25519.sol";
@@ -98,18 +98,20 @@ contract MintBurnCoverageTestBase is BaseMockTestBase {
     ///         it up front with the same bond-reserved math.
     function test_InitiateMint_RejectsWhenBondReservedCRBelowMin() public {
         // Set a threshold that leaves mints 1–7 inside the bound but puts mint 8
-        // over it: mint i needs bond + i·0.02·T ≤ free (100e18). T = 5.7e20 →
-        // mint 7 ≈ 9.23e19 (passes), mint 8 ≈ 1.04e20 (reverts).
+        // over it. The current mint's debt is mutually exclusive with its key bond,
+        // so mint n needs bond + (n−1)·0.02·T ≤ free (100e18). T = 6.5e20 →
+        // mint 7 = 9.23e19 (passes), mint 8 = 1.053e20 (reverts).
         vm.prank(lp);
-        VaultFacet(address(hub)).setThreshold(5.7e20);
+        VaultFacet(address(hub)).setThreshold(6.5e20);
 
         // Build debt so the vault is near capacity: 7 mints × 0.02 wsXMR = 0.14
         for (uint256 i = 0; i < 7; i++) {
             _mintForUser(user, lp);
         }
 
-        // 8th mint (0.02 wsXMR): CR without the bond = ~160% (old check passed),
-        // with the 110% bond reserved = ~146% < 150% — must revert at initiation.
+        // 8th mint (0.02 wsXMR): after reserving the 110% bond, the remaining
+        // free collateral cannot cover the prior 0.14 wsXMR of obligations —
+        // must revert at initiation.
         uint256 xmrAmount = 20000000000; // 0.02 XMR
         bytes32 secret = bytes32(uint256(0x1234));
         (uint256 px, uint256 py) = Ed25519.scalarMultBase(uint256(secret));
@@ -124,9 +126,9 @@ contract MintBurnCoverageTestBase is BaseMockTestBase {
 
     /// @notice The bond-reserved check must still allow mints that clear the bar.
     function test_InitiateMint_PassesWhenBondReservedCRAboveMin() public {
-        // T = 5.7e20 → mint 7 ≈ 9.23e19 required — inside the 100e18 bound.
+        // T = 6.5e20 → mint 7 needs 9.23e19 — inside the 100e18 bound.
         vm.prank(lp);
-        VaultFacet(address(hub)).setThreshold(5.7e20);
+        VaultFacet(address(hub)).setThreshold(6.5e20);
 
         // 6 mints × 0.02 wsXMR = 0.12 debt; 7th mint still clears the bound.
         for (uint256 i = 0; i < 6; i++) {
@@ -195,9 +197,9 @@ contract MintBurnCoverageTestBase is BaseMockTestBase {
         uint256 minted = _mintForUser(user, lp);
         bytes32 burnId = _requestBurn(user, lp, minted / 2);
 
-        vm.roll(block.number + 50000);
+        vm.warp(block.timestamp + 50000);
         vm.prank(user);
-        BurnFacet(address(hub)).abortBurn(burnId);
+        IBurnFacet(address(hub)).abortBurn(burnId);
 
         uint256 count = _getActiveBurnCount(lp);
         assertEq(count, 0, "should have 0 active after abort");
@@ -230,10 +232,10 @@ contract MintBurnCoverageTestBase is BaseMockTestBase {
         _provideLPKey(lp, reqId);
         _setMintReady(lp, reqId);
 
-        vm.roll(block.number + 50000);
+        vm.warp(block.timestamp + 50000);
         MintFacet(address(hub)).cancelMint(reqId, bytes32(0));
 
-        vm.roll(block.number + hub.LP_CLAIM_WINDOW_BLOCKS() + 5);
+        vm.warp(block.timestamp + hub.LP_CLAIM_WINDOW_BLOCKS() + 5);
 
         uint256 pendingBefore = _getPendingReturns(user, address(0));
         MintFacet(address(hub)).sweepUnclaimedExpiredMint(reqId);
@@ -255,10 +257,10 @@ contract MintBurnCoverageTestBase is BaseMockTestBase {
         assertGt(req.lockedCollateral, 0, "collateral should be locked at setMintReady");
         assertGt(req.thresholdAtReady, 0, "thresholdAtReady should be set");
 
-        vm.roll(block.number + 50000);
+        vm.warp(block.timestamp + 50000);
         MintFacet(address(hub)).cancelMint(reqId, bytes32(0));
 
-        vm.roll(block.number + hub.LP_CLAIM_WINDOW_BLOCKS() + 5);
+        vm.warp(block.timestamp + hub.LP_CLAIM_WINDOW_BLOCKS() + 5);
 
         uint256 sDAIPendingBefore = _getPendingReturns(user, address(stata));
         MintFacet(address(hub)).sweepUnclaimedExpiredMint(reqId);
@@ -294,7 +296,7 @@ contract MintBurnCoverageTestBase is BaseMockTestBase {
         uint256 userEthBefore = _getPendingReturns(user, address(0));
 
         // Expire the mint, then cancel — user never sent XMR.
-        vm.roll(block.number + 50000);
+        vm.warp(block.timestamp + 50000);
         MintFacet(address(hub)).cancelMint(reqId, bytes32(0));
 
         wsXmrStorage.MintRequest memory req = _getMintRequest(reqId);
@@ -315,7 +317,7 @@ contract MintBurnCoverageTestBase is BaseMockTestBase {
     function test_CancelMint_KeyProvided_AnySecretAccepted() public {
         bytes32 reqId = _initiateMint(user, lp);
         _provideLPKey(lp, reqId);
-        vm.roll(block.number + 50000);
+        vm.warp(block.timestamp + 50000);
 
         // A garbage secret no longer reverts — it is ignored entirely.
         MintFacet(address(hub)).cancelMint(reqId, bytes32(uint256(0x9999)));
@@ -339,7 +341,7 @@ contract MintBurnCoverageTestBase is BaseMockTestBase {
         vm.expectRevert(IMintOperations.TimeoutNotReached.selector);
         MintFacet(address(hub)).abandonKeyProvidedMint(reqId, lpSecret);
 
-        vm.roll(block.number + 50000);
+        vm.warp(block.timestamp + 50000);
 
         // Wrong secret reverts
         vm.prank(lp);
@@ -369,7 +371,7 @@ contract MintBurnCoverageTestBase is BaseMockTestBase {
         MintFacet(address(hub)).provideLPKey(reqId, bytes32(uint256(0xdead)), bytes32(uint256(0xbeef)), lpCommitment);
 
         // Timeout -> permissionless cancel -> KEY_CANCELLED (deposit parked)
-        vm.roll(block.number + 50000);
+        vm.warp(block.timestamp + 50000);
         MintFacet(address(hub)).cancelMint(reqId, bytes32(0));
 
         // LP claims within the window
@@ -387,11 +389,11 @@ contract MintBurnCoverageTestBase is BaseMockTestBase {
         vm.prank(lp);
         MintFacet(address(hub)).provideLPKey(reqId, bytes32(uint256(0xdead)), bytes32(uint256(0xbeef)), lpCommitment);
 
-        vm.roll(block.number + 50000);
+        vm.warp(block.timestamp + 50000);
         MintFacet(address(hub)).cancelMint(reqId, bytes32(0));
 
         // Past the claim window — LP can no longer claim
-        vm.roll(block.number + hub.LP_CLAIM_WINDOW_BLOCKS() + 5);
+        vm.warp(block.timestamp + hub.LP_CLAIM_WINDOW_BLOCKS() + 5);
         vm.prank(lp);
         vm.expectRevert(IErrors.DeadlineExpired.selector);
         MintFacet(address(hub)).abandonKeyProvidedMint(reqId, lpSecret);
@@ -403,7 +405,7 @@ contract MintBurnCoverageTestBase is BaseMockTestBase {
         bytes32 reqId = _initiateMint(user, lp);
         _provideLPKey(lp, reqId);
 
-        vm.roll(block.number + 50000);
+        vm.warp(block.timestamp + 50000);
         MintFacet(address(hub)).cancelMint(reqId, bytes32(0));
 
         // Too early — LP claim window still open
@@ -411,7 +413,7 @@ contract MintBurnCoverageTestBase is BaseMockTestBase {
         MintFacet(address(hub)).reclaimParkedDeposit(reqId);
 
         // Past window — user reclaims (dead-LP case)
-        vm.roll(block.number + hub.LP_CLAIM_WINDOW_BLOCKS() + 5);
+        vm.warp(block.timestamp + hub.LP_CLAIM_WINDOW_BLOCKS() + 5);
         MintFacet(address(hub)).reclaimParkedDeposit(reqId);
         assertEq(_getPendingReturns(user, address(0)), 0.001 ether, "user reclaims parked deposit");
         assertEq(uint256(_getMintRequest(reqId).status), uint256(wsXmrStorage.MintStatus.CANCELLED));
@@ -450,7 +452,7 @@ contract MintBurnCoverageTestBase is BaseMockTestBase {
         wsXmrStorage.MintRequest memory req = _getMintRequest(reqId);
         assertGt(req.lockedCollateral, 0, "bond locked");
 
-        vm.roll(block.number + 50000);
+        vm.warp(block.timestamp + 50000);
         vm.prank(lp);
         MintFacet(address(hub)).abandonKeyProvidedMint(reqId, lpSecret);
 
@@ -473,7 +475,7 @@ contract MintBurnCoverageTestBase is BaseMockTestBase {
         wsXmrStorage.MintRequest memory req = _getMintRequest(reqId);
         uint256 bond = req.lockedCollateral;
 
-        vm.roll(block.number + 50000);
+        vm.warp(block.timestamp + 50000);
         MintFacet(address(hub)).cancelMint(reqId, bytes32(0));
 
         wsXmrStorage.Vault memory vParked = _getVault(lp);
@@ -496,9 +498,9 @@ contract MintBurnCoverageTestBase is BaseMockTestBase {
         uint256 bond = req.lockedCollateral;
         assertGt(bond, 0, "bond locked");
 
-        vm.roll(block.number + 50000);
+        vm.warp(block.timestamp + 50000);
         MintFacet(address(hub)).cancelMint(reqId, bytes32(0));
-        vm.roll(block.number + hub.LP_CLAIM_WINDOW_BLOCKS() + 5);
+        vm.warp(block.timestamp + hub.LP_CLAIM_WINDOW_BLOCKS() + 5);
 
         uint256 sdaiBefore = _getPendingReturns(user, address(stata));
         MintFacet(address(hub)).reclaimParkedDeposit(reqId);
@@ -562,7 +564,7 @@ contract MintBurnCoverageTestBase is BaseMockTestBase {
 
         // Timeout passes with no finalize — cancelMint must MINT, not cancel,
         // because the secret is public and the LP could otherwise take the XMR.
-        vm.roll(block.number + 50000);
+        vm.warp(block.timestamp + 50000);
         uint256 balBefore = wsxmr.balanceOf(user);
         MintFacet(address(hub)).cancelMint(reqId, bytes32(0));
 
@@ -581,7 +583,7 @@ contract MintBurnCoverageTestBase is BaseMockTestBase {
         (uint256 bpx, uint256 bpy) = Ed25519.scalarMultBase(uint256(burnSecret));
         bytes32 secretHash = keccak256(abi.encodePacked(bpx, bpy));
         vm.prank(lp);
-        BurnFacet(address(hub)).proposeHash(burnId, secretHash, bytes32(uint256(0x1111)), bytes32(uint256(0x2222)));
+        IBurnFacet(address(hub)).proposeHash(burnId, secretHash, bytes32(uint256(0x1111)), bytes32(uint256(0x2222)));
 
         wsXmrStorage.Vault memory vaultBefore = _getVault(lp);
         uint256 balBefore = wsxmr.balanceOf(user);
@@ -589,20 +591,20 @@ contract MintBurnCoverageTestBase is BaseMockTestBase {
         // Pre-deadline abandon must revert (user might still confirm)
         vm.prank(lp);
         vm.expectRevert(IBurnOperations.DeadlineNotExpired.selector);
-        BurnFacet(address(hub)).abandonProposedBurn(burnId);
+        IBurnFacet(address(hub)).abandonProposedBurn(burnId);
 
-        vm.roll(block.number + 172805);
+        vm.warp(block.timestamp + 172805);
 
         // Non-LP cannot abandon
         vm.prank(user);
         vm.expectRevert(IErrors.Unauthorized.selector);
-        BurnFacet(address(hub)).abandonProposedBurn(burnId);
+        IBurnFacet(address(hub)).abandonProposedBurn(burnId);
 
         // LP abandons: collateral released, CANCELLED — but wsXMR is NOT
         // restored. The user must reveal userSecret via resolveDeclinedProposal
         // to reclaim it (which also gives the LP the key to sweep the shared XMR).
         vm.prank(lp);
-        BurnFacet(address(hub)).abandonProposedBurn(burnId);
+        IBurnFacet(address(hub)).abandonProposedBurn(burnId);
 
         wsXmrStorage.Vault memory vaultAfter = _getVault(lp);
         assertLt(vaultAfter.lockedCollateral, vaultBefore.lockedCollateral, "lock released");
@@ -624,7 +626,7 @@ contract MintBurnCoverageTestBase is BaseMockTestBase {
         uint256 burnAmount = minted / 2;
         vm.startPrank(user);
         wsxmr.approve(address(hub), minted);
-        bytes32 burnId = BurnFacet(address(hub)).requestBurn(burnAmount, lp, user, bytes32(uint256(1)), userPubKey, bytes32(uint256(3)));
+        bytes32 burnId = IBurnFacet(address(hub)).requestBurn(burnAmount, lp, user, bytes32(uint256(1)), userPubKey, bytes32(uint256(3)));
         vm.stopPrank();
 
         // LP proposes
@@ -632,18 +634,18 @@ contract MintBurnCoverageTestBase is BaseMockTestBase {
         (uint256 bpx, uint256 bpy) = Ed25519.scalarMultBase(uint256(burnSecret));
         bytes32 secretHash = keccak256(abi.encodePacked(bpx, bpy));
         vm.prank(lp);
-        BurnFacet(address(hub)).proposeHash(burnId, secretHash, bytes32(uint256(0x1111)), bytes32(uint256(0x2222)));
+        IBurnFacet(address(hub)).proposeHash(burnId, secretHash, bytes32(uint256(0x1111)), bytes32(uint256(0x2222)));
 
-        vm.roll(block.number + 172805);
+        vm.warp(block.timestamp + 172805);
 
         // LP abandons — collateral released, wsXMR NOT restored
         vm.prank(lp);
-        BurnFacet(address(hub)).abandonProposedBurn(burnId);
+        IBurnFacet(address(hub)).abandonProposedBurn(burnId);
         wsXmrStorage.Vault memory vaultAfterAbandon = _getVault(lp);
         uint256 balAfterAbandon = wsxmr.balanceOf(user);
 
         // Late claim: user reveals userSecret → wsXMR restored, secret emitted for LP
-        BurnFacet(address(hub)).resolveDeclinedProposal(burnId, userSecret);
+        IBurnFacet(address(hub)).resolveDeclinedProposal(burnId, userSecret);
         assertEq(wsxmr.balanceOf(user), balAfterAbandon + burnAmount, "wsXMR restored on late claim");
         assertFalse(hub.abandonedBurns(burnId), "abandoned flag cleared");
 
@@ -653,7 +655,7 @@ contract MintBurnCoverageTestBase is BaseMockTestBase {
 
         // Second claim reverts — flag cleared, status CANCELLED
         vm.expectRevert(IErrors.InvalidStatus.selector);
-        BurnFacet(address(hub)).resolveDeclinedProposal(burnId, userSecret);
+        IBurnFacet(address(hub)).resolveDeclinedProposal(burnId, userSecret);
     }
 
     /// @notice REGRESSION: userPublicKey is a compressed Ed25519 point (the frontend passes
@@ -669,7 +671,7 @@ contract MintBurnCoverageTestBase is BaseMockTestBase {
         uint256 burnAmount = minted / 2;
         vm.startPrank(user);
         wsxmr.approve(address(hub), minted);
-        bytes32 burnId = BurnFacet(address(hub)).requestBurn(burnAmount, lp, user, bytes32(uint256(1)), userPubKey, bytes32(uint256(3)));
+        bytes32 burnId = IBurnFacet(address(hub)).requestBurn(burnAmount, lp, user, bytes32(uint256(1)), userPubKey, bytes32(uint256(3)));
         vm.stopPrank();
 
         // LP proposes
@@ -677,12 +679,12 @@ contract MintBurnCoverageTestBase is BaseMockTestBase {
         (uint256 bpx, uint256 bpy) = Ed25519.scalarMultBase(uint256(burnSecret));
         bytes32 secretHash = keccak256(abi.encodePacked(bpx, bpy));
         vm.prank(lp);
-        BurnFacet(address(hub)).proposeHash(burnId, secretHash, bytes32(uint256(0x1111)), bytes32(uint256(0x2222)));
+        IBurnFacet(address(hub)).proposeHash(burnId, secretHash, bytes32(uint256(0x1111)), bytes32(uint256(0x2222)));
 
-        vm.roll(block.number + 172805);
+        vm.warp(block.timestamp + 172805);
 
         uint256 balBefore = wsxmr.balanceOf(user);
-        BurnFacet(address(hub)).resolveDeclinedProposal(burnId, userSecret);
+        IBurnFacet(address(hub)).resolveDeclinedProposal(burnId, userSecret);
         assertEq(wsxmr.balanceOf(user), balBefore + burnAmount, "wsXMR restored");
         assertEq(uint256(_getBurnRequest(burnId).status), uint256(wsXmrStorage.BurnStatus.CANCELLED), "should be CANCELLED");
     }
@@ -698,7 +700,7 @@ contract MintBurnCoverageTestBase is BaseMockTestBase {
         v = _getVault(lp);
         assertEq(v.pendingDebt, 2000000, "KEY_PROVIDED reserves debt"); // 20000000000 / 1e4
 
-        vm.roll(block.number + 50000);
+        vm.warp(block.timestamp + 50000);
         MintFacet(address(hub)).cancelMint(reqId, bytes32(0));
         v = _getVault(lp);
         assertEq(v.pendingDebt, 0, "cancel releases reservation");
@@ -722,7 +724,7 @@ contract MintBurnCoverageTestBase is BaseMockTestBase {
         uint256 lockedBefore = req.lockedCollateral;
         assertGt(lockedBefore, 0, "collateral should be locked");
 
-        vm.roll(block.number + 50000);
+        vm.warp(block.timestamp + 50000);
         MintFacet(address(hub)).cancelMint(reqId, bytes32(0));
 
         // LP claims griefing deposit by revealing their secret
@@ -761,7 +763,7 @@ contract MintBurnCoverageTestBase is BaseMockTestBase {
         _provideLPKey(lp, reqId);
         _setMintReady(lp, reqId);
 
-        vm.roll(block.number + 50000);
+        vm.warp(block.timestamp + 50000);
         MintFacet(address(hub)).cancelMint(reqId, bytes32(0));
 
         vm.expectRevert(IMintOperations.TimeoutNotReached.selector);
@@ -774,15 +776,15 @@ contract MintBurnCoverageTestBase is BaseMockTestBase {
         uint256 minted = _mintForUser(user, lp);
         bytes32 burnId = _requestBurn(user, lp, minted / 2);
 
-        vm.roll(block.number + 50000);
+        vm.warp(block.timestamp + 50000);
         vm.prank(user);
-        BurnFacet(address(hub)).abortBurn(burnId);
+        IBurnFacet(address(hub)).abortBurn(burnId);
 
         // Terminal burns are removed eagerly at transition — nothing left to clean.
         uint256 beforeCount = _getVaultBurnRequests(lp).length;
         assertEq(beforeCount, 0, "terminal burn should be removed eagerly");
 
-        uint256 removed = BurnFacet(address(hub)).cleanupVaultBurnRequests(lp);
+        uint256 removed = IBurnFacet(address(hub)).cleanupVaultBurnRequests(lp);
         assertEq(removed, 0, "cleanup is a no-op when array holds only active burns");
     }
 
@@ -791,7 +793,7 @@ contract MintBurnCoverageTestBase is BaseMockTestBase {
         _requestBurn(user, lp, minted / 2);
 
         uint256 beforeCount = _getVaultBurnRequests(lp).length;
-        uint256 removed = BurnFacet(address(hub)).cleanupVaultBurnRequests(lp);
+        uint256 removed = IBurnFacet(address(hub)).cleanupVaultBurnRequests(lp);
         assertEq(removed, 0, "should remove 0 active burns");
         uint256 afterCount = _getVaultBurnRequests(lp).length;
         assertEq(afterCount, beforeCount, "count should stay same");
@@ -812,13 +814,13 @@ contract MintBurnCoverageTestBase is BaseMockTestBase {
         _liquidateVault(attacker, lp);
 
         // Mint is nonce-invalidated — cancel after timeout must still release pendingDebt
-        vm.roll(block.number + 50000);
+        vm.warp(block.timestamp + 50000);
         MintFacet(address(hub)).cancelMint(reqId, bytes32(0));
 
         assertEq(_getVault(lp).pendingDebt, 0, "pendingDebt must be released on invalidated mint");
     }
 
-    function test_FinalizeMint_Liquidated_ReleasesPendingDebtAndSlashes() public {
+    function test_FinalizeMint_Liquidated_PostRevealCompletesAtomically() public {
         _mintForUser(user, lp);
 
         bytes32 reqId = _initiateMint(user, lp);
@@ -827,16 +829,19 @@ contract MintBurnCoverageTestBase is BaseMockTestBase {
         vm.prank(user);
         MintFacet(address(hub)).revealSecret(reqId, bytes32(uint256(0x1234)));
 
-        // Kick → open → bid: the whole-debt settlement bumps mintNonce
+        // Kick → open → bid: the whole-debt settlement bumps mintNonce, but the
+        // user's secret is already public, so the LP can control the XMR side.
         _liquidateVault(attacker, lp);
 
-        // Secret is public — finalize cancels on nonce mismatch and slashes bond to user
+        uint256 balanceBefore = wsxmr.balanceOf(user);
+        uint256 collateralPendingBefore = _getPendingReturns(user, address(stata));
         MintFacet(address(hub)).finalizeMint(reqId);
 
         wsXmrStorage.MintRequest memory req = _getMintRequest(reqId);
-        assertEq(uint256(req.status), uint256(wsXmrStorage.MintStatus.CANCELLED), "should be cancelled");
+        assertEq(uint256(req.status), uint256(wsXmrStorage.MintStatus.COMPLETED), "post-reveal mint must complete");
         assertEq(_getVault(lp).pendingDebt, 0, "pendingDebt must be released");
-        assertEq(_getPendingReturns(user, address(stata)), req.lockedCollateral, "bond slashed to user");
+        assertGt(wsxmr.balanceOf(user), balanceBefore, "user must receive wsXMR");
+        assertEq(_getPendingReturns(user, address(stata)), collateralPendingBefore, "completion must not become collateral compensation");
     }
 
     function test_SweepExpiredReady_PostLiquidation_ReleasesBondToVault() public {
@@ -847,8 +852,8 @@ contract MintBurnCoverageTestBase is BaseMockTestBase {
         _setMintReady(lp, reqId);
 
         // Expire the mint into EXPIRED_READY
-        uint256 baseBlock = block.number;
-        vm.roll(baseBlock + 50000);
+        uint256 baseBlock = block.timestamp;
+        vm.warp(baseBlock + 50000);
         MintFacet(address(hub)).cancelMint(reqId, bytes32(0));
 
         // Liquidate — the bond stays locked (auctions never seize locked collateral)
@@ -857,7 +862,7 @@ contract MintBurnCoverageTestBase is BaseMockTestBase {
         assertGt(_getVault(lp).lockedCollateral, 0, "bond should still be locked");
 
         // Sweep after the claim window — bond must release to free balance, not slash
-        vm.roll(baseBlock + 100000);
+        vm.warp(baseBlock + 100000);
         MintFacet(address(hub)).sweepUnclaimedExpiredMint(reqId);
 
         assertEq(_getVault(lp).lockedCollateral, 0, "bond must be released post-liquidation");
@@ -876,10 +881,10 @@ contract MintBurnCoverageTestBase is BaseMockTestBase {
         _setMintReady(lp, reqId);
 
         // Expire into EXPIRED_READY, then roll past the LP claim window
-        uint256 baseBlock = block.number;
-        vm.roll(baseBlock + 50000);
+        uint256 baseBlock = block.timestamp;
+        vm.warp(baseBlock + 50000);
         MintFacet(address(hub)).cancelMint(reqId, bytes32(0));
-        vm.roll(baseBlock + 100000);
+        vm.warp(baseBlock + 100000);
 
         vm.expectRevert(IErrors.DeadlineExpired.selector);
         vm.prank(lp);
@@ -888,13 +893,13 @@ contract MintBurnCoverageTestBase is BaseMockTestBase {
 
     function test_VaultBurnRequests_BoundedAcrossCycles() public {
         uint256 minted = _mintForUser(user, lp);
-        uint256 rollTarget = block.number;
+        uint256 rollTarget = block.timestamp;
         for (uint256 i = 0; i < 10; i++) {
             bytes32 burnId = _requestBurn(user, lp, minted / 2);
             rollTarget += 10000;
-            vm.roll(rollTarget);
+            vm.warp(rollTarget);
             vm.prank(user);
-            BurnFacet(address(hub)).abortBurn(burnId);
+            IBurnFacet(address(hub)).abortBurn(burnId);
             assertEq(_getVaultBurnRequests(lp).length, 0, "array must stay empty after terminal transition");
         }
     }
@@ -909,20 +914,20 @@ contract MintBurnCoverageTestBase is BaseMockTestBase {
         (uint256 bpx, uint256 bpy) = Ed25519.scalarMultBase(uint256(burnSecret));
         bytes32 secretHash = keccak256(abi.encodePacked(bpx, bpy));
         vm.prank(lp);
-        BurnFacet(address(hub)).proposeHash(burnId, secretHash, bytes32(uint256(0x1111)), bytes32(uint256(0x2222)));
+        IBurnFacet(address(hub)).proposeHash(burnId, secretHash, bytes32(uint256(0x1111)), bytes32(uint256(0x2222)));
         vm.prank(user);
-        BurnFacet(address(hub)).confirmMoneroLock(burnId);
+        IBurnFacet(address(hub)).confirmMoneroLock(burnId);
     }
 
     function test_RevealBurnSecret_ThenSettle_Completes() public {
         (bytes32 burnId, bytes32 burnSecret) = _committedBurn();
 
         vm.prank(lp);
-        BurnFacet(address(hub)).revealBurnSecret(burnId, burnSecret);
+        IBurnFacet(address(hub)).revealBurnSecret(burnId, burnSecret);
         assertEq(_getBurnRequest(burnId).revealedSecret, burnSecret, "secret stored");
 
         // Permissionless settle — anyone can call
-        BurnFacet(address(hub)).settleBurn(burnId);
+        IBurnFacet(address(hub)).settleBurn(burnId);
 
         wsXmrStorage.BurnRequest memory req = _getBurnRequest(burnId);
         assertEq(uint256(req.status), uint256(wsXmrStorage.BurnStatus.COMPLETED), "should be COMPLETED");
@@ -933,31 +938,31 @@ contract MintBurnCoverageTestBase is BaseMockTestBase {
     function test_SettleBurn_BeforeReveal_Reverts() public {
         (bytes32 burnId, ) = _committedBurn();
         vm.expectRevert(IErrors.InvalidStatus.selector);
-        BurnFacet(address(hub)).settleBurn(burnId);
+        IBurnFacet(address(hub)).settleBurn(burnId);
     }
 
     function test_RevealBurnSecret_Twice_Reverts() public {
         (bytes32 burnId, bytes32 burnSecret) = _committedBurn();
         vm.prank(lp);
-        BurnFacet(address(hub)).revealBurnSecret(burnId, burnSecret);
+        IBurnFacet(address(hub)).revealBurnSecret(burnId, burnSecret);
         vm.expectRevert(IErrors.InvalidStatus.selector);
         vm.prank(lp);
-        BurnFacet(address(hub)).revealBurnSecret(burnId, burnSecret);
+        IBurnFacet(address(hub)).revealBurnSecret(burnId, burnSecret);
     }
 
     function test_ClaimSlashedCollateral_RevealedBurn_Reverts() public {
         (bytes32 burnId, bytes32 burnSecret) = _committedBurn();
         vm.prank(lp);
-        BurnFacet(address(hub)).revealBurnSecret(burnId, burnSecret);
+        IBurnFacet(address(hub)).revealBurnSecret(burnId, burnSecret);
 
         // Past the grace window — slash must NOT fire on a revealed burn (would double-pay)
-        vm.roll(block.number + 50000);
+        vm.warp(block.timestamp + 50000);
         vm.expectRevert(IErrors.InvalidStatus.selector);
         vm.prank(user);
-        BurnFacet(address(hub)).claimSlashedCollateral(burnId, TEST_USER_SECRET);
+        IBurnFacet(address(hub)).claimSlashedCollateral(burnId, TEST_USER_SECRET);
 
         // settleBurn still resolves it correctly
-        BurnFacet(address(hub)).settleBurn(burnId);
+        IBurnFacet(address(hub)).settleBurn(burnId);
         assertEq(uint256(_getBurnRequest(burnId).status), uint256(wsXmrStorage.BurnStatus.COMPLETED), "settled");
     }
 
@@ -969,13 +974,13 @@ contract MintBurnCoverageTestBase is BaseMockTestBase {
         (uint256 bpx, uint256 bpy) = Ed25519.scalarMultBase(uint256(burnSecret));
         bytes32 secretHash = keccak256(abi.encodePacked(bpx, bpy));
         vm.prank(lp);
-        BurnFacet(address(hub)).proposeHash(burnId, secretHash, bytes32(uint256(0x1111)), bytes32(uint256(0x2222)));
+        IBurnFacet(address(hub)).proposeHash(burnId, secretHash, bytes32(uint256(0x1111)), bytes32(uint256(0x2222)));
 
         // Roll past the proposal deadline — late commit must revert
-        vm.roll(block.number + 50000);
+        vm.warp(block.timestamp + 50000);
         vm.expectRevert(IErrors.DeadlineExpired.selector);
         vm.prank(user);
-        BurnFacet(address(hub)).confirmMoneroLock(burnId);
+        IBurnFacet(address(hub)).confirmMoneroLock(burnId);
     }
 
     // ========== HUB VIEW HELPERS ==========
@@ -1007,27 +1012,27 @@ contract MintBurnCoverageTestBase is BaseMockTestBase {
     }
 
     function _getBurnRequest(bytes32 reqId) internal returns (wsXmrStorage.BurnRequest memory) {
-        bytes memory r = _hubView(abi.encodeWithSelector(BurnFacet.getBurnRequest.selector, reqId));
+        bytes memory r = _hubView(abi.encodeWithSelector(IBurnFacet.getBurnRequest.selector, reqId));
         return abi.decode(r, (wsXmrStorage.BurnRequest));
     }
 
     function _getUserBurnRequests(address who) internal returns (bytes32[] memory) {
-        bytes memory r = _hubView(abi.encodeWithSelector(BurnFacet.getUserBurnRequests.selector, who));
+        bytes memory r = _hubView(abi.encodeWithSelector(IBurnFacet.getUserBurnRequests.selector, who));
         return abi.decode(r, (bytes32[]));
     }
 
     function _getVaultBurnRequests(address vault) internal returns (bytes32[] memory) {
-        bytes memory r = _hubView(abi.encodeWithSelector(BurnFacet.getVaultBurnRequests.selector, vault));
+        bytes memory r = _hubView(abi.encodeWithSelector(IBurnFacet.getVaultBurnRequests.selector, vault));
         return abi.decode(r, (bytes32[]));
     }
 
     function _getActiveBurnCount(address vault) internal returns (uint256) {
-        bytes memory r = _hubView(abi.encodeWithSelector(BurnFacet.getActiveBurnCount.selector, vault));
+        bytes memory r = _hubView(abi.encodeWithSelector(IBurnFacet.getActiveBurnCount.selector, vault));
         return abi.decode(r, (uint256));
     }
 
     function _meetsMinimumBurn(address vault, uint256 amount) internal returns (bool) {
-        bytes memory r = _hubView(abi.encodeWithSelector(BurnFacet.meetsMinimumBurn.selector, vault, amount));
+        bytes memory r = _hubView(abi.encodeWithSelector(IBurnFacet.meetsMinimumBurn.selector, vault, amount));
         return abi.decode(r, (bool));
     }
 
@@ -1035,9 +1040,9 @@ contract MintBurnCoverageTestBase is BaseMockTestBase {
     ///      Dutch-haircut share of offered collateral. Bidder is funded inline.
     function _liquidateVault(address bidder, address lpVault) internal {
         _kickVault(bidder, lpVault);
-        vm.roll(block.number + hub.KICK_GRACE_BLOCKS() + 1);
+        vm.warp(block.timestamp + hub.KICK_GRACE_BLOCKS() + 1);
         LiquidationAuctionFacet(address(hub)).openAuction(lpVault);
-        vm.roll(block.number + hub.AUCTION_OPEN_DELAY_BLOCKS() + 1);
+        vm.warp(block.timestamp + hub.AUCTION_OPEN_DELAY_BLOCKS() + 1);
         uint256 debt = hub.getVaultDebt(lpVault);
         deal(address(wsxmr), bidder, debt);
         vm.startPrank(bidder);
@@ -1116,7 +1121,7 @@ contract MintBurnCoverageTestBase is BaseMockTestBase {
         bytes32 userPubKey = bytes32(Ed25519.compressPoint(upkx, upky));
         vm.startPrank(_user);
         wsxmr.approve(address(hub), amount);
-        bytes32 burnId = BurnFacet(address(hub)).requestBurn(amount, _lp, _user, bytes32(uint256(1)), userPubKey, bytes32(uint256(3)));
+        bytes32 burnId = IBurnFacet(address(hub)).requestBurn(amount, _lp, _user, bytes32(uint256(1)), userPubKey, bytes32(uint256(3)));
         vm.stopPrank();
         return burnId;
     }

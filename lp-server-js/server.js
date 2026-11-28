@@ -7,6 +7,7 @@ import { execSync, spawn } from 'child_process';
 import { fileURLToPath } from 'url';
 import { createBurnHandler } from './burnHandler.js';
 import { createKickWatcher } from './kickWatcher.js';
+import { createCrKeeper } from './crKeeper.js';
 import * as moneroWallet from './moneroWallet.js';
 import * as moneroCrypto from './moneroCrypto.js';
 import { computeSecretHash } from './commitment.js';
@@ -82,6 +83,7 @@ const HUB_ABI = [
   'event BurnAborted(bytes32 indexed requestId)',
   'event BurnProposalDeclined(bytes32 indexed requestId, bytes32 userSecret)',
   'event BurnSlashed(bytes32 indexed requestId, address indexed user, uint256 collateralSeized, bytes32 userSecret)',
+  'event BurnRefunded(bytes32 indexed requestId, bytes32 userSecret)',
   // Liquidation auction events
   'event KickStarted(address indexed vault, address indexed kicker, uint256 bond, uint256 auctionEnd)',
   'event ReauctionStarted(address indexed vault, address indexed kicker, uint256 bond, uint256 auctionEnd)',
@@ -93,12 +95,13 @@ const HUB_ABI = [
   'function setMintReady(bytes32 requestId) external',
   'function revealSecret(bytes32 requestId, bytes32 secret) external',
   'function finalizeMint(bytes32 requestId) external',
-  'function getVault(address lpAddress) external view returns (tuple(address lpAddress, uint256 collateralShares, uint256 lockedCollateral, uint256 normalizedDebt, uint256 pendingDebt, uint256 thresholdSharesPerWsxmr, uint256 maxMintWsxmr, uint256 mintGriefingDeposit, uint16 mintFeeBps, uint16 burnRewardBps, uint256 liquidationNonce, uint256 mintNonce, uint256 minBurnAmount, bool active, uint256 deployedCollateral, uint256 deployedWsxmr, uint16 maxCoLPRangeBps, uint256 mintTimeoutBlocks, uint256 burnTimeoutBlocks, uint256 pendingMintCount))',
+  'function getVault(address lpAddress) external view returns (tuple(address lpAddress, uint256 collateralShares, uint256 lockedCollateral, uint256 normalizedDebt, uint256 pendingDebt, uint256 thresholdSharesPerWsxmr, uint256 maxMintWsxmr, uint256 mintGriefingDeposit, uint16 mintFeeBps, uint16 burnRewardBps, uint256 liquidationNonce, uint256 mintNonce, uint256 minBurnAmount, bool active, uint256 deployedCollateral, uint256 deployedWsxmr, uint16 maxCoLPRangeBps, uint256 mintTimeoutBlocks, uint256 burnTimeoutBlocks, uint256 pendingMintCount, uint256 maxDebtWsxmr, uint256 interLPPayableTotal, uint256 interLPReceivableTotal))',
   'function proposeHash(bytes32 requestId, bytes32 secretHash, bytes32 lpPublicSpendKey, bytes32 lpPublicViewKey) external',
   'function finalizeBurn(bytes32 requestId, bytes32 secret) external',
   'function revealBurnSecret(bytes32 requestId, bytes32 secret) external',
   'function settleBurn(bytes32 requestId) external',
   'function claimSlashedCollateral(bytes32 requestId, bytes32 userSecret) external',
+  'function refundCommittedBurn(bytes32 requestId, bytes32 userSecret) external',
   'function resolveDeclinedProposal(bytes32 requestId, bytes32 userSecret) external',
   'function abandonProposedBurn(bytes32 requestId) external',
   'function getBurnRequest(bytes32 requestId) external view returns (tuple(bytes32 requestId, address user, address lpVault, uint256 wsxmrAmount, uint256 xmrAmount, uint256 lockedCollateral, uint256 rewardCollateral, bytes32 secretHash, uint256 deadline, uint256 vaultLiquidationNonce, uint256 normalizedDebtAmount, uint8 status, bytes32 userClaimCommitment, bytes32 userPublicKey, bytes32 userViewKey, uint256 thresholdAtRequest, bytes32 revealedSecret))',
@@ -114,8 +117,20 @@ const HUB_ABI = [
   'function reauction(address lpVault) external',
   'function repayDebt(uint256 wsxmrAmount) external',
   'function depositCollateral(uint256 amount) external',
+  'function globalDebtIndex() external view returns (uint256)',
+  'function collateralScale() external view returns (uint256)',
+  'function getVaultCount() external view returns (uint256)',
+  'function getVaultAtIndex(uint256) external view returns (address)',
+  'function vaultLastKickResolved(address) external view returns (uint256)',
+  'function vaultFrozen(address) external view returns (bool)',
+  'function kickBondMin() external view returns (uint256)',
+  'function KICK_COOLDOWN_BLOCKS() external view returns (uint256)',
   'function wsxmrToken() external view returns (address)',
   'function collateralToken() external view returns (address)',
+  'function getEndogenousRisk() external view returns (tuple(bool active, uint256 shortPrice, uint256 mediumPrice, uint256 longPrice, uint256 mintThreshold, uint256 liquidationThreshold, uint256 harmonicLiquidity))',
+  'function isVaultLiquidatable(address lpAddress) external view returns (bool)',
+  'function endogenousMinLiquidity() external view returns (uint256)',
+  'function protocolCoLPLiquidity() external view returns (uint256)',
 ];
 
 // ─── Chain registry ─────────────────────────────────────────────────────────
@@ -225,6 +240,7 @@ function buildChainContext(chainCfg) {
   };
   ctx.burns = createBurnHandler(ctx);
   ctx.kicks = createKickWatcher(ctx);
+  ctx.crKeeper = createCrKeeper(ctx);
   return ctx;
 }
 
@@ -1583,6 +1599,11 @@ async function startChain(ctx) {
     ctx.kicks.start();
   } catch (err) {
     console.error(`[${ctx.key}][Startup] Kick watcher start failed:`, err.message);
+  }
+  try {
+    ctx.crKeeper.start();
+  } catch (err) {
+    console.error(`[${ctx.key}][Startup] CR keeper start failed:`, err.message);
   }
   try {
     await ctx.burns.startupRecoverBurns();

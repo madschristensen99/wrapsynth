@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: LGPLv3
 pragma solidity ^0.8.28;
 
+import {IBurnFacet} from "../contracts/interfaces/facets/IBurnFacet.sol";
 import {Test, console} from "forge-std/Test.sol";
 import {wsXmrHub} from "../contracts/core/wsXmrHub.sol";
 import {wsXmrStorage} from "../contracts/core/wsXmrStorage.sol";
 import {VaultFacet} from "../contracts/facets/VaultFacet.sol";
 import {MintFacet} from "../contracts/facets/MintFacet.sol";
 import {BurnFacet} from "../contracts/facets/BurnFacet.sol";
+import {BurnSettlementFacet} from "../contracts/facets/BurnSettlementFacet.sol";
 import {LiquidationAuctionFacet} from "../contracts/facets/LiquidationAuctionFacet.sol";
 import {CoLPFacet} from "../contracts/facets/CoLPFacet.sol";
 import {wsXMR} from "../contracts/wsXMR.sol";
@@ -20,16 +22,18 @@ import {BnbAddresses} from "../contracts/BnbAddresses.sol";
 
 /**
  * @title BnbTestBase
- * @notice Shared setUp for the BNB Chain fork test suite — oracle-free protocol.
+ * @notice Shared setUp for the BNB Chain fork test suite — endogenous-CDP protocol.
  * @dev    Forks BSC mainnet and deploys the WrapSynth stack against REAL
  *         mainnet state:
  *
  *           - QQQB collateral (Binance bStocks tokenized QQQ) held RAW by the
  *             hub — no share adapter, no yield layer
- *           - NO oracle of any kind: no RedStone, no Pyth, no precompiles,
- *             no TWAP. Vaults declare thresholdSharesPerWsxmr (normalized
- *             collateral per 1e8 wsXMR) which is the mint bound, the
- *             self-declared solvency line, and the par-settlement rate.
+ *           - No trusted third-party oracle. Atomic execution is price-independent;
+ *             collateral risk can be gated by the endogenous wsXMR/collateral
+ *             multi-window TWAP once total liquidity activation requirements
+ *             are met. Protocol co-LP depth is trusted/circular and counts
+ *             toward activation. Vault thresholdSharesPerWsxmr remains the settlement
+ *             quote and static fallback floor.
  *           - wsXMR/QQQB PCS V3 pool (fee 500, tick spacing 10) created on
  *             the real PancakeSwap V3 factory; router self-derives fee/spacing
  *
@@ -40,7 +44,6 @@ import {BnbAddresses} from "../contracts/BnbAddresses.sol";
  *         their original identifiers.
  */
 abstract contract BnbTestBase is Test {
-
     // ========== BNB MAINNET ADDRESSES / PORTING ALIASES ==========
     address constant HYPERSWAP_ROUTER = BnbAddresses.PCS_SMART_ROUTER;
     address constant HYPERSWAP_NFPM = BnbAddresses.PCS_V3_POSITION_MANAGER;
@@ -50,17 +53,17 @@ abstract contract BnbTestBase is Test {
     // Thresholds are NORMALIZED collateral units (18-dec) per 1e8 wsXMR.
     // XMR_PRICE_8DEC survives only as a pool-initialization price input —
     // it never reaches consensus.
-    uint256 constant XMR_PRICE_8DEC = 390_00000000; // $390 display/pool-init convention
+    uint256 constant XMR_PRICE_8DEC = 420_00000000; // $420 display/pool-init convention
 
     /// @notice Deployment floors passed to every facet/storage constructor.
-    uint256 constant MIN_THRESHOLD = 1e18;     // 1 normalized collateral unit per 1e8 wsXMR
-    uint256 constant KICK_BOND_MIN = 1e15;     // absolute kick bond floor (normalized)
+    uint256 constant MIN_THRESHOLD = 1e18; // 1 normalized collateral unit per 1e8 wsXMR
+    uint256 constant KICK_BOND_MIN = 1e15; // absolute kick bond floor (normalized)
 
     /// @notice Convenience threshold for the mock base: collateral treated as
-    ///         ~$1 and XMR as ~$390 → 150% coverage ≈ 585 units per wsXMR.
-    uint256 constant THRESHOLD_150 = 585e18;
-    uint256 constant THRESHOLD_120 = 468e18;
-    uint256 constant THRESHOLD_200 = 780e18;
+    ///         ~$1 and XMR as ~$420 → 150% coverage ≈ 630 units per wsXMR.
+    uint256 constant THRESHOLD_150 = 630e18;
+    uint256 constant THRESHOLD_120 = 504e18;
+    uint256 constant THRESHOLD_200 = 840e18;
 
     address public deployer;
     address public lp;
@@ -81,11 +84,12 @@ abstract contract BnbTestBase is Test {
     VaultFacet public vaultFacet;
     MintFacet public mintFacet;
     BurnFacet public burnFacet;
+    BurnSettlementFacet public burnSettlementFacet;
     LiquidationAuctionFacet public liquidationAuctionFacet;
     CoLPFacet public coLPFacet;
 
     function setUp() public virtual {
-        string memory rpcUrl = vm.envOr("BSC_RPC_URL", string("https://bsc-dataseed.binance.org"));
+        string memory rpcUrl = vm.envOr("BSC_RPC_URL", string("https://bsc-mainnet.public.blastapi.io"));
         uint256 forkBlock = vm.envOr("BSC_FORK_BLOCK", uint256(0));
         if (forkBlock == 0) {
             vm.createSelectFork(rpcUrl);
@@ -112,7 +116,7 @@ abstract contract BnbTestBase is Test {
 
     function _deployStack() internal {
         verifier = new MockVerifierProxy();
-        wsxmr = new wsXMR();
+        wsxmr = new wsXMR(address(this));
         hub = new wsXmrHub(address(wsxmr), address(verifier), MIN_THRESHOLD, KICK_BOND_MIN);
 
         USDE = _resolveUnderlying();
@@ -120,7 +124,9 @@ abstract contract BnbTestBase is Test {
         vaultFacet = new VaultFacet(address(wsxmr), address(verifier), MIN_THRESHOLD, KICK_BOND_MIN);
         mintFacet = new MintFacet(address(wsxmr), address(verifier), MIN_THRESHOLD, KICK_BOND_MIN);
         burnFacet = new BurnFacet(address(wsxmr), address(verifier), MIN_THRESHOLD, KICK_BOND_MIN);
-        liquidationAuctionFacet = new LiquidationAuctionFacet(address(wsxmr), address(verifier), MIN_THRESHOLD, KICK_BOND_MIN);
+        burnSettlementFacet = new BurnSettlementFacet(address(wsxmr), address(verifier), MIN_THRESHOLD, KICK_BOND_MIN);
+        liquidationAuctionFacet =
+            new LiquidationAuctionFacet(address(wsxmr), address(verifier), MIN_THRESHOLD, KICK_BOND_MIN);
         coLPFacet = new CoLPFacet(address(wsxmr), address(verifier), MIN_THRESHOLD, KICK_BOND_MIN);
 
         hub.registerFacets(
@@ -130,6 +136,7 @@ abstract contract BnbTestBase is Test {
             address(liquidationAuctionFacet),
             address(coLPFacet)
         );
+        hub.addFacet(address(burnSettlementFacet));
         wsxmr.setHub(address(hub));
 
         // Collateral is the raw underlying ERC-20 — no share adapter, no
@@ -139,11 +146,10 @@ abstract contract BnbTestBase is Test {
         // Create the wsXMR/QQQB fee-500 pool on the real PCS V3 factory
         address token0 = USDE < address(wsxmr) ? USDE : address(wsxmr);
         address token1 = USDE < address(wsxmr) ? address(wsxmr) : USDE;
-        pool = IUniswapV3Factory(BnbAddresses.PCS_V3_FACTORY)
-            .getPool(token0, token1, BnbAddresses.WSXMR_POOL_FEE);
+        pool = IUniswapV3Factory(BnbAddresses.PCS_V3_FACTORY).getPool(token0, token1, BnbAddresses.WSXMR_POOL_FEE);
         if (pool == address(0)) {
-            pool = IUniswapV3Factory(BnbAddresses.PCS_V3_FACTORY)
-                .createPool(token0, token1, BnbAddresses.WSXMR_POOL_FEE);
+            pool =
+                IUniswapV3Factory(BnbAddresses.PCS_V3_FACTORY).createPool(token0, token1, BnbAddresses.WSXMR_POOL_FEE);
         }
 
         router = new wsXMRLiquidityRouter(
@@ -220,9 +226,8 @@ abstract contract BnbTestBase is Test {
     ///      getKickBond rides the hub fallback (TSTORE) so it must go through
     ///      a non-static low-level call.
     function _kickVault(address kicker, address lpVault) internal returns (uint256 bond) {
-        (bool ok, bytes memory res) = address(hub).call(
-            abi.encodeWithSelector(LiquidationAuctionFacet.getKickBond.selector, lpVault)
-        );
+        (bool ok, bytes memory res) =
+            address(hub).call(abi.encodeWithSelector(LiquidationAuctionFacet.getKickBond.selector, lpVault));
         require(ok, "getKickBond failed");
         bond = abi.decode(res, (uint256));
         uint256 bondRaw = bond / hub.collateralScale();
@@ -235,7 +240,7 @@ abstract contract BnbTestBase is Test {
 
     /// @dev Advance `n` blocks (kick phases are block-based, not timestamp).
     function _advanceBlocks(uint256 n) internal {
-        vm.roll(block.number + n);
+        vm.warp(block.timestamp + n);
     }
 }
 

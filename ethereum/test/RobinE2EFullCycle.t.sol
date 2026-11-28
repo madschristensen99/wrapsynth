@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {IBurnFacet} from "../contracts/interfaces/facets/IBurnFacet.sol";
 import {console} from "forge-std/Test.sol";
 import {RobinhoodMockTestBase} from "./RobinhoodTestBase.sol";
 import {wsXmrHub} from "../contracts/core/wsXmrHub.sol";
 import {VaultFacet} from "../contracts/facets/VaultFacet.sol";
 import {MintFacet} from "../contracts/facets/MintFacet.sol";
-import {BurnFacet} from "../contracts/facets/BurnFacet.sol";
 import {wsXMR} from "../contracts/wsXMR.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Ed25519} from "../contracts/Ed25519.sol";
@@ -172,7 +172,7 @@ contract E2EFullCycleTestRobin is RobinhoodMockTestBase {
         
         // User requests burn
         vm.prank(user);
-        burnRequestId = BurnFacet(address(hub)).requestBurn(burnAmount, lp, user, bytes32(uint256(1)), bytes32(uint256(2)), bytes32(uint256(3)));
+        burnRequestId = IBurnFacet(address(hub)).requestBurn(burnAmount, lp, user, bytes32(uint256(1)), bytes32(uint256(2)), bytes32(uint256(3)));
         console.log("[OK] Burn requested");
         
         // LP proposes hash
@@ -183,17 +183,17 @@ contract E2EFullCycleTestRobin is RobinhoodMockTestBase {
         vm.prank(lp);
         bytes32 lpPublicSpendKey = bytes32(uint256(0x1111111111111111111111111111111111111111111111111111111111111111));
         bytes32 lpPublicViewKey = bytes32(uint256(0x2222222222222222222222222222222222222222222222222222222222222222));
-        BurnFacet(address(hub)).proposeHash(burnRequestId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
+        IBurnFacet(address(hub)).proposeHash(burnRequestId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
         console.log("[OK] LP proposed hash");
         
         // User confirms Monero lock
         vm.prank(user);
-        BurnFacet(address(hub)).confirmMoneroLock(burnRequestId);
+        IBurnFacet(address(hub)).confirmMoneroLock(burnRequestId);
         console.log("[OK] User confirmed Monero lock");
         
         // LP finalizes burn
         vm.prank(lp);
-        BurnFacet(address(hub)).finalizeBurn(burnRequestId, burnSecret);
+        IBurnFacet(address(hub)).finalizeBurn(burnRequestId, burnSecret);
         
         uint256 finalBalance = wsxmr.balanceOf(user);
         console.log("[OK] Burn finalized!");

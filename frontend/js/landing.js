@@ -11,7 +11,7 @@
 // that card to "--" rather than blanking the page. DexScreener responses
 // are cached in sessionStorage and refreshed every REFRESH_MS.
 
-import { CHAINS, loadDeployment } from './config.js?v=3.60';
+import { CHAINS, loadDeployment } from './config.js?v=3.66';
 
 const REFRESH_MS = 60_000;
 const DEX_CACHE_MS = 60_000;
@@ -124,6 +124,16 @@ async function readPoolOnChain(key, cfg, D) {
         const wsxmrUsd = wsxmrIsToken0 ? humanRate * collUsd : collUsd / humanRate;
         if (!isFinite(wsxmrUsd) || wsxmrUsd <= 0) return null;
 
+        // Sanity bound: wsXMR tracks XMR 1:1, so the implied pool price should
+        // sit near spot. A pool arbed/left at a boundary tick (seen on BNB:
+        // price walked to min tick -> implied $1e31) must degrade to "--",
+        // not print garbage. 5x band is generous for a thin pool.
+        const spot = state.xmrUsd || state.chains[key].onchain?.xmrUsd || 0;
+        if (spot > 0 && (wsxmrUsd < spot / 5 || wsxmrUsd > spot * 5)) {
+            console.warn(`[Landing] ${key} pool fallback: implied wsXMR $${wsxmrUsd.toExponential(2)} vs spot $${spot} — rejecting`);
+            return null;
+        }
+
         const usdOf = (isWsxmr) => isWsxmr ? wsxmrUsd : collUsd;
         const liqUsd = parseFloat(formatUnits(b0, d0)) * usdOf(wsxmrIsToken0)
             + parseFloat(formatUnits(b1, d1)) * usdOf(!wsxmrIsToken0);
@@ -148,7 +158,9 @@ async function fetchCollateralUsd(key, cfg) {
     const addr = cfg.collateral?.address;
     if (proxy.yahoo) {
         try {
-            const res = await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(proxy.yahoo)}`, { signal: AbortSignal.timeout(8000) });
+            // Same-origin proxy first (serve.mjs) — Yahoo blocks browser CORS.
+            let res = await fetch(`/api/yahoo?symbol=${encodeURIComponent(proxy.yahoo)}`, { signal: AbortSignal.timeout(8000) });
+            if (!res.ok) res = await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(proxy.yahoo)}`, { signal: AbortSignal.timeout(8000) });
             const j = await res.json();
             const p = j?.chart?.result?.[0]?.meta?.regularMarketPrice;
             if (p) return p;
@@ -156,7 +168,8 @@ async function fetchCollateralUsd(key, cfg) {
     }
     if (proxy.coingecko) {
         try {
-            const res = await fetch(`https://api.coingecko.com/api/v3/simple/price?ids=${proxy.coingecko}&vs_currencies=usd`, { signal: AbortSignal.timeout(8000) });
+            let res = await fetch(`/api/price?ids=${proxy.coingecko}&vs_currencies=usd`, { signal: AbortSignal.timeout(8000) });
+            if (!res.ok) res = await fetch(`https://api.coingecko.com/api/v3/simple/price?ids=${proxy.coingecko}&vs_currencies=usd`, { signal: AbortSignal.timeout(8000) });
             const j = await res.json();
             const p = j?.[proxy.coingecko]?.usd;
             if (p) return p;
@@ -195,7 +208,7 @@ async function readChainStats(key, client, hub, wsXMR, parseAbi, formatUnits) {
         debt += vaultDebt;
     }
 
-    // Display-only market prices — the protocol is oracle-free, so off-chain
+    // Display-only market prices — off-chain
     // quotes are the only source for USD context (TVL, peg premium).
     // Fallback chain: Yahoo -> CoinGecko -> DexScreener token price. Without a
     // fallback a single blocked/failed source zeroes TVL while supply still shows.
@@ -209,6 +222,45 @@ async function readChainStats(key, client, hub, wsXMR, parseAbi, formatUnits) {
 }
 
 // ─── Rendering ──────────────────────────────────────────────────────────────
+
+// Solana stats — wsXMR is a Token-2022 mint and vaults are Anchor accounts,
+// read through the same bundled client the app workspace uses.
+async function readSolanaStats(key) {
+    const out = { supply: 0, vaults: 0, tvlUsd: 0, debtUsd: 0, xmrUsd: state.xmrUsd || 0, collUsd: 0 };
+    const sdk = await import('./solana/sdk.js?v=3');
+    const { conn, cfg: scfg, program } = sdk;
+    const LAMPORTS = sdk.web3.LAMPORTS_PER_SOL;
+
+    // Vault discovery without getProgramAccounts (blocked on Alchemy free
+    // tier): vault PDAs are declared in deployment.solana.json and fetched
+    // as single accounts.
+    let vaultAddrs = [];
+    try {
+        const d = await (await fetch('./deployment.solana.json', { signal: AbortSignal.timeout(5000) })).json();
+        vaultAddrs = d?.vaults || [];
+    } catch {}
+
+    const [supplyRes, ...vaultResults] = await Promise.all([
+        conn.getTokenSupply(scfg.wsxmrMint, 'confirmed').catch(() => null),
+        ...vaultAddrs.map((a) =>
+            program.account.vault.fetch(new sdk.web3.PublicKey(a))
+                .then((account) => ({ account })).catch(() => null)),
+    ]);
+    const vaults = vaultResults.filter(Boolean);
+    out.supply = parseFloat(supplyRes?.value?.uiAmountString || supplyRes?.value?.uiAmount || 0) || 0;
+    out.vaults = vaults.length;
+
+    let lamports = 0n, debt = 0n;
+    for (const v of vaults) {
+        lamports += BigInt(v.account.collateralAmount.toString());
+        debt += BigInt(v.account.normalizedDebt.toString());
+    }
+    out.collUsd = await fetchCollateralUsd(key, state.chains[key].cfg).catch(() => 0);
+    const sol = Number(lamports) / LAMPORTS;
+    out.tvlUsd = sol * out.collUsd;
+    out.debtUsd = (Number(debt) / 1e8) * out.xmrUsd;
+    return out;
+}
 
 function poolUrl(cfg, pool) {
     return cfg.dexscreenerSlug
@@ -275,19 +327,11 @@ function renderSoonCard() {
     <div class="cchain soon">
       <div class="cchain-head">
         ${iconPair({ chainIcon: 'assets/chains/solana.png', name: 'Solana', collateral: { icon: 'assets/tokens/sol.png', symbol: 'SOL' } })}
-        <b>Solana</b>
+        <b>Solana Mainnet</b>
         <span class="badge soon-badge">coming soon</span>
       </div>
       <div class="cprice"><span class="p">--</span><span class="prem">wsXMR ⇄ SOL</span></div>
-      <div class="crows" style="margin-top:14px">
-        <div class="crow"><span>Program (devnet)</span><b style="font-size:11px" title="k4TC3sLs4feJfuMYBf8piyRQMU1WENM2LbQoKJNWbmx">k4TC3sLs…NWbmx</b></div>
-        <div class="crow"><span>wsXMR mint (devnet)</span><b style="font-size:11px" title="83wienN4RnKHFzSjPFXRpV8KuGYy9fyXMrekoXN6y9A6">83wienN4…9A6</b></div>
-      </div>
-      <div class="cneed" style="margin-top:12px">Port live on Solana devnet — same atomic-swap model, non-EVM. Mainnet is the next deployment target.</div>
-      <div class="clinks">
-        <a href="https://explorer.solana.com/address/k4TC3sLs4feJfuMYBf8piyRQMU1WENM2LbQoKJNWbmx?cluster=devnet" target="_blank" rel="noopener">Program ↗</a>
-        <a href="https://explorer.solana.com/address/83wienN4RnKHFzSjPFXRpV8KuGYy9fyXMrekoXN6y9A6?cluster=devnet" target="_blank" rel="noopener">wsXMR ↗</a>
-      </div>
+      <div class="cneed" style="margin-top:14px">Solana devnet is live above — mainnet deployment is the next target once the auction model is proven in production.</div>
     </div>`;
 }
 
@@ -333,6 +377,12 @@ async function main() {
         if (!D) continue;
         const DC = D.contracts || D;
         if (!DC.wsXmrHub || !DC.wsXMR) continue;
+        if (cfg.evm === false) {
+            // Non-EVM chain (Solana) — no viem client; stats come from
+            // readSolanaStats() below via the web3.js bundle.
+            state.chains[key] = { cfg, D, client: null };
+            continue;
+        }
         state.chains[key] = {
             cfg, D,
             client: createPublicClient({
@@ -349,9 +399,10 @@ async function main() {
     // Skeletons first so layout doesn't jump
     if (live) live.innerHTML = keys.map(renderChainCard).join('') + renderSoonCard();
 
-    // XMR spot: CoinGecko — display only (the protocol is oracle-free)
+    // XMR spot: CoinGecko — display only (protocol risk uses endogenous pool pricing)
     try {
-        const res = await fetch('https://api.coingecko.com/api/v3/simple/price?ids=monero&vs_currencies=usd', { signal: AbortSignal.timeout(8000) });
+        let res = await fetch('/api/price?ids=monero&vs_currencies=usd', { signal: AbortSignal.timeout(8000) });
+        if (!res.ok) res = await fetch('https://api.coingecko.com/api/v3/simple/price?ids=monero&vs_currencies=usd', { signal: AbortSignal.timeout(8000) });
         const j = await res.json();
         state.xmrUsd = j.monero?.usd || 0;
     } catch (e) {}
@@ -381,7 +432,9 @@ async function main() {
         const { client, D } = state.chains[key];
         const DC = D.contracts || D;
         try {
-            const s = await readChainStats(key, client, DC.wsXmrHub, DC.wsXMR, parseAbi, formatUnits);
+            const s = client
+                ? await readChainStats(key, client, DC.wsXmrHub, DC.wsXMR, parseAbi, formatUnits)
+                : await readSolanaStats(key);
             state.chains[key].onchain = s;
             applyOnchainToCard(key, s);
             totalSupply += s.supply; totalVaults += s.vaults;

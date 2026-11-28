@@ -6,9 +6,11 @@ import "../contracts/core/wsXmrHub.sol";
 import "../contracts/facets/VaultFacet.sol";
 import "../contracts/facets/MintFacet.sol";
 import "../contracts/facets/BurnFacet.sol";
+import "../contracts/facets/BurnSettlementFacet.sol";
 import "../contracts/facets/LiquidationAuctionFacet.sol";
 import "../contracts/facets/CoLPFacet.sol";
 import "../contracts/wsXMR.sol";
+import "./VanityWsxmrDeployer.sol";
 import "../contracts/router/wsXMRLiquidityRouter.sol";
 import "../contracts/interfaces/external/IUniswapV3Factory.sol";
 import "../contracts/interfaces/external/IUniswapV3Pool.sol";
@@ -18,58 +20,74 @@ import "../contracts/RobinhoodAddresses.sol";
 
 /**
  * @title DeployRobinhood
- * @notice Deploys the oracle-free WrapSynth stack on Robinhood Chain with
- *         SPY (Robinhood tokenized S&P 500) held raw as vault collateral.
+ * @notice Deploys the endogenous-CDP WrapSynth stack on Robinhood Chain with SPY
+ *         held raw as vault collateral.
  *
- * Oracle-free model:
- *   - No external price feeds anywhere in the protocol. No RedStone, no
- *     Pyth, no precompiles, no TWAP. Nothing in consensus path reads a
- *     price.
- *   - Vaults declare `thresholdSharesPerWsxmr` (normalized collateral per
- *     1e8 wsXMR). It is the mint bound, the self-declared solvency line,
- *     and the par-settlement rate for burns and auctions.
- *   - Liquidation is a bonded kick → Dutch haircut auction, fully
- *     market-discovered.
- *   - The only prices in this script are the pool-initialization prices —
- *     deploy-time inputs for the AMM, never consensus. The SPY price is
- *     read from the on-chain SPY/USDG pool spot tick purely for seeding
- *     the new pool's initial sqrtPrice.
+ * Security model:
+ *   - No trusted third-party oracle is read by protocol execution.
+ *   - Atomic mint/burn completion and refund paths are cryptographically enforced.
+ *   - Collateral risk is gated by the deployment's own SPY/wsXMR Uniswap V3
+ *     multi-window TWAP once time-weighted total liquidity is sufficient. Protocol co-LP depth is trusted/circular and counts toward activation.
+ *   - The TWAP never sets a collateral seizure price. It can only gate minting
+ *     and trigger liquidation; Dutch auctions remain the execution-price
+ *     discovery mechanism.
+ *   - Before endogenous activation, minting falls back to a conservative static
+ *     deployment floor. That floor is immutable, so it must not be dust.
+ *
+ * Prices used in this script are deploy-time inputs only: they seed the initial
+ * AMM tick and derive the anti-dust static floor when MIN_THRESHOLD is not
+ * explicitly supplied.
  */
-contract DeployRobinhood is Script {
+contract DeployRobinhood is VanityWsxmrDeployer {
     address constant VERIFIER = address(0);
 
     function run() external {
         uint256 deployerPrivateKey = vm.envUint("PRIVATE_KEY");
         address deployer = vm.addr(deployerPrivateKey);
 
-        // Deployment floors (normalized collateral units, 18-dec).
-        uint256 minThreshold = vm.envOr("MIN_THRESHOLD", uint256(1e15));
-        uint256 kickBondMin = vm.envOr("KICK_BOND_MIN", uint256(1e15));
+        // Deployment floors (normalized collateral units, 18-dec). A zero
+        // MIN_THRESHOLD means derive an anti-dust floor at 150% of the deploy-time
+        // XMR/SPY ratio below. Set it explicitly for production parameter control.
+        uint256 minThreshold = vm.envOr("MIN_THRESHOLD", uint256(0));
+        uint256 kickBondMin = vm.envOr("KICK_BOND_MIN", uint256(0));
 
         console.log("============================================================");
-        console.log("Starting Robinhood Chain Deployment (oracle-free, SPY collateral)");
+        console.log("Starting Robinhood Chain Deployment (endogenous CDP, SPY collateral)");
         console.log("============================================================");
         console.log("Deployer:", deployer);
         console.log("Balance:", deployer.balance / 1e18, "ETH");
-        console.log("MIN_THRESHOLD:", minThreshold);
-        console.log("KICK_BOND_MIN:", kickBondMin);
         console.log("");
 
-        // Fetch XMR price for POOL INIT ONLY — never consensus.
-        string[] memory inputs = new string[](3);
-        inputs[0] = "bash";
-        inputs[1] = "-c";
-        inputs[2] = "curl -s 'https://api.coingecko.com/api/v3/simple/price?ids=monero&vs_currencies=usd' | jq -r '.monero.usd | floor | tostring'";
-        bytes memory res = vm.ffi(inputs);
-        uint256 xmrPrice = vm.parseUint(_trim(string(res))) * 1e18;
-        console.log("Fetched XMR price (pool init only):", xmrPrice / 1e18, "USD");
+        // Fixed XMR input for POOL INIT / static-floor derivation only — never consensus.
+        // The pool must still acquire real trading history before endogenous activation.
+        uint256 xmrPrice = vm.envOr("XMR_INITIAL_PRICE_USD", uint256(420)) * 1e18;
+        console.log("XMR initial price input (pool init/static floor only):", xmrPrice / 1e18, "USD");
 
         // SPY price from the on-chain SPY/USDG pool's current tick — used
         // only to seed the new pool's initial sqrtPrice at deploy time.
         (, int24 spyTick,,,,,) = IUniswapV3Pool(RobinhoodAddresses.SPY_USDG_POOL).slot0();
         uint256 usdgRawPerSpy = _quoteAtTick(spyTick, 1e18, RobinhoodAddresses.SPY, RobinhoodAddresses.USDG);
         uint256 spyPrice = usdgRawPerSpy * 1e12; // USDG is 6-dec
-        console.log("On-chain SPY price (pool init only):", spyPrice / 1e18, "USD");
+        console.log("On-chain SPY price (pool init/static floor only):", spyPrice / 1e18, "USD");
+
+        if (minThreshold == 0) {
+            uint256 spotCollateralPerWsxmr = (xmrPrice * 1e18) / spyPrice;
+            minThreshold = (spotCollateralPerWsxmr * 150 + 99) / 100;
+            console.log("MIN_THRESHOLD auto-derived at 150% of deploy-time spot:", minThreshold);
+        } else {
+            console.log("MIN_THRESHOLD explicitly configured:", minThreshold);
+        }
+        require(minThreshold > 0, "MIN_THRESHOLD must be non-zero");
+        if (kickBondMin == 0) {
+            // Use roughly $50 of collateral as the absolute anti-spam bond floor.
+            // The percentage bond dominates for meaningful vaults; this only
+            // prevents dust-sized vaults from being griefed for free.
+            kickBondMin = (50e18 * 1e18) / spyPrice;
+            console.log("KICK_BOND_MIN auto-derived at approximately 50 USD:", kickBondMin);
+        } else {
+            console.log("KICK_BOND_MIN explicitly configured:", kickBondMin);
+        }
+        require(kickBondMin > 0, "KICK_BOND_MIN must be non-zero");
         console.log("");
 
         vm.startBroadcast(deployerPrivateKey);
@@ -77,8 +95,7 @@ contract DeployRobinhood is Script {
         console.log("============================================================");
         console.log("STEP 1: Deploying wsXMR Token");
         console.log("============================================================");
-        wsXMR wsxmr = new wsXMR();
-        console.log("wsXMR deployed to:", address(wsxmr));
+        wsXMR wsxmr = _deployVanityWsxmr(deployer);
         console.log("");
 
         console.log("============================================================");
@@ -101,6 +118,9 @@ contract DeployRobinhood is Script {
         BurnFacet burnFacet = new BurnFacet(address(wsxmr), VERIFIER, minThreshold, kickBondMin);
         console.log("BurnFacet deployed to:", address(burnFacet));
 
+        BurnSettlementFacet burnSettlementFacet = new BurnSettlementFacet(address(wsxmr), VERIFIER, minThreshold, kickBondMin);
+        console.log("BurnSettlementFacet deployed to:", address(burnSettlementFacet));
+
         LiquidationAuctionFacet liquidationAuctionFacet =
             new LiquidationAuctionFacet(address(wsxmr), VERIFIER, minThreshold, kickBondMin);
         console.log("LiquidationAuctionFacet deployed to:", address(liquidationAuctionFacet));
@@ -119,6 +139,7 @@ contract DeployRobinhood is Script {
             address(liquidationAuctionFacet),
             address(coLPFacet)
         );
+        hub.addFacet(address(burnSettlementFacet));
         console.log("All facets registered");
         console.log("");
 
@@ -176,7 +197,7 @@ contract DeployRobinhood is Script {
         if (success && data.length >= 32) {
             uint160 sqrtPriceX96 = abi.decode(data, (uint160));
             if (sqrtPriceX96 == 0) {
-                console.log("Initializing pool at fetched prices...");
+                console.log("Initializing pool at initial price inputs...");
                 bool spyIsToken0 = RobinhoodAddresses.SPY < address(wsxmr);
                 uint160 targetSqrtPriceX96 = _priceToSqrtPriceX96(xmrPrice, spyPrice, spyIsToken0);
                 (bool ok,) = pool.call(abi.encodeWithSignature("initialize(uint160)", targetSqrtPriceX96));
@@ -187,8 +208,23 @@ contract DeployRobinhood is Script {
             }
         }
 
-        IUniswapV3Pool(pool).increaseObservationCardinalityNext(64);
-        console.log("Observation cardinality bumped to 64");
+        IUniswapV3Pool(pool).increaseObservationCardinalityNext(1024);
+        console.log("Observation cardinality bumped to 1024");
+
+        // Endogenous market-risk engine. The configured floor is immutable after
+        // deployer lock. Zero permanently disables market-priced enforcement, so it
+        // is accepted only when ALLOW_ENDOGENOUS_DISABLED=true is explicit.
+        uint256 endogenousMinLiquidity = vm.envOr("ENDOGENOUS_MIN_LIQUIDITY", uint256(0));
+        bool allowEndogenousDisabled = vm.envOr("ALLOW_ENDOGENOUS_DISABLED", false);
+        require(endogenousMinLiquidity > 0 || allowEndogenousDisabled, "ENDOGENOUS_MIN_LIQUIDITY required");
+        hub.setEndogenousRiskConfig(pool, endogenousMinLiquidity);
+        uint256 endogenousMinDepthValue = vm.envOr("ENDOGENOUS_MIN_DEPTH_VALUE", uint256(0));
+        if (endogenousMinDepthValue > 0) {
+            hub.setEndogenousMinDepthValue(endogenousMinDepthValue);
+            console.log("Endogenous minimum depth value:", endogenousMinDepthValue);
+        }
+        console.log("Endogenous risk pool configured:", pool);
+        console.log("Endogenous minimum liquidity:", endogenousMinLiquidity);
         console.log("");
 
         console.log("============================================================");
@@ -218,6 +254,7 @@ contract DeployRobinhood is Script {
         console.log("  VaultFacet:       ", address(vaultFacet));
         console.log("  MintFacet:        ", address(mintFacet));
         console.log("  BurnFacet:        ", address(burnFacet));
+        console.log("  BurnSettlementFacet: ", address(burnSettlementFacet));
         console.log("  LiquidationAuction:", address(liquidationAuctionFacet));
         console.log("  CoLPFacet:        ", address(coLPFacet));
         console.log("");
@@ -237,7 +274,9 @@ contract DeployRobinhood is Script {
     ///      SPY is 18-decimal, wsXMR is 8-decimal — the raw-token price
     ///      ratio needs a 1e10 decimal correction.
     function _priceToSqrtPriceX96(uint256 xmrPrice, uint256 spyPrice, bool spyIsToken0)
-        internal pure returns (uint160)
+        internal
+        pure
+        returns (uint160)
     {
         uint256 sqrtXmrPrice = _sqrt(xmrPrice);
         uint256 sqrtSpyPrice = _sqrt(spyPrice);
@@ -255,7 +294,9 @@ contract DeployRobinhood is Script {
 
     /// @dev Quote `baseAmount` of baseToken in quoteToken units at a tick.
     function _quoteAtTick(int24 tick, uint128 baseAmount, address baseToken, address quoteToken)
-        internal pure returns (uint256 quoteAmount)
+        internal
+        pure
+        returns (uint256 quoteAmount)
     {
         uint160 sqrtRatioX96 = TickMath.getSqrtRatioAtTick(tick);
         if (sqrtRatioX96 <= type(uint128).max) {

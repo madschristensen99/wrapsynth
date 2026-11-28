@@ -8,8 +8,8 @@
  * Also includes helpers for querying active positions via on-chain event history.
  */
 
-import { CONTRACTS, ABIS, DECIMALS, getActiveChain, getActiveChainKey, getDeployment } from './config.js?v=3.60';
-import { readHub, writeHub, readWsxmr, writeWsxmr, getUserAddress, getPublicClient, getWalletClient } from './viemClient.js?v=3.60';
+import { CONTRACTS, ABIS, DECIMALS, getActiveChain, getActiveChainKey, getDeployment } from './config.js?v=3.66';
+import { readHub, writeHub, readWsxmr, writeWsxmr, getUserAddress, getPublicClient, getWalletClient } from './viemClient.js?v=3.66';
 import { formatUnits, parseUnits, parseAbi, decodeEventLog, toEventSelector, encodeFunctionData, decodeFunctionResult, keccak256, encodeAbiParameters, toHex } from 'https://esm.sh/viem@2.7.0';
 
 // Co-LP event signatures — a single eth_getLogs query matches all three by
@@ -71,7 +71,7 @@ export class CoLPFlow {
      * @returns {Promise<Object>} transaction receipt with tokenId
      */
     /**
-     * Negotiated collateral leg for a co-LP open. Oracle-free: the vault's
+     * Negotiated collateral leg for a co-LP open. Endogenous-market priced: the vault's
      * declared threshold IS the rate — collateralNorm = wsxmr × threshold/1e8,
      * converted back to raw token units. The caller may pass its own
      * collateralAmountRaw to override.
@@ -479,7 +479,7 @@ export class CoLPFlow {
             this._saveScanCache(cache.events.concat(freshEvents), Number(scannedTo) + 1);
         };
 
-        const { getLogsChunked } = await import('./viemClient.js?v=3.60');
+        const { getLogsChunked } = await import('./viemClient.js?v=3.66');
         try {
             await getLogsChunked({
                 address: CONTRACTS.hub,

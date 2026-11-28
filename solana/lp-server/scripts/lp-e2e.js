@@ -18,7 +18,7 @@ import { sendAndConfirm } from '../../client/connection.js';
 const CU = (u) => ComputeBudgetProgram.setComputeUnitLimit({ units: u });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const c = WrapSynthClient.fromDevnet(process.env.HOME + '/.config/solana/id.json');
+const c = WrapSynthClient.fromDevnet(process.env.LP_KEYPAIR || (process.env.HOME + '/.config/solana/id.json'));
 const lp = c.payer;
 const vaultPda = c.vaultPda(lp.publicKey);
 const vaultCollateralEscrow = c.vaultCollateralEscrow(vaultPda);
@@ -54,7 +54,8 @@ if (!(await c.conn.getAccountInfo(vaultPda))) {
   }), []);
   await rpcIx(c.program.methods.depositCollateral(new BN('2000000000')).accounts({
     lp: lp.publicKey, vault: vaultPda, globalState: c.globalState,
-    vaultCollateralEscrow, systemProgram: SystemProgram.programId,
+    vaultCollateralEscrow, auction: null, bondEscrow: null,
+    systemProgram: SystemProgram.programId,
   }), []);
   console.log('[vault] configured + 2 SOL deposited');
 } else {
@@ -63,7 +64,8 @@ if (!(await c.conn.getAccountInfo(vaultPda))) {
   if (v.collateralAmount.toString() === '0') {
     await rpcIx(c.program.methods.depositCollateral(new BN('2000000000')).accounts({
       lp: lp.publicKey, vault: vaultPda, globalState: c.globalState,
-      vaultCollateralEscrow, systemProgram: SystemProgram.programId,
+      vaultCollateralEscrow, auction: null, bondEscrow: null,
+      systemProgram: SystemProgram.programId,
     }), []);
     console.log('[vault] deposited 2 SOL');
   }

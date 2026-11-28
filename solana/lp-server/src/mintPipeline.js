@@ -264,16 +264,23 @@ export class MintPipeline {
     const lpWsxmrAta = getAssociatedTokenAddressSync(
       this.client.wsxmrMint, lp.publicKey, true, TOKEN_2022_PROGRAM_ID
     );
-    // LP's wsXMR ATA must exist for the fee mint — create if needed.
-    if (!(await this.client.conn.getAccountInfo(lpWsxmrAta))) {
-      const tx = new Transaction().add(
-        createAssociatedTokenAccountInstruction(
-          lp.publicKey, lpWsxmrAta, lp.publicKey,
-          this.client.wsxmrMint, TOKEN_2022_PROGRAM_ID
-        )
-      );
-      await this.client.conn.sendTransaction(tx, [lp]).then((s) => this.client.confirm(s));
-      this.log(`[mint ${id.slice(0, 8)}] created LP wsXMR ATA`);
+    // finalize_mint requires both ATAs to already exist on-chain. The LP's is
+    // created here; the recipient's is normally created by the frontend at
+    // initiate_mint, but first-time minters may not have one — create it too.
+    for (const [ata, owner, tag] of [
+      [lpWsxmrAta, lp.publicKey, 'LP wsXMR ATA'],
+      [recipientWsxmrAta, req.recipient, 'recipient wsXMR ATA'],
+    ]) {
+      if (!(await this.client.conn.getAccountInfo(ata))) {
+        const tx = new Transaction().add(
+          createAssociatedTokenAccountInstruction(
+            lp.publicKey, ata, owner,
+            this.client.wsxmrMint, TOKEN_2022_PROGRAM_ID
+          )
+        );
+        await this.client.conn.sendTransaction(tx, [lp]).then((s) => this.client.confirm(s));
+        this.log(`[mint ${id.slice(0, 8)}] created ${tag}`);
+      }
     }
 
     const cur = await this.refreshReq(pda);

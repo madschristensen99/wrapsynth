@@ -72,33 +72,34 @@ contract MintFacet is wsXmrStorage, IMintFacet {
         if (vault.maxMintWsxmr > 0 && wsxmrAmount > vault.maxMintWsxmr) revert InvalidValue();
 
         uint256 actualDebt = _denormalizeDebt(vault.normalizedDebt);
-        uint256 totalProjectedDebt = actualDebt + vault.pendingDebt + wsxmrAmount;
+        uint256 totalProjectedDebt = actualDebt + vault.pendingDebt + wsxmrAmount + vault.interLPPayableTotal;
+        if (vault.maxDebtWsxmr > 0 && totalProjectedDebt > vault.maxDebtWsxmr) revert InvalidValue();
 
-        uint256 availableCollateral = vault.collateralShares > vault.lockedCollateral
-            ? vault.collateralShares - vault.lockedCollateral
-            : 0;
+        uint256 availableCollateral =
+            vault.collateralShares > vault.lockedCollateral ? vault.collateralShares - vault.lockedCollateral : 0;
 
-        // Reserve the key bond (110% of par at the vault's declared threshold) in
+        // Reserve the key bond (110% of par at the effective coverage threshold) in
         // the coverage check — identical to provideLPKey. Without this, a mint can
         // be initiated that the LP can never key, stranding the user's griefing
         // deposit until timeout. Nothing is reserved in storage here — the check
         // is just consistent with what provideLPKey will enforce.
-        uint256 bondShares = _parLockFor(wsxmrAmount, vault.thresholdSharesPerWsxmr);
+        uint256 bondShares = _parLockFor(wsxmrAmount, _coverageThreshold(vault));
 
         if (availableCollateral < bondShares) revert InsufficientCollateral();
         uint256 remainingFree = availableCollateral - bondShares;
 
-        if (remainingFree < _requiredCollateral(totalProjectedDebt, vault.thresholdSharesPerWsxmr)) {
+        // Coverage for OTHER obligations only — this mint's own wsxmrAmount is
+        // excluded. The outcomes are mutually exclusive: if the mint succeeds the
+        // bond is released and the debt needs T·x coverage; if it fails the bond
+        // (1.1·T·x) is slashed with no debt created. Since the bond alone exceeds
+        // the marginal coverage requirement for x, requiring bond + T·x here
+        // would double-count the same mint (the old 315% peak requirement).
+        uint256 otherObligations = totalProjectedDebt - wsxmrAmount;
+        if (remainingFree < _requiredCollateral(otherObligations, _coverageThreshold(vault))) {
             revert InsufficientCollateral();
         }
 
-        requestId = keccak256(abi.encodePacked(
-            msg.sender,
-            lpVault,
-            xmrAmount,
-            claimCommitment,
-            ++_requestNonce
-        ));
+        requestId = keccak256(abi.encodePacked(msg.sender, lpVault, xmrAmount, claimCommitment, ++_requestNonce));
 
         if (mintRequests[requestId].status != MintStatus.INVALID) revert MintAlreadyExists();
 
@@ -106,7 +107,7 @@ contract MintFacet is wsXmrStorage, IMintFacet {
         // when the LP actually engages. PENDING mints consume no vault capacity,
         // so spamming initiateMint cannot DoS the vault's minting ability.
 
-        uint256 timeoutBlock = block.number + vault.mintTimeoutBlocks;
+        uint256 timeoutBlock = block.timestamp + vault.mintTimeoutBlocks;
         mintRequests[requestId] = MintRequest({
             requestId: requestId,
             initiator: msg.sender,
@@ -160,14 +161,16 @@ contract MintFacet is wsXmrStorage, IMintFacet {
      * @param lpPublicViewKey LP's Ed25519 public view key (32 bytes, x-coordinate only)
      * @param lpCommitment keccak256(lpSecret·G) — LP's Ed25519 point commitment
      */
-    function provideLPKey(bytes32 requestId, bytes32 lpPublicSpendKey, bytes32 lpPublicViewKey, bytes32 lpCommitment) external {
+    function provideLPKey(bytes32 requestId, bytes32 lpPublicSpendKey, bytes32 lpPublicViewKey, bytes32 lpCommitment)
+        external
+    {
         if (_reentrancyStatus == _ENTERED) revert ReentrancyGuard();
         _reentrancyStatus = _ENTERED;
 
         MintRequest storage request = mintRequests[requestId];
         if (request.status != MintStatus.PENDING) revert InvalidStatus();
         if (msg.sender != request.lpVault) revert Unauthorized();
-        if (block.number >= request.timeout) revert DeadlineExpired();
+        if (block.timestamp >= request.timeout) revert DeadlineExpired();
         if (lpPublicSpendKey == bytes32(0)) revert InvalidCommitment();
         if (lpPublicViewKey == bytes32(0)) revert InvalidCommitment();
         if (lpCommitment == bytes32(0)) revert InvalidCommitment();
@@ -181,19 +184,25 @@ contract MintFacet is wsXmrStorage, IMintFacet {
         // cannot plausibly serve this mint — prevents over-reservation.
         vault.pendingDebt += request.wsxmrAmount;
         uint256 actualDebt = _denormalizeDebt(vault.normalizedDebt);
-        uint256 projectedDebt = actualDebt + vault.pendingDebt;
-        uint256 availableCollateral = vault.collateralShares > vault.lockedCollateral
-            ? vault.collateralShares - vault.lockedCollateral
-            : 0;
+        uint256 projectedDebt = actualDebt + vault.pendingDebt + vault.interLPPayableTotal;
+        if (vault.maxDebtWsxmr > 0 && projectedDebt > vault.maxDebtWsxmr) revert InvalidValue();
+        uint256 availableCollateral =
+            vault.collateralShares > vault.lockedCollateral ? vault.collateralShares - vault.lockedCollateral : 0;
 
         // Compute the par-value key bond — same sizing as the setMintReady lock
-        uint256 bondShares = _parLockFor(request.wsxmrAmount, vault.thresholdSharesPerWsxmr);
+        uint256 bondShares = _parLockFor(request.wsxmrAmount, _coverageThreshold(vault));
 
         if (availableCollateral < bondShares) revert InsufficientCollateral();
 
-        // Re-check coverage with the remaining free collateral after locking the bond
+        // Re-check coverage with the remaining free collateral after locking the
+        // bond. This mint's own wsxmrAmount (already inside pendingDebt) is
+        // excluded: the bond (1.1× par) strictly exceeds the marginal coverage
+        // the mint would need on success (1.0× par), and on failure the bond is
+        // slashed with no debt created — the outcomes are mutually exclusive,
+        // so counting both would double-charge the same mint.
         uint256 remainingFree = availableCollateral - bondShares;
-        if (remainingFree < _requiredCollateral(projectedDebt, vault.thresholdSharesPerWsxmr)) {
+        uint256 otherObligations = projectedDebt - request.wsxmrAmount;
+        if (remainingFree < _requiredCollateral(otherObligations, _coverageThreshold(vault))) {
             revert InsufficientCollateral();
         }
 
@@ -230,20 +239,20 @@ contract MintFacet is wsXmrStorage, IMintFacet {
         MintRequest storage request = mintRequests[requestId];
         if (request.status != MintStatus.KEY_PROVIDED) revert InvalidStatus();
         if (msg.sender != request.lpVault) revert Unauthorized();
-        if (block.number >= request.timeout) revert DeadlineExpired();
+        if (block.timestamp >= request.timeout) revert DeadlineExpired();
         if (vaultKicks[request.lpVault].active || vaultFrozen[request.lpVault]) revert KickActive();
 
         Vault storage vault = _vaults[request.lpVault];
         if (request.vaultMintNonce != vault.mintNonce) revert InvalidStatus();
 
         uint256 actualDebt = _denormalizeDebt(vault.normalizedDebt);
-        uint256 projectedDebt = actualDebt + vault.pendingDebt;
-        uint256 availableCollateral = vault.collateralShares > vault.lockedCollateral
-            ? vault.collateralShares - vault.lockedCollateral
-            : 0;
+        uint256 projectedDebt = actualDebt + vault.pendingDebt + vault.interLPPayableTotal;
+        if (vault.maxDebtWsxmr > 0 && projectedDebt > vault.maxDebtWsxmr) revert InvalidValue();
+        uint256 availableCollateral =
+            vault.collateralShares > vault.lockedCollateral ? vault.collateralShares - vault.lockedCollateral : 0;
 
         // Re-price the par-value lock at ready time
-        uint256 lockShares = _parLockFor(request.wsxmrAmount, vault.thresholdSharesPerWsxmr);
+        uint256 lockShares = _parLockFor(request.wsxmrAmount, _coverageThreshold(vault));
 
         // availableCollateral already excludes the key bond; adding it back gives the
         // free collateral the new lock must fit within
@@ -252,8 +261,12 @@ contract MintFacet is wsXmrStorage, IMintFacet {
         if (remainingFree < lockShares) revert InsufficientCollateral();
         remainingFree -= lockShares;
 
-        // Re-check coverage with the remaining free collateral after adjustment
-        if (remainingFree < _requiredCollateral(projectedDebt, vault.thresholdSharesPerWsxmr)) {
+        // Re-check coverage with the remaining free collateral after adjustment.
+        // This mint's own wsxmrAmount is excluded — the re-priced par lock covers
+        // the failure outcome and strictly exceeds the success-outcome marginal
+        // coverage, so including the debt too would double-count the same mint.
+        uint256 otherObligations = projectedDebt - request.wsxmrAmount;
+        if (remainingFree < _requiredCollateral(otherObligations, _coverageThreshold(vault))) {
             revert InsufficientCollateral();
         }
 
@@ -264,10 +277,10 @@ contract MintFacet is wsXmrStorage, IMintFacet {
             vault.lockedCollateral -= currentLocked - lockShares;
         }
         request.lockedCollateral = lockShares;
-        request.thresholdAtReady = vault.thresholdSharesPerWsxmr;
+        request.thresholdAtReady = _coverageThreshold(vault);
 
         request.status = MintStatus.READY;
-        request.timeout = block.number + MINT_READY_EXTENSION_BLOCKS;
+        request.timeout = block.timestamp + MINT_READY_EXTENSION_BLOCKS;
         vault.pendingMintCount++;
         totalPendingMints++;
         emit MintCollateralLocked(requestId, lockShares);
@@ -324,43 +337,26 @@ contract MintFacet is wsXmrStorage, IMintFacet {
         MintRequest storage request = mintRequests[requestId];
         Vault storage vault = _vaults[request.lpVault];
 
-        if (request.vaultMintNonce != vault.mintNonce) {
-            request.status = MintStatus.CANCELLED;
-            vault.pendingMintCount--;
-            totalPendingMints--;
-            // Release the debt reservation — liquidation never touches pendingDebt, so the
-            // reservation is still held and must be freed here. The nonce guard applies to
-            // collateral only, never to debt.
-            if (vault.pendingDebt < request.wsxmrAmount) {
-                vault.pendingDebt = 0;
-            } else {
-                vault.pendingDebt -= request.wsxmrAmount;
-            }
-            // Vault was liquidated post-reveal — the user's secret is public, so the LP can
-            // sweep the XMR. Compensate the user with the locked collateral if still held.
-            if (request.lockedCollateral > 0 && vault.lockedCollateral >= request.lockedCollateral
-                && vault.collateralShares >= request.lockedCollateral) {
-                uint256 rawOut = _rawFromNorm(request.lockedCollateral);
-                vault.lockedCollateral -= request.lockedCollateral;
-                vault.collateralShares -= request.lockedCollateral;
-                pendingReturns[request.initiator][collateralToken] += rawOut;
-                emit ReturnQueued(request.initiator, collateralToken, rawOut);
-                emit MintCollateralSlashed(requestId, request.lockedCollateral);
-            }
-            if (request.griefingDeposit > 0) {
-                pendingReturns[request.initiator][address(0)] += request.griefingDeposit;
-                emit ReturnQueued(request.initiator, address(0), request.griefingDeposit);
-            }
-            emit MintCancelled(request.requestId);
-            return;
-        }
-
-        // Release locked collateral — mint succeeded, reservation no longer needed
+        // Atomicity invariant: once the user's secret is public, completion can no
+        // longer be converted into collateral compensation by liquidation or other
+        // vault state transitions. The LP can already use the revealed secret to
+        // control the XMR side, so the wsXMR side must complete as well.
+        // Release locked collateral — mint succeeded, reservation no longer needed.
+        // Guard rather than underflow: liquidation/backstop paths may already have
+        // normalized vault lock state, and post-reveal completion must remain unstoppable.
         if (request.lockedCollateral > 0) {
-            vault.lockedCollateral -= request.lockedCollateral;
+            if (vault.lockedCollateral >= request.lockedCollateral) {
+                vault.lockedCollateral -= request.lockedCollateral;
+            } else {
+                vault.lockedCollateral = 0;
+            }
         }
 
-        vault.pendingDebt -= request.wsxmrAmount;
+        if (vault.pendingDebt >= request.wsxmrAmount) {
+            vault.pendingDebt -= request.wsxmrAmount;
+        } else {
+            vault.pendingDebt = 0;
+        }
         uint256 normalizedAmount = (request.wsxmrAmount * 1e18 + globalDebtIndex - 1) / globalDebtIndex;
         vault.normalizedDebt += normalizedAmount;
         request.normalizedDebtAmount = normalizedAmount;
@@ -404,11 +400,14 @@ contract MintFacet is wsXmrStorage, IMintFacet {
         (userSecret); // silence unused-parameter warning — no path requires it anymore
 
         MintRequest storage request = mintRequests[requestId];
-        if (request.status != MintStatus.PENDING && request.status != MintStatus.KEY_PROVIDED && request.status != MintStatus.READY && request.status != MintStatus.SECRET_REVEALED) {
+        if (
+            request.status != MintStatus.PENDING && request.status != MintStatus.KEY_PROVIDED
+                && request.status != MintStatus.READY && request.status != MintStatus.SECRET_REVEALED
+        ) {
             revert InvalidStatus();
         }
 
-        if (block.number < request.timeout) revert TimeoutNotReached();
+        if (block.timestamp < request.timeout) revert TimeoutNotReached();
 
         Vault storage vault = _vaults[request.lpVault];
         MintStatus originalStatus = request.status;
@@ -436,7 +435,7 @@ contract MintFacet is wsXmrStorage, IMintFacet {
             // ghosted. The key bond stays locked: it is released if the LP publishes lpSecret,
             // slashed to the user if they don't. Park the deposit as the reveal bounty.
             request.status = MintStatus.KEY_CANCELLED;
-            request.timeout = block.number + LP_CLAIM_WINDOW_BLOCKS;
+            request.timeout = block.timestamp + LP_CLAIM_WINDOW_BLOCKS;
             emit MintKeyCancelled(requestId);
         } else if (originalStatus == MintStatus.SECRET_REVEALED) {
             // Secret already public via SecretRevealed — mint anyway (see _finalizeMint).
@@ -445,7 +444,7 @@ contract MintFacet is wsXmrStorage, IMintFacet {
             // READY, timed out, user never finalized.
             // Move to EXPIRED_READY — LP must claim with secret reveal.
             request.status = MintStatus.EXPIRED_READY;
-            request.timeout = block.number + LP_CLAIM_WINDOW_BLOCKS;
+            request.timeout = block.timestamp + LP_CLAIM_WINDOW_BLOCKS;
             emit MintExpiredReady(requestId);
         }
 
@@ -476,7 +475,7 @@ contract MintFacet is wsXmrStorage, IMintFacet {
         if (request.status == MintStatus.KEY_PROVIDED) {
             // Direct abandon — only after the mint timeout so the LP cannot key-then-instant-
             // abandon to farm griefing deposits from users who were about to send XMR.
-            if (block.number < request.timeout) revert TimeoutNotReached();
+            if (block.timestamp < request.timeout) revert TimeoutNotReached();
             // Release the debt reservation unconditionally — liquidation never touches
             // pendingDebt, so it is still held even when the nonce no longer matches.
             if (vault.pendingDebt < request.wsxmrAmount) {
@@ -486,7 +485,7 @@ contract MintFacet is wsXmrStorage, IMintFacet {
             }
         } else {
             // KEY_CANCELLED — must claim within the parked-deposit window.
-            if (block.number >= request.timeout) revert DeadlineExpired();
+            if (block.timestamp >= request.timeout) revert DeadlineExpired();
         }
 
         (uint256 px, uint256 py) = Ed25519.scalarMultBase(uint256(lpSecret));
@@ -526,7 +525,7 @@ contract MintFacet is wsXmrStorage, IMintFacet {
 
         MintRequest storage request = mintRequests[requestId];
         if (request.status != MintStatus.KEY_CANCELLED) revert InvalidStatus();
-        if (block.number < request.timeout) revert TimeoutNotReached();
+        if (block.timestamp < request.timeout) revert TimeoutNotReached();
 
         request.status = MintStatus.CANCELLED;
 
@@ -576,7 +575,7 @@ contract MintFacet is wsXmrStorage, IMintFacet {
         if (request.status != MintStatus.EXPIRED_READY) revert InvalidStatus();
         if (msg.sender != request.lpVault) revert Unauthorized();
         // Enforce the LP claim window — after it lapses the deposit belongs to the sweep.
-        if (block.number >= request.timeout) revert DeadlineExpired();
+        if (block.timestamp >= request.timeout) revert DeadlineExpired();
 
         (uint256 px, uint256 py) = Ed25519.scalarMultBase(uint256(lpSecret));
         bytes32 computed = keccak256(abi.encodePacked(px, py));
@@ -615,7 +614,7 @@ contract MintFacet is wsXmrStorage, IMintFacet {
 
         MintRequest storage request = mintRequests[requestId];
         if (request.status != MintStatus.EXPIRED_READY) revert InvalidStatus();
-        if (block.number < request.timeout) revert TimeoutNotReached();
+        if (block.timestamp < request.timeout) revert TimeoutNotReached();
 
         Vault storage vault = _vaults[request.lpVault];
         request.status = MintStatus.CANCELLED;
@@ -677,7 +676,11 @@ contract MintFacet is wsXmrStorage, IMintFacet {
         // Count pending/ready requests
         for (uint256 i = 0; i < vaultReqs.length; i++) {
             MintRequest storage req = mintRequests[vaultReqs[i]];
-            if (req.status == MintStatus.PENDING || req.status == MintStatus.KEY_PROVIDED || req.status == MintStatus.READY || req.status == MintStatus.SECRET_REVEALED || req.status == MintStatus.EXPIRED_READY || req.status == MintStatus.KEY_CANCELLED) {
+            if (
+                req.status == MintStatus.PENDING || req.status == MintStatus.KEY_PROVIDED
+                    || req.status == MintStatus.READY || req.status == MintStatus.SECRET_REVEALED
+                    || req.status == MintStatus.EXPIRED_READY || req.status == MintStatus.KEY_CANCELLED
+            ) {
                 count++;
             }
         }
@@ -687,7 +690,11 @@ contract MintFacet is wsXmrStorage, IMintFacet {
         uint256 index = 0;
         for (uint256 i = 0; i < vaultReqs.length; i++) {
             MintRequest storage req = mintRequests[vaultReqs[i]];
-            if (req.status == MintStatus.PENDING || req.status == MintStatus.KEY_PROVIDED || req.status == MintStatus.READY || req.status == MintStatus.SECRET_REVEALED || req.status == MintStatus.EXPIRED_READY || req.status == MintStatus.KEY_CANCELLED) {
+            if (
+                req.status == MintStatus.PENDING || req.status == MintStatus.KEY_PROVIDED
+                    || req.status == MintStatus.READY || req.status == MintStatus.SECRET_REVEALED
+                    || req.status == MintStatus.EXPIRED_READY || req.status == MintStatus.KEY_CANCELLED
+            ) {
                 result[index] = vaultReqs[i];
                 index++;
             }

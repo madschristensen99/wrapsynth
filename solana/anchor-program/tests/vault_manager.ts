@@ -161,6 +161,31 @@ describe("WrapSynth VaultManager — Integration (oracle-free)", () => {
   const program = new Program(idl as any, provider) as any;
   const programId: PublicKey = program.programId;
   const conn = provider.connection;
+  // Surfpool's signatureSubscribe notifications are unreliable — the web3.js
+  // confirm strategy only checks getSignatureStatus once after subscribing,
+  // so txs that haven't landed yet always hit the expiry. Poll
+  // getSignatureStatuses directly instead.
+  const origConfirm = conn.confirmTransaction.bind(conn);
+  (conn as any).confirmTransaction = async (strategy: any, commitment?: any) => {
+    const signature = typeof strategy === 'string' ? strategy : strategy.signature;
+    const wanted = commitment
+      || (typeof strategy === 'object' ? strategy.commitment : undefined)
+      || conn.commitment;
+    const rank: Record<string, number> = { processed: 0, confirmed: 1, finalized: 2 };
+    const need = rank[wanted as string] ?? 1;
+    const deadline = Date.now() + 120_000;
+    while (Date.now() < deadline) {
+      const res = await conn.getSignatureStatuses([signature], { searchTransactionHistory: true });
+      const v = res?.value?.[0];
+      if (v) {
+        const have = rank[v.confirmationStatus as string] ?? -1;
+        if (v.err) throw new Error(`transaction failed: ${JSON.stringify(v.err)}`);
+        if (have >= need) return { context: res.context, value: v };
+      }
+      await sleep(500);
+    }
+    throw new Error(`transaction ${signature} not confirmed within 120s`);
+  };
 
   // Actors — admin is the provider wallet (authority)
   const admin      = (provider.wallet as any).payer as Keypair;

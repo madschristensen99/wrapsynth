@@ -21,8 +21,9 @@ contract wsXMR is ERC20, ERC20Permit, IwsXMR {
     /// @notice Emitted when the deployer permanently gives up hub-replacement power.
     event HubLocked();
 
-    constructor() ERC20("Wrapsynth Monero", "wsXMR") ERC20Permit("Wrapsynth Monero") {
-        _deployer = msg.sender;
+    constructor(address initialDeployer) ERC20("Wrapsynth Monero", "wsXMR") ERC20Permit("Wrapsynth Monero") {
+        require(initialDeployer != address(0), "Zero deployer");
+        _deployer = initialDeployer;
     }
 
     function setHub(address _hub) external {

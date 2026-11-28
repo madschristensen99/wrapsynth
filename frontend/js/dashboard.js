@@ -1,8 +1,8 @@
 // Dashboard - Global stats and vault health monitoring
 
-import { CONTRACTS, ABIS, DECIMALS, getActiveChain } from './config.js?v=3.60';
-import { readHub, readWsxmr, getUserAddress } from './viemClient.js?v=3.60';
-import { fetchDisplayPrices } from './prices.js?v=3.60';
+import { CONTRACTS, ABIS, DECIMALS, getActiveChain } from './config.js?v=3.66';
+import { readHub, readWsxmr, getUserAddress } from './viemClient.js?v=3.66';
+import { fetchDisplayPrices } from './prices.js?v=3.66';
 import { formatUnits } from 'https://esm.sh/viem@2.7.0';
 
 export class Dashboard {
@@ -29,7 +29,7 @@ export class Dashboard {
     async loadGlobalStats() {
         try {
             const totalSupply = await readWsxmr('totalSupply', []);
-            // Display-only market prices — the protocol itself is oracle-free.
+            // Display-only market prices — protocol risk uses endogenous pool pricing.
             const prices = await fetchDisplayPrices();
             const vaultCount = await readHub('getVaultCount', []);
 

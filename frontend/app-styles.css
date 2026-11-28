@@ -304,6 +304,16 @@ nav{display:flex;align-items:center;justify-content:space-between;height:66px;
   .lp-detail-chart{align-self:center}
 }
 
+/* endogenous collateral-risk status */
+.risk-strip{background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:10px}
+.risk-title{display:flex;justify-content:space-between;gap:12px;align-items:baseline;font-size:12px;margin-bottom:9px}
+.risk-title b{font-family:'Plus Jakarta Sans';font-size:13px}
+.risk-title span{color:var(--muted);font-size:11.5px;text-align:right}
+.risk-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:1px;background:var(--line);border-radius:8px;overflow:hidden}
+.risk-cell{background:var(--bg);padding:9px 10px;display:flex;justify-content:space-between;gap:10px;align-items:center;font-size:11.5px}
+.risk-cell span{color:var(--muted)}
+.risk-cell b{font-family:'JetBrains Mono';font-size:11.5px;text-align:right}
+
 /* footer strip */
 .strip{max-width:486px;margin:0 auto;padding:0 18px 40px;display:flex;flex-direction:column;gap:10px}
 .global{display:grid;grid-template-columns:repeat(3,1fr);gap:1px;background:var(--line);
