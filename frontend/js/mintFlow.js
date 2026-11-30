@@ -1,6 +1,4 @@
-/**
- * Mint Flow — XMR to wsXMR (Diamond Architecture + LP Server Integration)
- *
+/** Mint Flow — XMR to wsXMR (Diamond Architecture + LP Server Integration)
  * State machine that orchestrates the full mint lifecycle:
  *   idle → quote → init → evm-init → awaiting-lp-key → deposit → lp-verifying → lp-ready → finalize → completed
  *
@@ -34,8 +32,7 @@ export class MintFlow {
         this.eventWatchers = [];
     }
 
-    /**
-     * Run the complete mint flow from start to finish.
+    /** Run the complete mint flow from start to finish.
      * Orchestrates: quote → agent init → EVM initiate →
      * LP key wait → deposit address derivation → LP ready wait → finalize.
      * @param {string} lpVault - LP vault address to mint against
@@ -115,8 +112,7 @@ export class MintFlow {
         confirmDiv.addEventListener('click', this._confirmClickHandler);
     }
 
-    /**
-     * Resolve the user's Ed25519 secret for cancelMint. Prefers the live agent's
+    /** Resolve the user's Ed25519 secret for cancelMint. Prefers the live agent's
      * secret; falls back to the claimSecret persisted in the active-swap record
      * (saved at initiateMint) so cancel still works after a page reload where the
      * agent was never restored. Returns null if no secret is available.
@@ -132,8 +128,7 @@ export class MintFlow {
         return null;
     }
 
-    /**
-     * Check whether this mint's deposit is recoverable: the mint is dead and the LP
+    /** Check whether this mint's deposit is recoverable: the mint is dead and the LP
      * has revealed lpSecret on-chain by claiming the parked griefing deposit.
      * lpSecret is emitted in the GriefingDepositClaimed event (abandonKeyProvidedMint
      * / claimGriefingDeposit) — it is NOT stored in mintReq.revealedSecret (that's
@@ -165,13 +160,10 @@ export class MintFlow {
         return null;
     }
 
-    /**
-     * Derive the keys to reclaim XMR from an LP-viewable mint deposit after the
+    /** Derive the keys to reclaim XMR from an LP-viewable mint deposit after the
      * LP revealed lpSecret. The deposit's private view key IS lpSecret, so the
      * user imports these keys into a Monero wallet (GUI/Feather, "Restore from
      * keys") to sweep the deposit manually.
-     *
-     * @returns {Promise<{keys: {spendKey: string, viewKey: string}, restoreHeight: number}>}
      */
     async getRecoveryKeys() {
         const lpSecret = await this.getRecoverableLpSecret();
@@ -197,8 +189,7 @@ export class MintFlow {
         return { keys: getMintKeysForImport(userSecret, lpSecret), restoreHeight };
     }
 
-    /**
-     * Offer the "Recover XMR" UI if this mint's deposit is recoverable (LP revealed
+    /** Offer the "Recover XMR" UI if this mint's deposit is recoverable (LP revealed
      * lpSecret on-chain). Renders the key-export panel; returns true if the
      * panel was shown, false if the deposit isn't recoverable yet.
      */
@@ -223,8 +214,7 @@ export class MintFlow {
         }
     }
 
-    /**
-     * Handle resume for a mint that is already dead on-chain
+    /** Handle resume for a mint that is already dead on-chain
      * (6=CANCELLED, 7=EXPIRED_READY, 8=KEY_CANCELLED). Offers XMR recovery
      * when the LP revealed lpSecret; reclaims a parked griefing deposit once
      * the LP claim window lapses; otherwise dismisses the dead swap.
@@ -314,8 +304,7 @@ export class MintFlow {
         resetMintUI();
     }
 
-    /**
-     * Cancel the mint on-chain (cancelMint). Requires the timeout block to have passed.
+    /** Cancel the mint on-chain (cancelMint). Requires the timeout block to have passed.
      * Saves to history, clears active swap, stops timers, and resets UI.
      */
     async cancelMint() {
@@ -327,16 +316,16 @@ export class MintFlow {
             if (!confirmed) return;
 
             console.log('Cancelling mint:', this.requestId);
-            
+
             // Check if timeout has been reached before calling the contract
             if (this.requestId) {
                 const timeoutReached = await this._checkTimeoutReached();
                 if (!timeoutReached) return;
             }
-            
+
             // Call cancelMint on the contract
             const { getWalletClient, getPublicClient } = await import('./viemClient.js?v=3.66');
-            
+
             const walletClient = await getWalletClient();
             const publicClient = await getPublicClient();
 
@@ -353,7 +342,7 @@ export class MintFlow {
                 const { showError } = await import('./ui.js?v=3.66');
                 showError(
                     'Cannot Cancel Mint',
-                    'Your swap secret could not be recovered from browser storage. ' +
+                    'Your swap secret could not be recovered from browser storage. '
                     'Restore your seed phrase to cancel this mint and reclaim your deposit.'
                 );
                 return;
@@ -365,14 +354,14 @@ export class MintFlow {
                 functionName: 'cancelMint',
                 args: [this.requestId, userSecret]
             });
-            
+
             console.log('Cancel transaction sent:', hash);
-            
+
             // Wait for confirmation
             const receipt = await publicClient.waitForTransactionReceipt({ hash });
-            
+
             console.log('Mint cancelled successfully');
-            
+
             // Note: KEY_PROVIDED cancels park the griefing deposit on-chain
             // (KEY_CANCELLED) — nothing is slashed. The deposit is reclaimable via
             // reclaimParkedDeposit if the LP doesn't claim it within the window.
@@ -381,7 +370,7 @@ export class MintFlow {
                 const { writeHub } = await import('./viemClient.js?v=3.66');
                 await writeHub('withdrawReturns', ['0x0000000000000000000000000000000000000000']);
             } catch (e) { /* may have none */ }
-            
+
             // Save to history
             const { saveToHistory, removeActiveSwap } = await import('./storage.js?v=3.66');
             saveToHistory({
@@ -394,7 +383,7 @@ export class MintFlow {
                 timestamp: Date.now(),
                 completedAt: Date.now()
             });
-            
+
             // Clear from active storage
             removeActiveSwap(this.requestId);
 
@@ -412,15 +401,15 @@ export class MintFlow {
 
             // Reset UI
             resetMintUI();
-            
+
             // Refresh history display
             const { displaySwapHistory } = await import('./swapHistory.js?v=3.66');
             displaySwapHistory();
-            
+
         } catch (error) {
             console.error('Error cancelling mint:', error);
             const { showError } = await import('./ui.js?v=3.66');
-            
+
             // Handle TimeoutNotReached gracefully
             if (error.message && error.message.includes('TimeoutNotReached')) {
                 const blocksRemaining = await this._getBlocksRemaining();
@@ -430,13 +419,12 @@ export class MintFlow {
                 showError('Cannot Cancel Yet', 'The mint timeout has not been reached.' + timeMsg);
                 return;
             }
-            
+
             showError('Cancel Failed', error.message || 'Failed to cancel mint');
         }
     }
 
-    /**
-     * Check if the mint timeout block has been reached.
+    /** Check if the mint timeout block has been reached.
      * Returns true if timeout reached (or unknown), false if not yet reached.
      * Shows a user-friendly error if timeout hasn't been reached.
      */
@@ -454,9 +442,7 @@ export class MintFlow {
         return true;
     }
 
-    /**
-     * Returns the number of blocks remaining until timeout, or null if unknown.
-     */
+    /** Returns the number of blocks remaining until timeout, or null if unknown. */
     async _getBlocksRemaining() {
         try {
             if (!this.timeout) {
@@ -472,13 +458,12 @@ export class MintFlow {
         }
     }
 
-    /**
-     * Fetch on-chain quote: reads vault griefing deposit and converts XMR amount to wsXMR.
+    /** Fetch on-chain quote: reads vault griefing deposit and converts XMR amount to wsXMR.
      * Stores griefingDeposit and wsxmrAmount on the instance.
      */
     async getQuote() {
         this.state = 'quote';
-        updateSwapState({ 
+        updateSwapState({
             type: 'mint',
             state: this.state,
             lpVault: this.lpVault,
@@ -486,7 +471,7 @@ export class MintFlow {
         });
 
         console.log('Getting quote from on-chain vault...');
-        
+
         const vault = await readHub('getVault', [this.lpVault]);
         this.griefingDeposit = vault.mintGriefingDeposit;
 
@@ -506,9 +491,10 @@ export class MintFlow {
         });
     }
 
-    /**
-     * Initialize the PhantomAgent singleton — generates Ed25519 key set and commitment.
+    /** Initialize the PhantomAgent singleton — generates Ed25519 key set and commitment.
      * Stores the seed in encrypted browser storage for crash recovery.
+     * Routes through root seed + nonce instead of always generating new seed,
+     * ensuring no new seeds are generated if one already exists in storage.
      */
     async initializeAgent() {
         this.state = 'init';
@@ -516,35 +502,47 @@ export class MintFlow {
 
         console.log('Initializing Phantom Agent...');
 
-        // Reset singleton to prevent state pollution from previous mints
-        const { resetPhantomAgent } = await import('./phantomAgent.js?v=3.66');
-        resetPhantomAgent();
-        
-        this.agent = getPhantomAgent();
-        const agentData = await this.agent.initialize('MINT', this.xmrAmount.toString());
+        // Check if a seed is already stored in browser storage
+        const { hasStoredSeed, loadSeed } = await import('./seedStorage.js?v=3.66');
+        const userAddress = getUserAddress();
+        const lookupKey = userAddress ? '0x' + userAddress.slice(2) : '';
+        const seedExists = lookupKey && hasStoredSeed(lookupKey);
 
-        console.log('Agent initialized:', agentData);
+        this.agent = getPhantomAgent();  // Get singleton (don't reset automatically)
 
-        // Store seed for later resume (encrypted in browser)
-        const { storeSeed } = await import('./seedStorage.js?v=3.66');
-        const publicSpendKeyHex = toHex(this.agent.keySet.publicSpendKey);
-        try {
-            await storeSeed(this.agent.seed, publicSpendKeyHex);
-            console.log('Seed stored for resume');
-        } catch (e) {
-            console.warn('Could not store seed:', e.message);
+        if (seedExists) {
+            // Reuse existing stored seed — no new seed generated
+            console.log('Reusing stored seed phrase');
+            const storedSeed = await loadSeed(lookupKey);
+            this.agent.seed = storedSeed;
+            this.agent.keySet = createKeySet(storedSeed);
+            this.agent.secret = this.agent.keySet.secret;
+            this.agent.commitment = this.agent.keySet.commitment;
+            this.agent.isInitialized = true;
+        } else {
+            // Generate new seed (first time / no stored seed)
+            console.log('Generating new seed phrase');
+            const agentData = await this.agent.initialize('MINT', this.xmrAmount.toString());
+
+            // Store seed for later resume (encrypted in browser)
+            const { storeSeed } = await import('./seedStorage.js?v=3.66');
+            const publicSpendKeyHex = toHex(this.agent.keySet.publicSpendKey);
+            try {
+                await storeSeed(this.agent.seed, publicSpendKeyHex);
+                console.log('Seed stored for resume');
+            } catch (e) {
+                console.warn('Could not store seed:', e.message);
+            }
         }
 
         updateSwapState({
-            moneroAddress: agentData.moneroAddress,
-            commitment: agentData.commitment,
-            publicSpendKey: publicSpendKeyHex
+            moneroAddress: this.agent.getMoneroAddress(),
+            commitment: this.agent.getCommitment(),
+            publicSpendKey: toHex(this.agent.keySet.publicSpendKey)
         });
     }
 
-
-    /**
-     * Call initiateMint on the Hub contract — burns a griefing deposit, creates the on-chain
+    /** Call initiateMint on the Hub contract — burns a griefing deposit, creates the on-chain
      * MintRequest, and extracts the requestId from the MintInitiated event.
      * Saves full swap state (including secret) to localStorage for resume.
      */
@@ -611,8 +609,8 @@ export class MintFlow {
                     .join(' · ');
                 const { showError } = await import('./ui.js?v=3.66');
                 showError(`Not enough ${gasSym}`,
-                    `This mint needs ~${formatUnits(needed, 18)} ${gasSym} (griefing deposit + gas) but the wallet holds ${formatUnits(nativeBal, 18)} ${gasSym}.` +
-                    (links ? `<br><br>Get ${gasSym}: ${links}` : ''));
+                    `This mint needs ~${formatUnits(needed, 18)} ${gasSym} (griefing deposit + gas) but the wallet holds ${formatUnits(nativeBal, 18)} ${gasSym}.`
+                    + (links ? `<br><br>Get ${gasSym}: ${links}` : ''));
                 throw new Error(`Insufficient ${gasSym} for griefing deposit + gas`);
             }
         } catch (err) {
@@ -643,19 +641,19 @@ export class MintFlow {
 
         console.log('Mint initiated, tx:', receipt.transactionHash);
 
-        const mintInitiatedEvent = receipt.logs.find(log => 
+        const mintInitiatedEvent = receipt.logs.find(log =>
             log.topics[0] === keccak256(toHex('MintInitiated(bytes32,address,address,address,uint256,uint256,uint256,bytes32,bytes32,uint256)'))
         );
 
         if (mintInitiatedEvent) {
             this.requestId = mintInitiatedEvent.topics[1];
             console.log('Request ID:', this.requestId);
-            
+
             // Query the on-chain mint request to get the blockchain timeout
             const mintReq = await readHub('getMintRequest', [this.requestId]);
             this.timeout = mintReq.timeout;
             console.log('Mint timeout (block):', this.timeout.toString());
-            
+
             // Save complete swap state to localStorage
             const { addOrUpdateActiveSwap } = await import('./storage.js?v=3.66');
             const publicSpendKey = toHex(this.agent.keySet.publicSpendKey);
@@ -689,8 +687,7 @@ export class MintFlow {
         });
     }
 
-    /**
-     * Wait for the LP to call provideLPKey on-chain, then derive the shared Monero deposit
+    /** Wait for the LP to call provideLPKey on-chain, then derive the shared Monero deposit
      * address locally using Ed25519 point addition of user + LP public keys.
      * Starts the deadline timer. Returns early with state='expired' if the mint times out
      * while waiting.
@@ -699,13 +696,13 @@ export class MintFlow {
         console.log('Waiting for LP to provide public key...');
         updateSwapState({ requestId: this.requestId, state: 'awaiting-lp-key', message: 'Waiting for LP to provide public key...' });
         updateMintProgress('awaiting-lp-key', 'Waiting for LP to post transaction destination address...');
-        
+
         // Start deadline timer immediately so user sees countdown from the start
         await startDeadlineTimer(this);
-        
+
         // Wait for LP to call provideLPKey() on-chain (polls indefinitely, checks expiry)
         const lpPublicKey = await this.waitForLPKey();
-        
+
         // If null returned, mint expired on-chain while waiting
         if (!lpPublicKey) {
             console.log('Mint expired on-chain while waiting for LP key');
@@ -713,15 +710,15 @@ export class MintFlow {
             updateSwapState({ requestId: this.requestId, state: 'expired', message: 'Mint expired. Cancel to refund your deposit.' });
             return;
         }
-        
+
         console.log('LP public keys received:', lpPublicKey);
-        
+
         // Derive shared Monero deposit address locally using LP's public keys
         console.log('Deriving shared Monero deposit address...');
         this.depositAddress = await this.agent.deriveSharedMoneroAddress(lpPublicKey.spendKey, lpPublicKey.viewKey);
         console.log('Monero Deposit Address:', this.depositAddress);
         console.log('Send exactly', this.xmrAmount, 'XMR to this address');
-        
+
         updateSwapState({
             requestId: this.requestId,
             state: 'deposit',
@@ -732,15 +729,14 @@ export class MintFlow {
 
         this.state = 'deposit';
     }
-    
-    /**
-     * Poll on-chain for LP's public spend/view keys (provideLPKey event).
+
+    /** Poll on-chain for LP's public spend/view keys (provideLPKey event).
      * Checks for timeout expiry on each poll iteration.
      * @returns {Promise<{spendKey: string, viewKey: string}|null>} LP keys or null if expired
      */
     async waitForLPKey() {
         console.log('Polling for LP public key on-chain...');
-        
+
         // If we don't have the on-chain timeout yet, query it now
         if (!this.timeout) {
             try {
@@ -751,7 +747,7 @@ export class MintFlow {
                 console.warn('Could not query on-chain timeout, will skip expiry check:', e.message);
             }
         }
-        
+
         let attempt = 0;
         while (true) {
             try {
@@ -764,19 +760,19 @@ export class MintFlow {
                         return null;
                     }
                 }
-                
+
                 const lpPublicSpendKey = await readHub('lpPublicKeys', [this.requestId]);
                 const lpPublicViewKey = await readHub('lpPublicViewKeys', [this.requestId]);
-                
-                if (lpPublicSpendKey && lpPublicSpendKey !== '0x0000000000000000000000000000000000000000000000000000000000000000' &&
-                    lpPublicViewKey && lpPublicViewKey !== '0x0000000000000000000000000000000000000000000000000000000000000000') {
+
+                if (lpPublicSpendKey && lpPublicSpendKey !== '0x000000000000000000000000000000000000000000000000000000000000000' &&
+                    lpPublicViewKey && lpPublicViewKey !== '0x00000000000000000000000000000000000000000000000000000000000000') {
                     return { spendKey: lpPublicSpendKey, viewKey: lpPublicViewKey };
                 }
-                
+
                 if (attempt % 6 === 0) { // Log every 30 seconds
                     console.log('Still waiting for LP to provide public key...');
                 }
-                
+
                 await new Promise(resolve => setTimeout(resolve, 5000));
                 attempt++;
             } catch (error) {
@@ -787,8 +783,7 @@ export class MintFlow {
         }
     }
 
-    /**
-     * Wait for the LP to call setMintReady on-chain (confirms XMR receipt).
+    /** Wait for the LP to call setMintReady on-chain (confirms XMR receipt).
      * Shows deposit address UI and waits for user to confirm they sent XMR.
      * Polls on-chain status in parallel so setMintReady is detected even before user clicks.
      * Checks for past MintReady events to support resume. On READY, shows claim button
@@ -820,7 +815,7 @@ export class MintFlow {
         // Only wait for user confirmation if not already in lp-verifying (i.e. not resuming mid-flow)
         if (!isAlreadyReady && this.state !== 'lp-verifying') {
             console.log('Waiting for user to confirm XMR sent...');
-            
+
             // Ensure the deposit info UI (including the "I've sent XMR" button) is rendered
             // before wiring up the click handler — trackMintProgress may not have fired yet
             if (this.depositAddress) {
@@ -828,7 +823,7 @@ export class MintFlow {
                 await showMintDepositInfo(this.depositAddress, this.xmrAmount);
             }
             this.setupConfirmSentButton();
-            
+
             // Poll on-chain status while waiting for user confirmation
             // so we detect setMintReady even if user hasn't clicked yet
             const statusPollInterval = setInterval(async () => {
@@ -855,7 +850,7 @@ export class MintFlow {
                     console.warn('[Mint Poll] Failed to check status:', e.message || e);
                 }
             }, 5000);
-            
+
             await new Promise((resolve) => {
                 this.userConfirmResolve = resolve;
             });
@@ -978,13 +973,13 @@ export class MintFlow {
         let currentMintRequest;
         let pollAttempts = 0;
         const maxPollAttempts = 60; // 5 minutes max (5 seconds * 60)
-        
+
         while (pollAttempts < maxPollAttempts) {
             try {
                 currentMintRequest = await readHub('getMintRequest', [this.requestId]);
                 const status = Number(currentMintRequest.status);
                 // MintStatus: 0=INVALID, 1=PENDING, 2=KEY_PROVIDED, 3=READY, 4=SECRET_REVEALED, 5=COMPLETED, 6=CANCELLED, 7=EXPIRED_READY, 8=KEY_CANCELLED
-                
+
                 if (status >= 6) {
                     console.log('Mint was cancelled by LP after MintReady event');
                     this.state = 'expired';
@@ -993,27 +988,27 @@ export class MintFlow {
                     showError('Mint Cancelled', 'The LP cancelled this mint. If you had a griefing deposit, you can withdraw it via Pending Returns.');
                     throw new Error('Mint cancelled by LP');
                 }
-                
+
                 if (status === 5) {
                     console.log('Mint was already completed');
                     this.complete();
                     return;
                 }
-                
+
                 if (status === 3) {
                     console.log('On-chain status verified: READY');
                     this.state = 'lp-ready';
                     updateSwapState({ requestId: this.requestId, state: this.state });
                     break;
                 }
-                
+
                 // Status is still PENDING (1) or KEY_PROVIDED (2) - wait and retry
                 console.log(`Status is ${status}, waiting for READY (3)... (attempt ${pollAttempts + 1}/${maxPollAttempts})`);
                 await new Promise(resolve => setTimeout(resolve, 5000));
                 pollAttempts++;
-                
+
             } catch (error) {
-                if (error.message.includes('cancelled by LP') || 
+                if (error.message.includes('cancelled by LP') ||
                     error.message.includes('already completed')) {
                     throw error;
                 }
@@ -1022,7 +1017,7 @@ export class MintFlow {
                 pollAttempts++;
             }
         }
-        
+
         if (pollAttempts >= maxPollAttempts) {
             throw new Error('Timeout waiting for mint status to become READY on-chain. The LP may be experiencing issues.');
         }
@@ -1036,8 +1031,7 @@ export class MintFlow {
         });
     }
 
-    /**
-     * Wire up the 'Claim wsXMR' button in the UI. Resolves the userClaimResolve promise
+    /** Wire up the 'Claim wsXMR' button in the UI. Resolves the userClaimResolve promise
      * when clicked, allowing waitForLPReady to proceed to finalize.
      */
     async setupClaimButton() {
@@ -1050,8 +1044,7 @@ export class MintFlow {
         });
     }
 
-    /**
-     * Finalize the mint — calls finalizeMint on the Hub with the user's Ed25519 secret.
+    /** Finalize the mint — calls finalizeMint on the Hub with the user's Ed25519 secret.
      * On success, wsXMR is minted to the recipient. On failure, reverts state to 'lp-ready'
      * so the user can retry.
      */
@@ -1075,625 +1068,5 @@ export class MintFlow {
         }
     }
 
-    /**
-     * Internal finalize implementation — calls revealSecret (stores secret on-chain with
-     * minimal revert surface), then finalizeMint (permissionless, no secret in calldata).
-     * On success, transitions to complete() and saves to history.
-     */
-    async _doFinalize() {
-        const { readHub } = await import('./viemClient.js?v=3.66');
-
-        // Verify status before attempting reveal
-        try {
-            const mintReq = await readHub('getMintRequest', [this.requestId]);
-            const status = Number(mintReq.status);
-
-            if (status >= 6) {
-                const { showError } = await import('./ui.js?v=3.66');
-                showError('Mint Cancelled', 'This mint was cancelled by the LP. If you had a griefing deposit, you can withdraw it via Pending Returns.');
-                throw new Error('Mint was cancelled');
-            }
-
-            if (status === 5) {
-                console.log('Mint already completed');
-                this.complete();
-                return;
-            }
-
-            if (status === 4) {
-                // Already SECRET_REVEALED — skip reveal, go straight to finalize
-                console.log('Secret already revealed, finalizing...');
-            } else if (status !== 3) {
-                const { showError } = await import('./ui.js?v=3.66');
-                showError('Invalid Status', `Cannot finalize mint - current status is ${status}. Expected status 3 (READY) or 4 (SECRET_REVEALED).`);
-                throw new Error(`Invalid mint status: ${status}`);
-            }
-        } catch (error) {
-            if (error.message.includes('cancelled') || error.message.includes('Invalid mint status')) {
-                throw error;
-            }
-            console.error('Could not verify status before finalize:', error.message);
-            throw new Error('Could not verify mint status before finalizing. Please check your connection and try again.');
-        }
-
-        const secret = this.agent.getSecret();
-
-        // Step 1: Reveal the secret — minimal revert surface (only InvalidSecret or InvalidStatus)
-        // This tx stores the secret on-chain and transitions to SECRET_REVEALED.
-        // If this tx reverts, the secret is exposed but the mint hasn't proceeded — however,
-        // the only revert conditions are the user's own error (wrong secret) or a status
-        // change (cancelled), neither of which leaks useful information to the LP.
-        let revealReceipt;
-        try {
-            // Check if already revealed (status 4 = SECRET_REVEALED)
-            const mintReq = await readHub('getMintRequest', [this.requestId]);
-            const status = Number(mintReq.status);
-
-            if (status === 3) {
-                updateMintProgress('finalize', 'Revealing secret on-chain...');
-                // Ed25519 scalar-mult verify is heavy — needs ~640k gas on-chain.
-                revealReceipt = await writeHub('revealSecret', [this.requestId, secret], 0n, 1500000n);
-                console.log('Secret revealed, tx:', revealReceipt.transactionHash);
-            } else if (status === 4) {
-                console.log('Secret already revealed, skipping reveal step');
-            } else if (status === 5) {
-                console.log('Mint already completed');
-                this.complete();
-                return;
-            } else if (status >= 6) {
-                const { showError } = await import('./ui.js?v=3.66');
-                showError('Mint Cancelled', 'This mint was cancelled. If you had a griefing deposit, you can withdraw it via Pending Returns.');
-                throw new Error('Mint was cancelled');
-            } else {
-                throw new Error(`Unexpected mint status: ${status}`);
-            }
-        } catch (error) {
-            const isInvalidStatus = error.message && error.message.includes('InvalidStatus');
-            if (isInvalidStatus) {
-                try {
-                    const mintReq = await readHub('getMintRequest', [this.requestId]);
-                    const status = Number(mintReq.status);
-                    if (status === 5) {
-                        console.log('Mint already completed on-chain');
-                        this.complete();
-                        return;
-                    }
-                    if (status >= 6) {
-                        this.state = 'expired';
-                        updateSwapState({ requestId: this.requestId, state: 'expired', message: 'Mint was cancelled on-chain.' });
-                        const { showError } = await import('./ui.js?v=3.66');
-                        showError('Mint Cancelled', 'This mint was cancelled. If you had a griefing deposit, you can withdraw it via Pending Returns.');
-                        throw new Error('Mint was cancelled');
-                    }
-                    if (status === 4) {
-                        // Already SECRET_REVEALED — proceed to finalize
-                        console.log('Secret already revealed (race condition), proceeding to finalize');
-                    } else {
-                        throw new Error(`Mint status changed to ${status} — cannot finalize`);
-                    }
-                } catch (checkErr) {
-                    if (checkErr.message.includes('already completed') ||
-                        checkErr.message.includes('Mint was cancelled') ||
-                        checkErr.message.includes('already revealed')) {
-                        throw checkErr;
-                    }
-                    console.warn('Could not query status after InvalidStatus:', checkErr.message);
-                    throw checkErr;
-                }
-            } else {
-                throw error;
-            }
-        }
-
-        // Step 2: Finalize the mint — permissionless, no secret in calldata.
-        // This tx mints wsXMR against the vault's declared threshold terms.
-        let receipt;
-        try {
-            receipt = await writeHub('finalizeMint', [this.requestId], 0n, 1000000n);
-        } catch (error) {
-            const isInvalidStatus = error.message && error.message.includes('InvalidStatus');
-            if (isInvalidStatus) {
-                try {
-                    const mintReq = await readHub('getMintRequest', [this.requestId]);
-                    const status = Number(mintReq.status);
-                    if (status === 5) {
-                        console.log('Mint already completed on-chain');
-                        this.complete();
-                        return;
-                    }
-                    if (status >= 6) {
-                        this.state = 'expired';
-                        updateSwapState({ requestId: this.requestId, state: 'expired', message: 'Mint was cancelled on-chain.' });
-                        const { showError } = await import('./ui.js?v=3.66');
-                        showError('Mint Cancelled', 'This mint was cancelled. If you had a griefing deposit, you can withdraw it via Pending Returns.');
-                        throw new Error('Mint was cancelled');
-                    }
-                } catch (checkErr) {
-                    if (checkErr.message.includes('already completed') || checkErr.message.includes('Mint was cancelled')) {
-                        throw checkErr;
-                    }
-                }
-            }
-            throw error;
-        }
-
-        console.log('Mint finalized, tx:', receipt.transactionHash);
-
-        this.complete();
-    }
-
-    complete() {
-        this.state = 'completed';
-        
-        const swapData = {
-            type: 'mint',
-            requestId: this.requestId,
-            lpVault: this.lpVault,
-            xmrAmount: this.xmrAmount,
-            wsxmrAmount: this.wsxmrAmount.toString(),
-            state: 'completed',
-            timestamp: Date.now()
-        };
-        
-        saveToHistory(swapData);
-        clearActiveSwap();
-        this.cleanup();
-
-        showMintComplete(this.xmrAmount);
-        console.log('Mint flow completed successfully!');
-    }
-
-    async cancel() {
-        console.log('Canceling mint...');
-
-        if (this.requestId) {
-            try {
-                const mintReq = await readHub('getMintRequest', [this.requestId]);
-                const status = Number(mintReq.status);
-                // MintStatus: 0=INVALID, 1=PENDING, 2=KEY_PROVIDED, 3=READY, 4=SECRET_REVEALED, 5=COMPLETED, 6=CANCELLED, 7=EXPIRED_READY, 8=KEY_CANCELLED
-
-                // If the mint is dead and the LP revealed lpSecret (claimed the griefing
-                // deposit via abandonKeyProvidedMint/claimGriefingDeposit → status 6), the
-                // user can sweep their XMR back. Offer recovery first — when lpSecret is
-                // revealed the LP already took the griefing deposit, so XMR recovery is
-                // the only remaining action.
-                if (status === 6 || status === 7 || status === 8) {
-                    if (await this.showRecoveryOption()) {
-                        return; // Recovery panel shown — let the user sweep their XMR.
-                    }
-                }
-
-                if (status === 6) {
-                    await writeHub('withdrawReturns', ['0x0000000000000000000000000000000000000000']);
-                    console.log('Mint already cancelled; claimed refund via withdrawReturns');
-                } else if (status === 8) {
-                    // KEY_CANCELLED — LP has a claim window to reveal lpSecret and take the
-                    // parked deposit. If they reveal, the user can recover any XMR sent.
-                    // If the window expires, reclaimParkedDeposit returns the deposit and
-                    // slashes the LP's key bond to the user.
-                    const { getContractBlockNumber } = await import('./viemClient.js?v=3.66');
-                    const currentBlock = await getContractBlockNumber();
-                    const claimWindowEnd = Number(mintReq.timeout);
-                    if (currentBlock >= claimWindowEnd) {
-                        await writeHub('reclaimParkedDeposit', [this.requestId]);
-                        console.log('Parked deposit reclaimed — deposit + slashed key bond returned');
-                        await writeHub('withdrawReturns', ['0x0000000000000000000000000000000000000000']);
-                        try {
-                            const { CONTRACTS } = await import('./config.js?v=3.66');
-                            await writeHub('withdrawReturns', [CONTRACTS.collateralToken]);
-                            console.log('Slashed collateral key bond claimed via withdrawReturns');
-                        } catch (collErr) {
-                            console.warn('Could not withdraw collateral returns (may have none):', collErr.message);
-                        }
-                    } else {
-                        const blocksRemaining = claimWindowEnd - Number(currentBlock);
-                        const minutes = Math.ceil(blocksRemaining * (getActiveChain()?.deadlineBlockTimeSec || getActiveChain()?.blockTimeSec || 1) / 60);
-                        const { showError } = await import('./ui.js?v=3.66');
-                        showError(
-                            'Waiting for LP Claim Window',
-                            `This mint was cancelled. The LP has ~${minutes} minutes (${blocksRemaining} blocks) to claim the griefing deposit by revealing their key — which also lets you recover any XMR sent. If the LP does not claim, you can reclaim your deposit plus slashed collateral after the window expires.`
-                        );
-                        return;
-                    }
-                } else if (status === 7) {
-                    // EXPIRED_READY — LP has a claim window to reveal secret and take deposit.
-                    // If LP reveals, user can read lpSecret from the event and recover XMR from shared address.
-                    // If LP doesn't claim within the window, anyone can sweep — user gets griefing deposit + par-value collateral slash.
-                    const { getContractBlockNumber } = await import('./viemClient.js?v=3.66');
-                    const currentBlock = await getContractBlockNumber();
-                    const claimWindowEnd = Number(mintReq.timeout);
-                    if (currentBlock >= claimWindowEnd) {
-                        // LP claim window expired — sweep to recover deposit + slashed collateral
-                        await writeHub('sweepUnclaimedExpiredMint', [this.requestId]);
-                        console.log('Expired mint swept — deposit + par-value collateral returned to user');
-                        // Withdraw ETH returns (griefing deposit)
-                        await writeHub('withdrawReturns', ['0x0000000000000000000000000000000000000000']);
-                        console.log('Griefing deposit claimed via withdrawReturns');
-                        // Withdraw collateral returns (slashed collateral)
-                        try {
-                            const { CONTRACTS } = await import('./config.js?v=3.66');
-                            await writeHub('withdrawReturns', [CONTRACTS.collateralToken]);
-                            console.log('Slashed collateral claimed via withdrawReturns');
-                        } catch (collErr) {
-                            console.warn('Could not withdraw collateral returns (may have none):', collErr.message);
-                        }
-                    } else {
-                        const blocksRemaining = claimWindowEnd - Number(currentBlock);
-                        const minutes = Math.ceil(blocksRemaining * (getActiveChain()?.deadlineBlockTimeSec || getActiveChain()?.blockTimeSec || 1) / 60);
-                        const { showError } = await import('./ui.js?v=3.66');
-                        showError(
-                            'Waiting for LP Claim Window',
-                            `This mint expired without finalization. The LP has ~${minutes} minutes (${blocksRemaining} blocks) to claim the griefing deposit by revealing their secret. If the LP does not claim, you can sweep your deposit back after the window expires.`
-                        );
-                        return;
-                    }
-                } else if (status === 1 || status === 2 || status === 3) {
-                    // Check timeout before calling cancelMint to avoid TimeoutNotReached revert
-                    const blocksRemaining = await this._getBlocksRemaining();
-                    if (blocksRemaining !== null && blocksRemaining > 0) {
-                        const minutes = Math.ceil(blocksRemaining * (getActiveChain()?.deadlineBlockTimeSec || getActiveChain()?.blockTimeSec || 1) / 60);
-                        console.warn(`Cannot cancel yet: timeout not reached (${blocksRemaining} blocks, ~${minutes} min remaining)`);
-                        return;
-                    }
-                    const userSecret = this._resolveUserSecret();
-                    if (!userSecret) {
-                        const { showError } = await import('./ui.js?v=3.66');
-                        showError(
-                            'Cannot Cancel Mint',
-                            'Your swap secret could not be recovered from browser storage. ' +
-                            'Restore your seed phrase to cancel this mint and reclaim your deposit.'
-                        );
-                        return;
-                    }
-                    const cancelReceipt = await writeHub('cancelMint', [this.requestId, userSecret]);
-                    console.log('Mint request canceled on EVM');
-                    // KEY_PROVIDED cancel parks the deposit (KEY_CANCELLED) — the key bond
-                    // is only slashed later via reclaimParkedDeposit if the LP never reveals.
-                    // Try withdrawing collateral returns anyway in case a slash already landed.
-                    if (status === 2) {
-                        try {
-                            const { CONTRACTS } = await import('./config.js?v=3.66');
-                            await writeHub('withdrawReturns', [CONTRACTS.collateralToken]);
-                            console.log('Slashed collateral claimed via withdrawReturns');
-                        } catch (collErr) {
-                            console.warn('Could not withdraw collateral returns (may have none):', collErr.message);
-                        }
-                    }
-                    // Withdraw griefing deposit
-                    try {
-                        await writeHub('withdrawReturns', ['0x0000000000000000000000000000000000000000']);
-                    } catch (e) { /* may have none */ }
-                } else {
-                    console.warn(`Mint status is ${status}; no cancel action possible`);
-                }
-            } catch (error) {
-                console.error('Error canceling mint on EVM:', error);
-                const { showError } = await import('./ui.js?v=3.66');
-                showError('Cancel Failed', error.message || 'Failed to cancel mint');
-                return;
-            }
-        }
-
-        clearActiveSwap();
-        stopTimers(this);
-        this.cleanup();
-    }
-
-    cleanup() {
-        this.eventWatchers.forEach(unwatch => {
-            try {
-                unwatch();
-            } catch (error) {
-                console.error('Error unwatching event:', error);
-            }
-        });
-        this.eventWatchers = [];
-    }
-
-    async resume(savedState) {
-        console.log('Resuming mint flow from state:', savedState.state);
-
-        this.lpVault = savedState.lpVault;
-        this.xmrAmount = savedState.xmrAmount;
-        this.wsxmrAmount = savedState.wsxmrAmount;
-        this.requestId = savedState.requestId;
-        this.state = savedState.state;
-        if (savedState.timeout) {
-            this.timeout = BigInt(savedState.timeout);
-        }
-
-        // ─── Validate on-chain status before resuming ─────────────────────────
-        let deadMintStatus = null; // 6=CANCELLED, 7=EXPIRED_READY, 8=KEY_CANCELLED
-        try {
-            const mintReq = await readHub('getMintRequest', [this.requestId]);
-            if (!mintReq || mintReq.status == null) {
-                throw new Error('getMintRequest returned null — ABI may be mismatched or mint does not exist');
-            }
-            const status = Number(mintReq.status);
-            // MintStatus: 0=INVALID, 1=PENDING, 2=KEY_PROVIDED, 3=READY, 4=SECRET_REVEALED, 5=COMPLETED, 6=CANCELLED, 7=EXPIRED_READY, 8=KEY_CANCELLED
-            if (status === 6 || status === 7 || status === 8) {
-                // Dead mint — handled after the agent is restored so XMR
-                // recovery (which needs the user secret) is possible.
-                console.log('Mint is dead on-chain (status ' + status + '); deferring to recovery check');
-                deadMintStatus = status;
-            } else if (status === 5) {
-                console.log('Mint was already completed on-chain; clearing from active swaps');
-                const { removeActiveSwap, saveToHistory } = await import('./storage.js?v=3.66');
-                const { showSuccess, resetMintUI } = await import('./ui.js?v=3.66');
-                saveToHistory({ ...savedState, status: 'Completed', completedAt: Date.now() });
-                removeActiveSwap(this.requestId);
-                showSuccess('Mint Completed', 'This mint was already finalized on-chain.');
-                resetMintUI();
-                throw new Error('Mint already completed on-chain');
-            }
-            if (status === 0) {
-                console.log('Mint is invalid on-chain; clearing from active swaps');
-                const { removeActiveSwap } = await import('./storage.js?v=3.66');
-                const { resetMintUI } = await import('./ui.js?v=3.66');
-                removeActiveSwap(this.requestId);
-                resetMintUI();
-                throw new Error('Mint is invalid on-chain');
-            }
-            // For statuses 1-3, proceed with resume
-        } catch (error) {
-            // Re-throw our own errors; ignore RPC failures and continue
-            if (error.message.includes('cancelled on-chain') ||
-                error.message.includes('already completed on-chain') ||
-                error.message.includes('invalid on-chain')) {
-                throw error;
-            }
-            console.warn('Could not verify on-chain mint status before resume; continuing anyway:', error.message);
-        }
-
-        // Dead mints are handled before agent restore — the dismiss/reclaim
-        // paths need no seed, and _resumeDeadMint restores the agent
-        // best-effort itself for the XMR-recovery path.
-        if (deadMintStatus !== null) {
-            await this._resumeDeadMint(savedState, deadMintStatus);
-            return;
-        }
-
-        this.agent = getPhantomAgent();
-
-        // Try to restore existing seed from storage using saved publicSpendKey
-        const savedPublicSpendKey = savedState.publicSpendKey;
-        if (savedPublicSpendKey) {
-            console.log('Restoring agent from saved publicSpendKey...');
-            const restored = await this.agent.loadExistingSeed(savedPublicSpendKey);
-            if (!restored) {
-                throw new Error(
-                    'Could not restore swap secret from browser storage. ' +
-                    'You may need to sign the decryption message in your wallet, ' +
-                    'or clear this swap and start fresh.'
-                );
-            }
-            console.log('Agent restored from saved seed');
-        } else {
-            throw new Error(
-                'No publicSpendKey found in saved swap state. ' +
-                'This swap was created before auto-save was enabled. ' +
-                'Please clear this swap and start a new mint.'
-            );
-        }
-
-        switch (this.state) {
-            case 'quote':
-            case 'init':
-                // Swap was initialized but not yet submitted on-chain
-                // Restart from the beginning (need to get quote first)
-                console.log('Restarting mint flow from', this.state, 'state...');
-                await this.getQuote();
-                        await this.initiateOnEVM();
-                await this.notifyLP();
-                await this.waitForLPReady();
-                await this.finalize();
-                break;
-            case 'evm-init':
-                // Transaction to initiate on EVM was started.
-                // If we already have a requestId + txHash, the tx succeeded;
-                // just proceed. Otherwise retry initiation.
-                console.log('Resuming from evm-init state...');
-                if (this.requestId && savedState.txHash) {
-                    console.log('Existing requestId found, skipping re-initiation:', this.requestId);
-                    this.state = 'initiated';
-                    await this.notifyLP();
-                } else {
-                    await this.getQuote();
-                                await this.initiateOnEVM();
-                    await this.notifyLP();
-                }
-                await this.waitForLPReady();
-                await this.finalize();
-                break;
-            case 'initiated':
-            case 'awaiting-lp-key':
-                await this.notifyLP();
-                if (this.state === 'expired') return;
-                await this.waitForLPReady();
-                if (this.state === 'expired') return;
-                await this.finalize();
-                break;
-            case 'lp-ready':
-                // Mint was already READY - check on-chain status and go straight to claim
-                console.log('Resuming from lp-ready, checking on-chain status...');
-                try {
-                    const req = await readHub('getMintRequest', [this.requestId]);
-                    const status = Number(req.status);
-                    console.log(`[Resume] On-chain status: ${status}`);
-                    if (status === 3) {
-                        this.state = 'lp-ready';
-                        console.log('Mint is READY, showing claim button...');
-                        await this.setupClaimButton();
-                        await new Promise((resolve) => {
-                            this.userClaimResolve = resolve;
-                        });
-                        await this.finalize();
-                        return;
-                    } else if (status === 4) {
-                        console.log('Mint already completed on-chain');
-                        const { removeActiveSwap, saveToHistory } = await import('./storage.js?v=3.66');
-                        const { showSuccess, resetMintUI } = await import('./ui.js?v=3.66');
-                        saveToHistory({ ...savedState, status: 'Completed', completedAt: Date.now() });
-                        removeActiveSwap(this.requestId);
-                        showSuccess('Mint Completed', 'This mint was already finalized on-chain.');
-                        resetMintUI();
-                        return;
-                    } else if (status === 5) {
-                        console.log('Mint was cancelled on-chain');
-                        const { removeActiveSwap, saveToHistory } = await import('./storage.js?v=3.66');
-                        const { showError, resetMintUI } = await import('./ui.js?v=3.66');
-                        saveToHistory({ ...savedState, status: 'Cancelled', completedAt: Date.now() });
-                        removeActiveSwap(this.requestId);
-                        showError('Mint Cancelled', 'This mint was cancelled on-chain.');
-                        resetMintUI();
-                        return;
-                    }
-                    // If status is 1 or 2, fall through to deposit flow
-                    console.log(`Status is ${status}, falling through to deposit flow...`);
-                } catch (e) {
-                    throw new Error('Could not check mint status on-chain. Please refresh the page to retry. (' + e.message + ')');
-                }
-                // Fall through to deposit case (only for status 1 or 2)
-            case 'deposit':
-                // Check if we have a valid deposit address, otherwise derive locally
-                if (savedState.depositAddress && savedState.depositAddress.startsWith('4')) {
-                    // Valid Monero address from saved state
-                    this.depositAddress = savedState.depositAddress;
-                    console.log('Restored Monero Deposit Address:', this.depositAddress);
-                } else if (savedState.lpPublicSpendKey && savedState.lpPublicViewKey) {
-                    // Derive from saved LP public keys locally
-                    console.log('Deriving deposit address from saved LP public keys...');
-                    this.depositAddress = await this.agent.deriveSharedMoneroAddress(savedState.lpPublicSpendKey, savedState.lpPublicViewKey);
-                    console.log('Derived Monero Deposit Address:', this.depositAddress);
-                } else {
-                    // Fetch LP keys from contract and derive deposit address
-                    console.log('No deposit info in saved state, fetching LP keys from contract...');
-                    try {
-                        const lpPublicSpendKey = await readHub('lpPublicKeys', [this.requestId]);
-                        const lpPublicViewKey = await readHub('lpPublicViewKeys', [this.requestId]);
-                        if (lpPublicSpendKey && lpPublicSpendKey !== '0x0000000000000000000000000000000000000000000000000000000000000000') {
-                            this.lpPublicSpendKey = lpPublicSpendKey;
-                            this.lpPublicViewKey = lpPublicViewKey;
-                            this.depositAddress = await this.agent.deriveSharedMoneroAddress(lpPublicSpendKey, lpPublicViewKey);
-                            console.log('Derived Monero Deposit Address from contract:', this.depositAddress);
-                            // Save for future resumes
-                            updateSwapState({
-                                requestId: this.requestId,
-                                depositAddress: this.depositAddress,
-                                lpPublicSpendKey: lpPublicSpendKey,
-                                lpPublicViewKey: lpPublicViewKey
-                            });
-                        } else {
-                            throw new Error('LP keys not yet posted on-chain for this mint.');
-                        }
-                    } catch (fetchErr) {
-                        throw new Error('Could not fetch LP keys from contract: ' + fetchErr.message);
-                    }
-                }
-                
-                console.log('Send exactly', this.xmrAmount, 'XMR to this address');
-                
-                // Update state to deposit (not lp-ready) so UI shows deposit info
-                this.state = 'deposit';
-                
-                // Update UI to show deposit address
-                updateSwapState({
-                    requestId: this.requestId,
-                    state: 'deposit',
-                    depositAddress: this.depositAddress,
-                    lpPublicSpendKey: this.lpPublicSpendKey || savedState.lpPublicSpendKey,
-                    lpPublicViewKey: this.lpPublicViewKey || savedState.lpPublicViewKey
-                });
-                
-                // Force UI update by importing and calling showMintDepositInfo
-                const { showMintDepositInfo } = await import('./ui.js?v=3.66');
-                showMintDepositInfo(this.depositAddress, this.xmrAmount);
-                
-                await this.waitForLPReady();
-                await this.finalize();
-                break;
-            case 'lp-verifying':
-                // LP is verifying the XMR deposit, wait for them to call setMintReady
-                console.log('Resuming from lp-verifying state...');
-                console.log('Current state:', {
-                    depositAddress: this.depositAddress,
-                    lpPublicSpendKey: this.lpPublicSpendKey?.slice(0, 20) + '...',
-                    lpPublicViewKey: this.lpPublicViewKey?.slice(0, 20) + '...',
-                    hasAgent: !!this.agent
-                });
-                
-                // If LP keys are missing, fetch them from contract
-                if (!this.lpPublicSpendKey || !this.lpPublicViewKey) {
-                    console.log('LP keys missing, fetching from contract...');
-                    try {
-                        const lpPublicSpendKey = await readHub('lpPublicKeys', [this.requestId]);
-                        const lpPublicViewKey = await readHub('lpPublicViewKeys', [this.requestId]);
-                        
-                        if (lpPublicSpendKey && lpPublicViewKey) {
-                            this.lpPublicSpendKey = lpPublicSpendKey;
-                            this.lpPublicViewKey = lpPublicViewKey;
-                            console.log('LP keys fetched from contract:', {
-                                spendKey: lpPublicSpendKey.slice(0, 20) + '...',
-                                viewKey: lpPublicViewKey.slice(0, 20) + '...'
-                            });
-                        } else {
-                            console.error('LP keys not found on contract!');
-                        }
-                    } catch (e) {
-                        console.error('Failed to fetch LP keys from contract:', e);
-                    }
-                }
-                
-                // If deposit address is missing, re-derive it from LP keys
-                if (!this.depositAddress && this.lpPublicSpendKey && this.lpPublicViewKey) {
-                    console.log('Deposit address missing, re-deriving from LP keys...');
-                    try {
-                        this.depositAddress = await this.agent.deriveSharedMoneroAddress(
-                            this.lpPublicSpendKey,
-                            this.lpPublicViewKey
-                        );
-                        console.log('Deposit address re-derived:', this.depositAddress);
-                        
-                        // Update storage with the deposit address and LP keys
-                        const { updateSwapState } = await import('./storage.js?v=3.66');
-                        updateSwapState({
-                            requestId: this.requestId,
-                            depositAddress: this.depositAddress,
-                            lpPublicSpendKey: this.lpPublicSpendKey,
-                            lpPublicViewKey: this.lpPublicViewKey
-                        });
-                        
-                        // Force UI update to show deposit info
-                        const { showMintDepositInfo } = await import('./ui.js?v=3.66');
-                        showMintDepositInfo(this.depositAddress, this.xmrAmount);
-                        console.log('Deposit info UI updated with address');
-                    } catch (e) {
-                        console.error('Failed to re-derive deposit address:', e);
-                    }
-                }
-                
-                await this.waitForLPReady();
-                await this.finalize();
-                break;
-            case 'lp-ready':
-                // LP has called setMintReady, we can finalize
-                console.log('Resuming from lp-ready state...');
-                await this.finalize();
-                break;
-            case 'finalize':
-                await this.finalize();
-                break;
-            default:
-                throw new Error('Cannot resume from state: ' + this.state);
-        }
-    }
-
-    cleanup() {
-        // Stop all timers
-        stopTimers(this);
-        
-        // Unwatch events
-        this.eventWatchers.forEach(unwatch => unwatch());
-        this.eventWatchers = [];
-    }
-}
+    /** Internal finalize implementation — calls revealSecret (stores secret on-chain with
+     * minimal revert surface), then
