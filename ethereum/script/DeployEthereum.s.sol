@@ -243,8 +243,13 @@ contract DeployEthereum is VanityWsxmrDeployer {
             }
         }
 
+        // Oracle-slot initialization is linear in the number of newly reserved
+        // slots. Chunk the expansion because a direct 1 -> 1024 expansion can
+        // exceed per-transaction gas caps on low-cost chains such as Base.
+        IUniswapV3Pool(pool).increaseObservationCardinalityNext(256);
+        IUniswapV3Pool(pool).increaseObservationCardinalityNext(512);
         IUniswapV3Pool(pool).increaseObservationCardinalityNext(1024);
-        console.log("Observation cardinality bumped to 1024");
+        console.log("Observation cardinality bumped to 1024 in chunks");
 
         // Endogenous market-risk engine. The configured floor is immutable after
         // deployer lock. Zero permanently disables market-priced enforcement, so it

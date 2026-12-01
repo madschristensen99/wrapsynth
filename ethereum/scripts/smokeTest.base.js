@@ -139,7 +139,7 @@ async function main() {
     }
 
     if (process.env.SMOKE_WRITE === 'true') {
-        section('6. Write-path smoke test (1 USDC deposit/withdraw)');
+        section('6. Write-path smoke test (tiny USDC deposit/withdraw)');
         if (!process.env.PRIVATE_KEY) {
             fail('SMOKE_WRITE=true but PRIVATE_KEY missing');
         } else {
@@ -156,24 +156,31 @@ async function main() {
             ], w);
             try {
                 const bal = await usdc.balanceOf(w.address);
-                if (bal.lt(ethers.BigNumber.from(1000000))) {
-                    warn(`wallet ${w.address} has < 1 USDC — skipping write test`);
+                if (bal.isZero()) {
+                    warn(`wallet ${w.address} has no USDC — skipping write test`);
                 } else {
+                    const writeAmount = bal.lt(ethers.BigNumber.from(100000)) ? bal : ethers.BigNumber.from(100000);
+                    const fee = {
+                        maxFeePerGas: ethers.utils.parseUnits('0.02', 'gwei'),
+                        maxPriorityFeePerGas: ethers.utils.parseUnits('0.001', 'gwei'),
+                    };
                     const v = await hubW.getVault(w.address);
                     if (v.lpAddress === ethers.constants.AddressZero) {
-                        await (await hubW.createVault({ gasLimit: 500000 })).wait();
+                        await (await hubW.createVault({ gasLimit: 500000, ...fee })).wait();
                         pass('vault created');
                     } else {
                         pass('vault already exists');
                     }
-                    const oneUsdc = ethers.BigNumber.from(1000000);
-                    await (await usdc.approve(HUB_ADDRESS, oneUsdc)).wait();
-                    await (await hubW.depositCollateral(oneUsdc, { gasLimit: 500000 })).wait();
+                    const before = await hubW.getVault(w.address);
+                    await (await usdc.approve(HUB_ADDRESS, writeAmount, fee)).wait();
+                    await (await hubW.depositCollateral(writeAmount, { gasLimit: 500000, ...fee })).wait();
                     const after = await hubW.getVault(w.address);
-                    after.collateralShares.gte(ethers.BigNumber.from(10).pow(12).mul(1000000))
-                        ? pass('deposit normalized correctly (1 USDC -> 1e18 shares)')
-                        : fail(`shares after deposit: ${after.collateralShares}`);
-                    await (await hubW.withdrawCollateral(after.collateralShares, { gasLimit: 500000 })).wait();
+                    const depositedShares = after.collateralShares.sub(before.collateralShares);
+                    const expectedShares = writeAmount.mul(ethers.BigNumber.from(10).pow(12));
+                    depositedShares.gte(expectedShares)
+                        ? pass(`deposit normalized correctly (${ethers.utils.formatUnits(writeAmount, 6)} USDC)`)
+                        : fail(`shares after deposit: ${depositedShares}, expected at least ${expectedShares}`);
+                    await (await hubW.withdrawCollateral(depositedShares, { gasLimit: 500000, ...fee })).wait();
                     pass('withdrew deposit — write path OK');
                 }
             } catch (e) {
