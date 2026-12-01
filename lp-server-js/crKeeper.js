@@ -43,6 +43,8 @@ export function createCrKeeper(ctx) {
   const FLOOR_PCT = parseFloat(process.env.CR_FLOOR_PCT || '100');
   const KICK_ENABLED = (process.env.CR_KICK_ENABLED || 'false').toLowerCase() === 'true';
   const MAX_KICKS_PER_POLL = parseInt(process.env.CR_MAX_KICKS_PER_POLL || '3', 10);
+  const ORACLE_POKE_ENABLED = (process.env.ORACLE_POKE || '1') !== '0';
+  const ORACLE_POKE_TX_MS = parseInt(process.env.ORACLE_POKE_TX_MS || '300000', 10);
 
   // wsXMR base units = 1e8 per XMR; normalized collateral is always 18-dec.
 
@@ -213,8 +215,49 @@ export function createCrKeeper(ctx) {
     }
   }
 
+  // ─── Oracle-security checkpoint keeper ─────────────────────────────────
+  // Mutating mint/co-LP/debt paths update checkpoints, but price-only security
+  // interruptions need a permissionless poke. To avoid burning gas before any
+  // oracle security exists, only send while measured security is nonzero or a
+  // stored checkpoint still needs resetting. Once seeded, keep poking regularly
+  // so continuity/recovery clocks reflect interruptions rather than silence.
+  let lastOraclePokeAt = 0;
+  let oraclePokeInFlight = false;
+
+  async function maybePokeOracleSecurity(risk) {
+    if (!ORACLE_POKE_ENABLED || oraclePokeInFlight || !risk || typeof hub.pokeOracleSecurity !== 'function') return;
+    const now = Date.now();
+    if (now - lastOraclePokeAt < ORACLE_POKE_TX_MS) return;
+
+    let security = 0n;
+    try { security = BigInt(risk.oracleSecuritySystem || 0); } catch { security = 0n; }
+    const checkpoints = await Promise.all([
+      hub.mintRecoveryStartedAt ? hub.mintRecoveryStartedAt().catch(() => 0n) : Promise.resolve(0n),
+      hub.fullRecoveryStartedAt ? hub.fullRecoveryStartedAt().catch(() => 0n) : Promise.resolve(0n),
+      hub.oracleSecuritySince ? hub.oracleSecuritySince().catch(() => 0n) : Promise.resolve(0n),
+    ]);
+    const checkpointOpen = checkpoints.some(v => BigInt(v || 0) !== 0n);
+    if (security === 0n && !checkpointOpen) return;
+
+    oraclePokeInFlight = true;
+    lastOraclePokeAt = now;
+    try {
+      const nonce = await getNextNonce();
+      const tx = await hub.pokeOracleSecurity({ nonce });
+      console.log(`${LTAG} oracle-security poke tx: ${tx.hash}`);
+      await tx.wait();
+      console.log(`${LTAG} oracle-security poke confirmed`);
+    } catch (e) {
+      resetNonceCache();
+      console.warn(`${LTAG} oracle-security poke failed: ${e.shortMessage || e.message}`);
+    } finally {
+      oraclePokeInFlight = false;
+    }
+  }
+
   async function scan() {
     const risk = await endogenousRisk();
+    await maybePokeOracleSecurity(risk);
     const endogenousActive = Boolean(risk && risk.active);
     let prices = null;
     if (!endogenousActive) {
@@ -374,7 +417,7 @@ export function createCrKeeper(ctx) {
       console.log(`${LTAG} disabled (CR_KEEPER=0)`);
       return;
     }
-    console.log(`${LTAG} started — poll ${POLL_MS / 1000}s | floor ${FLOOR_PCT}% | kick=${KICK_ENABLED ? 'LIVE' : 'shadow'}`);
+    console.log(`${LTAG} started — poll ${POLL_MS / 1000}s | floor ${FLOOR_PCT}% | kick=${KICK_ENABLED ? 'LIVE' : 'shadow'} | oracle-poke=${ORACLE_POKE_ENABLED ? `${ORACLE_POKE_TX_MS / 1000}s` : 'off'}`);
     tick();
     timer = setInterval(tick, POLL_MS);
     if (timer.unref) timer.unref();
