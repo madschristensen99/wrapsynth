@@ -75,6 +75,37 @@ async function queryFilterChunked(contract, filter, fromBlock, toBlock) {
   return events;
 }
 
+// Public Base RPCs intermittently return transient 403/archive errors even for
+// receipt polling immediately after broadcast. tx.wait() treats the first such
+// response as fatal; poll receipts ourselves and retry until the timeout.
+async function waitForReceiptResilient(txHash, label, timeoutMs = 120000) {
+  const deadline = Date.now() + timeoutMs;
+  let lastErr = null;
+  while (Date.now() < deadline) {
+    try {
+      const receipt = await withTimeout(
+        provider.getTransactionReceipt(txHash),
+        15000,
+        `${label} receipt poll`
+      );
+      if (receipt) {
+        if (receipt.status === 0) {
+          const err = new Error(`${label} reverted in block ${receipt.blockNumber}`);
+          err.receipt = receipt;
+          throw err;
+        }
+        return receipt;
+      }
+    } catch (err) {
+      if (err.receipt) throw err;
+      lastErr = err;
+    }
+    await new Promise(r => setTimeout(r, 1500));
+  }
+  const suffix = lastErr ? `; last RPC error: ${lastErr.message}` : '';
+  throw new Error(`${label} confirmation timed out after ${timeoutMs}ms${suffix}`);
+}
+
 // ─── Burn Secret Persistence ─────────────────────────────────────────────────
 
 function loadBurnSecrets() {
@@ -396,7 +427,7 @@ async function processPropose(reqIdHex, customKeys = {}) {
   }
   if (!tx) throw lastProposeErr || new Error('proposeHash broadcast failed');
   console.log(`[${CHAIN}][Burn] proposeHash tx: ${tx.hash}`);
-  const receipt = await withTimeout(tx.wait(), 120000, 'proposeHash confirmation');
+  const receipt = await waitForReceiptResilient(tx.hash, 'proposeHash confirmation', 120000);
   console.log(`[${CHAIN}][Burn] proposeHash confirmed in block ${receipt.blockNumber}`);
 
   burn.state = 'proposed';
@@ -496,7 +527,7 @@ async function processFinalize(reqIdHex) {
     console.log(`[${CHAIN}][Burn] Calling revealBurnSecret(${reqIdHex}, ...) nonce: ${revealNonce}`);
     const revealTx = await hubContract.revealBurnSecret(reqIdHex, burn.secret, { nonce: revealNonce });
     console.log(`[${CHAIN}][Burn] revealBurnSecret tx: ${revealTx.hash}`);
-    const revealReceipt = await revealTx.wait();
+    const revealReceipt = await waitForReceiptResilient(revealTx.hash, 'revealBurnSecret confirmation', 120000);
     console.log(`[${CHAIN}][Burn] revealBurnSecret confirmed in block ${revealReceipt.blockNumber}`);
     burn.state = 'revealed';
   } else {
@@ -510,7 +541,7 @@ async function processFinalize(reqIdHex) {
   const tx = await hubContract.settleBurn(reqIdHex, { nonce: settleNonce });
 
   console.log(`[${CHAIN}][Burn] settleBurn tx: ${tx.hash}`);
-  const receipt = await tx.wait();
+  const receipt = await waitForReceiptResilient(tx.hash, 'settleBurn confirmation', 120000);
   console.log(`[${CHAIN}][Burn] settleBurn confirmed in block ${receipt.blockNumber}`);
 
   burn.state = 'finalized';

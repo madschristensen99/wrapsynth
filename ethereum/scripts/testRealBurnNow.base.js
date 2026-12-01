@@ -98,15 +98,27 @@ async function main() {
 
     console.log('\nStep 2: waiting for LP daemon proposeHash');
     let req = await hub.getBurnRequest(requestId);
-    const proposeDeadline = Date.now() + 5 * 60 * 1000;
+    const proposeDeadline = Date.now() + Number(process.env.REAL_BURN_PROPOSE_TIMEOUT_MS || 15 * 60 * 1000);
     while (Number(req.status) < 2 && Date.now() < proposeDeadline) {
         await sleep(5000);
         req = await hub.getBurnRequest(requestId);
     }
-    if (Number(req.status) < 2) throw new Error('LP daemon did not propose burn within 5 minutes');
+    if (Number(req.status) < 2) throw new Error('LP daemon did not propose burn within the configured timeout');
     console.log('  status:', BURN_STATUS[Number(req.status)]);
 
-    const events = await hub.queryFilter(hub.filters.HashProposed(requestId), requestReceipt.blockNumber, 'latest');
+    // Query backwards in small chunks. A single requestBlock→latest getLogs call
+    // intermittently times out on public Base RPCs even when the range is small.
+    const filter = hub.filters.HashProposed(requestId);
+    const latestBlock = await provider.getBlockNumber();
+    let events = [];
+    for (let end = latestBlock; end >= requestReceipt.blockNumber && !events.length; end -= 400) {
+        const start = Math.max(requestReceipt.blockNumber, end - 399);
+        try {
+            events = await hub.queryFilter(filter, start, end);
+        } catch (err) {
+            console.log(`  event scan ${start}-${end} error: ${err.message}`);
+        }
+    }
     if (!events.length) throw new Error('HashProposed event not found');
     const lpPublicSpendKey = events[events.length - 1].args.lpPublicSpendKey;
     const { computeBurnAddress } = await import('../../lp-server-js/moneroCrypto.js');
