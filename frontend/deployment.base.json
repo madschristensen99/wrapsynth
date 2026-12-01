@@ -1,12 +1,12 @@
 {
   "network": "base",
   "chainId": 8453,
-  "deploymentDate": "2026-12-01T17:21:22.555Z",
+  "deploymentDate": "2026-12-01T22:43:00.252Z",
   "oracleFree": true,
   "thirdPartyOracleFree": true,
   "riskModel": "endogenous-multi-window-twap-gated-cdp",
   "endogenousRisk": {
-    "pool": "0xd6E162681CD52f82a1a849d96e15E38C23B1beF5",
+    "pool": "0xd8e37d6b1e0E252A958B37aC3fa5534E06Ca5F43",
     "minLiquidity": "1000000000",
     "minDepthValue": "1000000000000000000000",
     "windowsSeconds": [
@@ -16,23 +16,19 @@
     ],
     "mintRatioPercent": 150,
     "liquidationRatioPercent": 120,
-    "coLPLiquidityTreatment": "bounded-oracle-eligible-credit-with-direct-liquidity-requirement",
+    "coLPLiquidityTreatment": "uniform-canonical-protocol-liquidity",
     "currentLiquidityCap": true,
     "oracleSecurityModel": {
-      "assumedHonestDirectBps": "8000",
-      "dolWsxmrWeightBps": "9000",
-      "coLPCollateralWeightBps": "3000",
-      "coLPWsxmrWeightBps": "5000",
+      "canonicalLiquidityHaircutBps": "5000",
       "stressRatioBps": "20000",
       "stressSqrtMinusOneBps": "4142",
-      "mintSecurityMultipleBps": "1000",
-      "fullSecurityMultipleBps": "1500",
+      "activationSecurityMultipleBps": "1000",
       "vaultSecurityMultipleBps": "1000",
       "excessSecurityMultipleBps": "2500"
     }
   },
   "deploymentFloors": {
-    "minThreshold": "579000000000000000000",
+    "minThreshold": "583500000000000000000",
     "kickBondMin": "50000000000000000000",
     "bootstrapGlobalDebtCap": "1000000000",
     "bootstrapVaultDebtCap": "500000000"
@@ -44,30 +40,30 @@
   },
   "collateralKey": "usdc",
   "collateralAddress": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
-  "wsXMR": "0xb00FEe4c1E8aa3250479d88bFc2d33a4C550E9D9",
+  "wsXMR": "0xB00f46594DC9897fFA83784a7F92519BED945991",
   "wsXMRCreate2": {
-    "deployer": "0x269b0a08C9bb9F80D74D6d499420Fb302a38fbbe",
-    "salt": "26043",
+    "deployer": "0x5171B10Eb3B139BeB8c089d5126ceB62ec0ac4E0",
+    "salt": "5894",
     "vanityPrefix": "0xB00F",
-    "initialPriceUsd": "386"
+    "initialPriceUsd": "389"
   },
-  "wsXmrHub": "0x2498a91236172b5BF21F13DD03BA05EB6E71e24D",
-  "liquidityRouter": "0xbFf2a52A0267a983ece9D765DCe99d5eaAdcC927",
-  "pool": "0xd6E162681CD52f82a1a849d96e15E38C23B1beF5",
+  "wsXmrHub": "0x85f333e807aE2af45fC3BDa794a64fc64ca0aE73",
+  "liquidityRouter": "0xc42864f79fbAe04B291bB2E2153c3B6Ba2A15578",
+  "pool": "0xd8e37d6b1e0E252A958B37aC3fa5534E06Ca5F43",
   "facets": {
-    "VaultFacet": "0xF3a13152Cf25A3043Ec4B47F41FE9B807Acd552e",
-    "MintFacet": "0x3A85D4E087785C96B58df92A40A2871c21433064",
-    "BurnFacet": "0xeacf0bb7c761DBF7F28E08310eaE63f725EddA77",
-    "BurnSettlementFacet": "0x577B42FC4FCBcCE799de1FB8c40592DE15Ac100a",
-    "LiquidationAuctionFacet": "0xfeB574473a45CBAe296160AC9274932147da7507",
-    "CoLPFacet": "0x876c7236117C8791Ce23c0266f2FD40a9432A130",
-    "OracleLPFacet": "0x7FDE09D178EF9adE4d79c861D238dd94310ab8c9",
-    "VaultViewFacet": "0x907D0be53e0b478Dc5De244f79C565C9D339b65B",
-    "MintViewFacet": "0x865D821AbAD609ed48bc9DDf15Be0f49a6c460b5",
-    "CoLPPositionFacet": "0x37F130fACb0110AB0B7eFd0c790930FA34C16B17",
-    "CoLPRequestFacet": "0xb42dAF7120B915F69594476B1c718F96640b2555",
-    "LiquidationBackstopFacet": "0xCA80A7d17718c075dbbd35f2fFA1474afe53E189",
-    "LiquidationKickFacet": "0x319dFB1371F3EA453E020898c4FDF533908fedB2"
+    "VaultFacet": "0x38BdD610fD89092dDAEfCC826c2125F261beB48A",
+    "MintFacet": "0x47a72dAe8DAD836641b8Eb89B52F2D622DBe2566",
+    "BurnFacet": "0x54650Fba403b1fe8b45D7bd837E93d1999C1B768",
+    "BurnSettlementFacet": "0xE0529Bf0134b8FaEA2D5D501754255198d70ba2A",
+    "LiquidationAuctionFacet": "0x8375FFB06D339cE1dDdA3dD71D9a56B3057Cbe9f",
+    "CoLPFacet": "0xad4d1c40025725E56B615251Bd868d30DC7A43ee",
+    "OracleLPFacet": "0x553176BDD67589Fdced9Af860d664F5d8894A9B6",
+    "VaultViewFacet": "0x8b0520898691F49aaFAd1Eb10e5CE7f79518cDC1",
+    "MintViewFacet": "0xf0ba1549f7B4fd2aCaF847e0499362b7Ae8F0Bfc",
+    "CoLPPositionFacet": "0x2d2600061770E5f0153d04C9c8fb06d8cD0a1185",
+    "CoLPRequestFacet": "0x0F7d04A581F4002A73Cf57E0D451448BD7D20116",
+    "LiquidationBackstopFacet": "0x896De30b893ec3Ced4f1D92f6903b74eb5D7fAB7",
+    "LiquidationKickFacet": "0x8B53747a3baA98C2cFdA8006FA41a2564399091E"
   },
   "deployer": "0x492c0b9F298cC49FE2644a2EBc6eA8dF848c72FB",
   "explorer": "https://basescan.org",
@@ -98,6 +94,14 @@
       "LiquidationKickFacet",
       "liquidityRouter"
     ],
-    "verifiedAt": "2026-12-01T17:27:38.318Z"
+    "verifiedAt": "2026-12-01T22:51:41.940Z"
+  },
+  "facetRepair": {
+    "BurnFacet": {
+      "previous": "0x4954a35fa797114d3c7F883AB56cFb8e5D172cd8",
+      "current": "0x54650Fba403b1fe8b45D7bd837E93d1999C1B768",
+      "reason": "initial broadcast used a stale BurnFacet bytecode artifact; corrected facet redeployed and selectors migrated before beta use",
+      "replacedAt": "2026-12-01T22:51:24.316Z"
+    }
   }
 }

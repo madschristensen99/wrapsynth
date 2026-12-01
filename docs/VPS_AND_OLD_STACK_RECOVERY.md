@@ -18,14 +18,25 @@ This note supersedes the older “new oracle-free stack” references below for 
 
 ### Active beta deployment (current VPS target)
 
-- wsXMR `0xb00FEe4c1E8aa3250479d88bFc2d33a4C550E9D9`
-- wsXmrHub `0x2498a91236172b5BF21F13DD03BA05EB6E71e24D`
-- LiquidityRouter `0xbFf2a52A0267a983ece9D765DCe99d5eaAdcC927`
-- wsXMR/USDC pool `0xd6E162681CD52f82a1a849d96e15E38C23B1beF5`
+This is the 2026-12-01 simplified-canonical-liquidity beta redeployment:
+
+- wsXMR `0xB00f46594DC9897fFA83784a7F92519BED945991`
+- wsXmrHub `0x85f333e807aE2af45fC3BDa794a64fc64ca0aE73`
+- LiquidityRouter `0xc42864f79fbAe04B291bB2E2153c3B6Ba2A15578`
+- wsXMR/USDC pool `0xd8e37d6b1e0E252A958B37aC3fa5534E06Ca5F43`
+- BurnFacet `0x54650Fba403b1fe8b45D7bd837E93d1999C1B768`
 - Collateral: native Base USDC `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`
 - Deployment is still beta/admin-upgradable (`SKIP_FINAL_LOCK=true`). Do not describe it as finalized or permissionless production infrastructure.
 
-The active VPS daemon `/root/wrapsynth-lp-of/` now reads `/root/frontend/deployment.base.json` pointing to this beta deployment. Base mint/burn secrets are separated into `lp-secrets-base-beta.json` and `lp-burn-secrets-base-beta.json` so beta operation does not scan alpha closeout state. `peg-base-usdc` tracks the beta USDC pool; the older `peg-base` cbBTC bot must remain stopped.
+The active VPS daemon `/root/wrapsynth-lp-of/` reads `/root/frontend/deployment.base.json` pointing to this beta deployment. Base mint/burn secrets are separated into `lp-secrets-base-beta.json` and `lp-burn-secrets-base-beta.json` so beta operation does not scan alpha closeout state. `peg-base-usdc` tracks the beta USDC pool; the older `peg-base` cbBTC bot must remain stopped.
+
+The immediately previous beta-v1 deployment is legacy, not active:
+
+- wsXMR `0xb00FEe4c1E8aa3250479d88bFc2d33a4C550E9D9`
+- wsXmrHub `0x2498a91236172b5BF21F13DD03BA05EB6E71e24D`
+- local backup: `ethereum/deployments/base-beta-v1-deployment.json`
+
+Residual beta-v1 supply/backing must not be impaired while external holders remain.
 
 ### Closed alpha deployment (do not serve as active)
 
