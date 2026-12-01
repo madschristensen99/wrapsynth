@@ -11,6 +11,46 @@ they still hold real funds.
 > and operational notes as point-in-time recovery information, not current
 > production deployment documentation.
 
+
+## 2026-12-01 Base alpha → beta migration state
+
+This note supersedes the older “new oracle-free stack” references below for active Base operations.
+
+### Active beta deployment (current VPS target)
+
+- wsXMR `0xb00FEe4c1E8aa3250479d88bFc2d33a4C550E9D9`
+- wsXmrHub `0x2498a91236172b5BF21F13DD03BA05EB6E71e24D`
+- LiquidityRouter `0xbFf2a52A0267a983ece9D765DCe99d5eaAdcC927`
+- wsXMR/USDC pool `0xd6E162681CD52f82a1a849d96e15E38C23B1beF5`
+- Collateral: native Base USDC `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`
+- Deployment is still beta/admin-upgradable (`SKIP_FINAL_LOCK=true`). Do not describe it as finalized or permissionless production infrastructure.
+
+The active VPS daemon `/root/wrapsynth-lp-of/` now reads `/root/frontend/deployment.base.json` pointing to this beta deployment. Base mint/burn secrets are separated into `lp-secrets-base-beta.json` and `lp-burn-secrets-base-beta.json` so beta operation does not scan alpha closeout state. `peg-base-usdc` tracks the beta USDC pool; the older `peg-base` cbBTC bot must remain stopped.
+
+### Closed alpha deployment (do not serve as active)
+
+- alpha wsXMR `0xb00FC49Ce82c5972B2e14AB5D1aa15d9cb2f6499`
+- alpha hub `0xD548A16D3FE28D5Ed4776779DAAc6eBebEf5F5Dd`
+- alpha manifest backup on VPS: `/root/frontend/deployment.base.alpha-closeout.json`
+- local manifest: `ethereum/deployments/base-alpha-deployment.json`
+
+Alpha closeout already executed:
+
+- bootstrap minting paused with `setBootstrapDebtCaps(0,0)` tx `0x9b1534d490001dbca5b738a9b97c08401799df776549fa663c916ed120f9dc04`
+- co-LP positions `6710694`, `6713955`, and `6713879` were unwound
+- deployer/operator alpha wsXMR balance is zero
+- operator burn of `0.03459102` alpha wsXMR completed; real XMR burn tx `f57e865c21bb2e5f445811f2ea557d3fb0f72e0145bf4b7b78377c768504d5c4`
+- burn-shared XMR recovery swept `0.03456044` XMR back to the LP wallet in tx `116e553697d950ad29ea4164e82129be14a0a7f67dc0d86f33fbca15d5ff0472`
+- excess alpha collateral withdrawal tx `0x24382efb1e38d9805ccd6a39df0d1a4fbd9266f9babdbaf0f828eff9d389fc8b`
+
+Residual alpha supply is `0.00783334` wsXMR and cannot be force-burned by the operator:
+
+- `0.004975` wsXMR in external wallet `0xDFdC570ec0586D5c00735a2277c21Dcc254B3917`
+- `0.00285519` wsXMR in the alpha hub, mostly external pending returns (`0.00260519`)
+- `0.00000315` wsXMR dust in the alpha pool
+
+Approximately `8.148022` USDC-equivalent collateral remains in the alpha vault as static-floor backing for that residual. Do not withdraw it unless the residual supply is burned or the owner explicitly accepts impairing redemption backing. The LP Monero wallet must also retain enough XMR inventory for the residual alpha backing in addition to beta inventory.
+
 ## VPS access
 
 - Host: `root@76.13.98.87` (`srv1290621.hstgr.cloud`, Hostinger, AlmaLinux 10)
@@ -24,16 +64,15 @@ pm2 (saved in `/root/.pm2/dump.pm2`):
 
 | process | dir | port | purpose |
 |---|---|---|---|
-| `wrapsynth-lp` | `/root/wrapsynth-lp-of/` | 3001 | LP server, **base + bnb** |
-| `peg-base` | `/root/wrapsynth-lp-of/` | — | wsXMR/cbBTC peg bot (SwapRouter02) |
-| `peg-bnb` | `/root/wrapsynth-lp-of/` | — | wsXMR/QQQB peg bot (PCS SmartRouter) |
+| `wrapsynth-lp` | `/root/wrapsynth-lp-of/` | headless | LP daemon, **Base beta only** |
+| `peg-base-usdc` | `/root/wrapsynth-lp-of/` | — | wsXMR/USDC beta pool tracker |
+| `peg-base` | `/root/wrapsynth-lp-of/` | — | stopped; old cbBTC deployment only |
+| `peg-bnb` | `/root/wrapsynth-lp-of/` | — | stopped; old BNB deployment only |
 | `xmr-wallet-rpc` | `/root/wrapsynth-lp/monero-wallets` | 18082 | main Monero wallet RPC |
 
 - New code: `/root/wrapsynth-lp-of/` (synced from `lp-server-js/` in this repo)
-- Manifests the server reads: `/root/frontend/deployment.base.json` +
-  `/root/frontend/deployment.bnb.json` (both NEW oracle-free deployments)
-- `chains.json` in the new dir lists **base + bnb** — robinhood is ditched from
-  active ops; its manifest still exists in `/root/frontend/` for recovery only.
+- Active manifest: `/root/frontend/deployment.base.json` (Base beta)
+- Alpha closeout manifest backup: `/root/frontend/deployment.base.alpha-closeout.json`
 - Deposit-scan wallet-rpc auto-spawns on :18083 from `DEPOSIT_WALLET_DIR`.
 
 ## Old stack — preserved, NOT deleted
