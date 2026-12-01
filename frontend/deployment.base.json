@@ -1,14 +1,14 @@
 {
   "network": "base",
   "chainId": 8453,
-  "deploymentDate": "2026-12-01T01:21:46.574Z",
+  "deploymentDate": "2026-12-01T17:21:22.555Z",
   "oracleFree": true,
   "thirdPartyOracleFree": true,
   "riskModel": "endogenous-multi-window-twap-gated-cdp",
   "endogenousRisk": {
-    "pool": "0x050c1C6A49c5CaC5624b2dF96A92152517564E54",
+    "pool": "0xd6E162681CD52f82a1a849d96e15E38C23B1beF5",
     "minLiquidity": "1000000000",
-    "minDepthValue": "10000000000000000000000",
+    "minDepthValue": "1000000000000000000000",
     "windowsSeconds": [
       7200,
       21600,
@@ -17,40 +17,57 @@
     "mintRatioPercent": 150,
     "liquidationRatioPercent": 120,
     "coLPLiquidityTreatment": "bounded-oracle-eligible-credit-with-direct-liquidity-requirement",
-    "currentLiquidityCap": true
+    "currentLiquidityCap": true,
+    "oracleSecurityModel": {
+      "assumedHonestDirectBps": "8000",
+      "dolWsxmrWeightBps": "9000",
+      "coLPCollateralWeightBps": "3000",
+      "coLPWsxmrWeightBps": "5000",
+      "stressRatioBps": "20000",
+      "stressSqrtMinusOneBps": "4142",
+      "mintSecurityMultipleBps": "1000",
+      "fullSecurityMultipleBps": "1500",
+      "vaultSecurityMultipleBps": "1000",
+      "excessSecurityMultipleBps": "2500"
+    }
   },
   "deploymentFloors": {
-    "minThreshold": "960000000000000000000",
+    "minThreshold": "579000000000000000000",
     "kickBondMin": "50000000000000000000",
-    "bootstrapGlobalDebtCap": "500000000",
-    "bootstrapVaultDebtCap": "100000000"
+    "bootstrapGlobalDebtCap": "1000000000",
+    "bootstrapVaultDebtCap": "500000000"
+  },
+  "adminControl": {
+    "finalLockSkipped": true,
+    "deployerOperationsLocked": false,
+    "disclosure": "BETA: deployer powers intentionally remain unlocked; deployment is admin-upgradable."
   },
   "collateralKey": "usdc",
   "collateralAddress": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
-  "wsXMR": "0xb00FC49Ce82c5972B2e14AB5D1aa15d9cb2f6499",
+  "wsXMR": "0xb00FEe4c1E8aa3250479d88bFc2d33a4C550E9D9",
   "wsXMRCreate2": {
-    "deployer": "0xcCE3FF95b761C1A90E6515cE8B4E9Fb811524F7C",
-    "salt": "119421",
+    "deployer": "0x269b0a08C9bb9F80D74D6d499420Fb302a38fbbe",
+    "salt": "26043",
     "vanityPrefix": "0xB00F",
-    "initialPriceUsd": "393"
+    "initialPriceUsd": "386"
   },
-  "wsXmrHub": "0xD548A16D3FE28D5Ed4776779DAAc6eBebEf5F5Dd",
-  "liquidityRouter": "0x7497610721E8c4b5de9ef2767dCcDc077Eb4F1Ce",
-  "pool": "0x050c1C6A49c5CaC5624b2dF96A92152517564E54",
+  "wsXmrHub": "0x2498a91236172b5BF21F13DD03BA05EB6E71e24D",
+  "liquidityRouter": "0xbFf2a52A0267a983ece9D765DCe99d5eaAdcC927",
+  "pool": "0xd6E162681CD52f82a1a849d96e15E38C23B1beF5",
   "facets": {
-    "VaultFacet": "0xaBA0A1190dEdDA68e17768399F5137327cadab25",
-    "MintFacet": "0x644C88feFd932E508Da03F14fE626d5536bD6Fba",
-    "BurnFacet": "0x6866bace0D1e8107d40083aa28A629E433A78B1B",
-    "BurnSettlementFacet": "0xdF0D3A8B02C8888126F8785B27bc6c5333fB9dee",
-    "LiquidationAuctionFacet": "0x9A887e8743791361ec14D5f65f0f43cA7Cd32D3E",
-    "CoLPFacet": "0xc32bB51F050E44D681BcA47eCa218e9c27724c08",
-    "OracleLPFacet": "0x8b2fdd6Cb130b7FFC646e1E39Df1c8FdBF2E3E55",
-    "VaultViewFacet": "0xBC0A8792aD47eFe67b9A5e9a6C8d1Ff78Ad6d921",
-    "MintViewFacet": "0x3b451aD255cF268Cf93a12A0889c113AB7042c61",
-    "CoLPPositionFacet": "0xc669eE03731728728B2AFc6180d174e12519035C",
-    "CoLPRequestFacet": "0x1b9Dc40C6D0871c3d98EC55C25A9C95A2C955B51",
-    "LiquidationBackstopFacet": "0x84b981F842f2103A9D4d28B3851F2Cbb35EEe133",
-    "LiquidationKickFacet": "0xf192Ff4294396e07F10561c6a77E6b66594D0AE6"
+    "VaultFacet": "0xF3a13152Cf25A3043Ec4B47F41FE9B807Acd552e",
+    "MintFacet": "0x3A85D4E087785C96B58df92A40A2871c21433064",
+    "BurnFacet": "0xeacf0bb7c761DBF7F28E08310eaE63f725EddA77",
+    "BurnSettlementFacet": "0x577B42FC4FCBcCE799de1FB8c40592DE15Ac100a",
+    "LiquidationAuctionFacet": "0xfeB574473a45CBAe296160AC9274932147da7507",
+    "CoLPFacet": "0x876c7236117C8791Ce23c0266f2FD40a9432A130",
+    "OracleLPFacet": "0x7FDE09D178EF9adE4d79c861D238dd94310ab8c9",
+    "VaultViewFacet": "0x907D0be53e0b478Dc5De244f79C565C9D339b65B",
+    "MintViewFacet": "0x865D821AbAD609ed48bc9DDf15Be0f49a6c460b5",
+    "CoLPPositionFacet": "0x37F130fACb0110AB0B7eFd0c790930FA34C16B17",
+    "CoLPRequestFacet": "0xb42dAF7120B915F69594476B1c718F96640b2555",
+    "LiquidationBackstopFacet": "0xCA80A7d17718c075dbbd35f2fFA1474afe53E189",
+    "LiquidationKickFacet": "0x319dFB1371F3EA453E020898c4FDF533908fedB2"
   },
   "deployer": "0x492c0b9F298cC49FE2644a2EBc6eA8dF848c72FB",
   "explorer": "https://basescan.org",
@@ -63,10 +80,9 @@
   "verification": {
     "status": "verified",
     "verifiedContracts": [
+      "wsXMRCreate2Deployer",
       "wsXMR",
       "wsXmrHub",
-      "liquidityRouter",
-      "wsXMRCreate2Deployer",
       "VaultFacet",
       "MintFacet",
       "BurnFacet",
@@ -79,8 +95,9 @@
       "CoLPPositionFacet",
       "CoLPRequestFacet",
       "LiquidationBackstopFacet",
-      "LiquidationKickFacet"
-    ]
-  },
-  "deployedAtBlock": 64487132
+      "LiquidationKickFacet",
+      "liquidityRouter"
+    ],
+    "verifiedAt": "2026-12-01T17:27:38.318Z"
+  }
 }
