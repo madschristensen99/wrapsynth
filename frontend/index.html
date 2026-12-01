@@ -75,6 +75,10 @@
   h1 .o{color:var(--xmr)}h1 .t{color:var(--teal)}
   .lede{margin-top:22px;font-size:clamp(16px,2vw,18.5px);color:var(--muted);max-width:60ch;line-height:1.6}
   .lede b{color:var(--fg);font-weight:500}
+  .beta-note{margin-top:24px;max-width:720px;padding:13px 16px;border-radius:12px;
+    border:1px solid rgba(255,217,94,.35);background:rgba(255,217,94,.09);color:var(--amber);
+    font-size:13.5px;line-height:1.55}
+  .beta-note b{color:var(--fg)}
   .hero-ctas{display:flex;gap:13px;margin-top:34px;flex-wrap:wrap}
   .btn{font-family:'Plus Jakarta Sans';font-weight:600;font-size:15px;text-decoration:none;
     display:inline-flex;align-items:center;gap:8px;padding:13px 22px;border-radius:12px;
@@ -457,6 +461,7 @@
     <h1 class="rv r1">Bring <span class="o">Monero</span> to <span class="t">DeFi</span><br>with atomic redemption</h1>
     <p class="lede rv r2">Permissionless synthetic XMR with atomic issuance and redemption. Mint and redeem <b>wsXMR</b>
       through key-reveal swaps backed by LP-custodied XMR and market-priced collateral insurance — no trusted third-party price oracle.</p>
+    <div class="beta-note rv r3"><b>Capped Base beta.</b> Bootstrap debt caps are 5 wsXMR globally and 1 wsXMR per vault. The current deployment is admin-upgradable, oracle security is still bootstrapping, and LP-custodied XMR backing is beta-operated. Use small amounts only.</div>
     <div class="hero-ctas rv r3">
       <a class="btn btn-primary" href="app.html">Launch app →</a>
       <a class="btn btn-ghost" href="#features">How it works</a>

@@ -61,7 +61,25 @@
   "uniSwapRouter": "0x2626664c2603336E57B271c5C0b26F421741e481",
   "uniV3QuoterV2": "0x3d4e44Eb1374240CE5F1B871ab261CD16335B76a",
   "verification": {
-    "status": "pending",
-    "verifiedContracts": []
+    "status": "verified",
+    "verifiedContracts": [
+      "wsXMR",
+      "wsXmrHub",
+      "liquidityRouter",
+      "wsXMRCreate2Deployer",
+      "VaultFacet",
+      "MintFacet",
+      "BurnFacet",
+      "BurnSettlementFacet",
+      "LiquidationAuctionFacet",
+      "CoLPFacet",
+      "OracleLPFacet",
+      "VaultViewFacet",
+      "MintViewFacet",
+      "CoLPPositionFacet",
+      "CoLPRequestFacet",
+      "LiquidationBackstopFacet",
+      "LiquidationKickFacet"
+    ]
   }
 }
