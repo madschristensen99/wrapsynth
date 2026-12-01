@@ -4,7 +4,9 @@
  *
  * Usage: node scripts/mineVanitySalt.js <create2Deployer> <initCodeHash> [hexPrefix]
  * Prints the first decimal salt whose deployed address starts with the prefix
- * (default b00f). The deploy script validates the resulting address on-chain.
+ * (default b00f), prefixed with `salt:` so forge ffi cannot misinterpret an
+ * all-hex-looking decimal stdout string as hex bytes. The deploy script validates
+ * the resulting address on-chain.
  */
 const ethers = require('ethers');
 
@@ -31,7 +33,7 @@ for (let i = 0; i < maxIterations; i++) {
   const hash = ethers.utils.keccak256(preimage).slice(2);
   const addr = hash.slice(-40);
   if (addr.startsWith(prefix)) {
-    process.stdout.write(String(i) + '\n');
+    process.stdout.write('salt:' + String(i) + '\n');
     process.exit(0);
   }
 }

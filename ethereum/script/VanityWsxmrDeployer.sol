@@ -24,7 +24,19 @@ abstract contract VanityWsxmrDeployer is Script {
         inputs[4] = "b00f";
 
         bytes memory res = vm.ffi(inputs);
-        uint256 saltUint = vm.parseUint(_trimVanity(string(res)));
+        string memory saltText = _trimVanity(string(res));
+        bytes memory saltBytes = bytes(saltText);
+        require(saltBytes.length > 5, "empty vanity salt output");
+        require(
+            saltBytes[0] == "s" && saltBytes[1] == "a" && saltBytes[2] == "l" && saltBytes[3] == "t"
+                && saltBytes[4] == ":",
+            "invalid vanity salt output"
+        );
+        bytes memory decimalSalt = new bytes(saltBytes.length - 5);
+        for (uint256 i = 5; i < saltBytes.length; i++) {
+            decimalSalt[i - 5] = saltBytes[i];
+        }
+        uint256 saltUint = vm.parseUint(string(decimalSalt));
         bytes32 salt = bytes32(saltUint);
 
         address predicted = create2Deployer.computeAddress(salt, bytecode);
