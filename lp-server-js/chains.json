@@ -22,11 +22,11 @@
       "manifest": "../frontend/deployment.base.json",
       "rpcEnv": "BASE_RPC_URLS",
       "rpcUrls": [
-        "https://base.gateway.tenderly.co",
-        "https://base.drpc.org",
-        "https://mainnet.base.org"
+        "https://base-rpc.publicnode.com",
+        "https://mainnet.base.org",
+        "https://base.drpc.org"
       ],
-      "logChunkSize": 10,
+      "logChunkSize": 100,
       "secretsFile": "lp-secrets-base-beta.json",
       "burnSecretsFile": "lp-burn-secrets-base-beta.json"
     },

@@ -103,5 +103,6 @@
       "reason": "initial broadcast used a stale BurnFacet bytecode artifact; corrected facet redeployed and selectors migrated before beta use",
       "replacedAt": "2026-12-01T22:51:24.316Z"
     }
-  }
+  },
+  "deployedAtBlock": 64870692
 }
