@@ -1846,6 +1846,37 @@ async function startupRecoverCoLP(ctx) {
     console.warn('[Startup] Could not spawn deposit wallet-rpc — daemon-scan fallback will be used:', err.message);
   }
 
+  // Spawn dedicated sweep wallet-rpc — hosts ONLY temporary spend-enabled
+  // recovery wallets. This isolates slow generate_from_keys/refresh/sweep_all
+  // operations from the main LP wallet used for burn payouts.
+  const SWEEP_RPC_PORT = process.env.SWEEP_WALLET_RPC_PORT || '18084';
+  const SWEEP_WALLET_DIR = process.env.SWEEP_WALLET_DIR || path.join(__dirname, 'monero-wallets-sweep');
+  try {
+    fs.mkdirSync(SWEEP_WALLET_DIR, { recursive: true });
+    const sweepRpcLog = fs.openSync(path.join(__dirname, 'monero-wallet-rpc-sweep.log'), 'a');
+    const sweepDaemonAddr = process.env.MONERO_DAEMON_ADDRESS || '127.0.0.1:18081';
+    const sweepDaemonSsl = process.env.MONERO_DAEMON_SSL || null;
+    const sweepDaemonSslArgs = sweepDaemonSsl ? ['--daemon-ssl', sweepDaemonSsl] : [];
+    const sweepAllowAnyCertArgs = process.env.MONERO_DAEMON_SSL_ALLOW_ANY_CERT === 'true' ? ['--daemon-ssl-allow-any-cert'] : [];
+    const sweepDaemonIsLocal = /^(127\.0\.0\.1|localhost)(:|$)/.test(sweepDaemonAddr);
+    const sweepTrustedDaemonArgs = sweepDaemonIsLocal ? ['--trusted-daemon'] : [];
+    const sweepRpcProc = spawn('monero-wallet-rpc', [
+      '--wallet-dir', SWEEP_WALLET_DIR,
+      '--rpc-bind-port', String(SWEEP_RPC_PORT),
+      '--rpc-bind-ip', '127.0.0.1',
+      '--daemon-address', sweepDaemonAddr,
+      ...sweepTrustedDaemonArgs,
+      ...sweepDaemonSslArgs,
+      ...sweepAllowAnyCertArgs,
+      '--disable-rpc-login',
+      '--non-interactive',
+    ], { stdio: ['ignore', 'ignore', sweepRpcLog], detached: true });
+    sweepRpcProc.unref();
+    console.log(`[Startup] Sweep wallet-rpc spawned on :${SWEEP_RPC_PORT} (dir: ${SWEEP_WALLET_DIR})`);
+  } catch (err) {
+    console.warn('[Startup] Could not spawn sweep wallet-rpc — sweeps will fail until available:', err.message);
+  }
+
   // Ensure main wallet is open before recovery tries to create deposit wallets
   if (moneroWallet.isWalletConfigured()) {
     console.log('[Startup] Ensuring Monero wallet is open...');

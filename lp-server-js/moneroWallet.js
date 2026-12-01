@@ -30,6 +30,13 @@ const WALLET_RPC_HOST = WALLET_RPC_URL ? new URL(WALLET_RPC_URL).hostname : '127
 const DEPOSIT_RPC_URL = process.env.DEPOSIT_WALLET_RPC_URL || 'http://127.0.0.1:18083';
 const DEPOSIT_WALLET_DIR = process.env.DEPOSIT_WALLET_DIR || path.join(LP_SERVER_DIR, 'monero-wallets-deposit');
 
+// Dedicated sweep wallet-rpc — another separate monero-wallet-rpc instance
+// (spawned by server.js) hosting only temporary spend-enabled recovery wallets.
+// Sweep wallets must never evict the main LP wallet: mint/burn sweeps are
+// latency-tolerant, while the main wallet must stay available for user burns.
+const SWEEP_RPC_URL = process.env.SWEEP_WALLET_RPC_URL || 'http://127.0.0.1:18084';
+const SWEEP_WALLET_DIR = process.env.SWEEP_WALLET_DIR || path.join(LP_SERVER_DIR, 'monero-wallets-sweep');
+
 // Fallback Monero daemon URLs for getDaemonHeight()
 // Used in order until one succeeds
 const DAEMON_URLS = (
@@ -46,6 +53,15 @@ let _walletLock = Promise.resolve();
 function withWalletLock(fn) {
   const run = _walletLock.then(fn, fn);
   _walletLock = run.catch(() => {});
+  return run;
+}
+
+// Sweep operations share their own dedicated one-wallet RPC instance. Serialize
+// them against each other without blocking the main LP wallet.
+let _sweepLock = Promise.resolve();
+function withSweepLock(fn) {
+  const run = _sweepLock.then(fn, fn);
+  _sweepLock = run.catch(() => {});
   return run;
 }
 
@@ -120,6 +136,43 @@ async function walletRpc(method, params = {}, retries = 3, timeoutMs = 60000) {
     `wallet-rpc unreachable after ${retries} attempts: ${lastErr.message}. ` +
     `Ensure monero-wallet-rpc is running at ${WALLET_RPC_URL}`
   );
+}
+
+async function sweepRpc(method, params = {}, retries = 3, timeoutMs = 60000) {
+  let lastErr;
+  for (let attempt = 1; attempt <= retries; attempt++) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(SWEEP_RPC_URL + '/json_rpc', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: '0', method, params }),
+        signal: controller.signal,
+      });
+      if (!res.ok) throw new Error(`sweep-wallet-rpc HTTP ${res.status}`);
+      const data = await res.json();
+      if (data.error) throw new Error(`sweep-wallet-rpc error: ${JSON.stringify(data.error)}`);
+      return data.result;
+    } catch (err) {
+      lastErr = err;
+      if (err.name === 'AbortError') {
+        lastErr = new Error(`sweep-wallet-rpc timeout: ${method} took >${Math.round(timeoutMs / 1000)}s`);
+      }
+      const isConnectionError = lastErr.message.includes('fetch failed')
+        || lastErr.message.includes('ECONNREFUSED')
+        || lastErr.message.includes('timeout')
+        || lastErr.name === 'AbortError';
+      if (attempt < retries && isConnectionError) {
+        await new Promise(r => setTimeout(r, attempt * 1000));
+      } else {
+        break;
+      }
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+  throw new Error(`sweep-wallet-rpc unreachable after ${retries} attempts: ${lastErr.message}. Ensure the dedicated sweep wallet rpc is running at ${SWEEP_RPC_URL}`);
 }
 
 // ─── Balance & Transfers ────────────────────────────────────────────────────
@@ -425,12 +478,17 @@ export async function scanDepositViaDaemon(depositAddress, viewKeyHex, fromHeigh
  * Detection only — callers should log pool hits but only ACT on confirmed
  * deposits (a dropped pool tx must never trigger setMintReady).
  */
+const _mempoolScanFailures = new Map();
+const _mempoolScanDisabledUntil = new Map();
+
 export async function scanMempoolViaDaemon(depositAddress, viewKeyHex) {
   const { spendPub } = _decodeMoneroAddress(depositAddress);
   const spendPubPoint = ed.ExtendedPoint.fromHex(spendPub);
   const viewKeyScalar = _scReduce(Buffer.from(viewKeyHex.replace(/^0x/, ''), 'hex'));
   const found = [];
   for (const daemonUrl of DAEMON_URLS) {
+    const disabledUntil = _mempoolScanDisabledUntil.get(daemonUrl) || 0;
+    if (Date.now() < disabledUntil) continue;
     try {
       try {
         const res = await _daemonJson(daemonUrl, '/get_transaction_pool', {});
@@ -443,6 +501,8 @@ export async function scanMempoolViaDaemon(depositAddress, viewKeyHex) {
             found.push({ txid: p.id_hash, amount: m.amount, height: 0, outputIndex: m.index, inPool: true });
           }
         }
+        _mempoolScanFailures.delete(daemonUrl);
+        _mempoolScanDisabledUntil.delete(daemonUrl);
         return found; // worked on this daemon
       } catch (poolErr) {
         const hashesRes = await _daemonJson(daemonUrl, '/get_transaction_pool_hashes', {});
@@ -463,10 +523,19 @@ export async function scanMempoolViaDaemon(depositAddress, viewKeyHex) {
             }
           }
         }
+        _mempoolScanFailures.delete(daemonUrl);
+        _mempoolScanDisabledUntil.delete(daemonUrl);
         return found;
       }
     } catch (err) {
-      console.warn(`[Monero] mempool scan via ${daemonUrl} failed: ${err.message}`);
+      const failures = (_mempoolScanFailures.get(daemonUrl) || 0) + 1;
+      _mempoolScanFailures.set(daemonUrl, failures);
+      if (failures >= 3) {
+        _mempoolScanDisabledUntil.set(daemonUrl, Date.now() + 10 * 60 * 1000);
+      }
+      if (failures <= 3 || failures % 100 === 0) {
+        console.warn(`[Monero] mempool scan via ${daemonUrl} failed (${failures}): ${err.message}${failures === 3 ? '; backing off for 10 minutes' : ''}`);
+      }
     }
   }
   return found; // mempool failures are non-fatal — empty is fine
@@ -854,7 +923,7 @@ export async function sweepMintDeposit({ userSecretHex, lpSecretHex, lpMainAddre
     console.warn('[Monero] MONERO_WALLET_RPC_URL not set — skipping sweep');
     return { swept: false, txHashes: [], amount: 0n };
   }
-  return withWalletLock(() => _sweepMintDeposit({ userSecretHex, lpSecretHex, lpMainAddress, restoreHeight, depositHeight, viewKeyLeHex, lpSecretIsLe }));
+  return withSweepLock(() => _sweepMintDeposit({ userSecretHex, lpSecretHex, lpMainAddress, restoreHeight, depositHeight, viewKeyLeHex, lpSecretIsLe }));
 }
 
 async function _sweepMintDeposit({ userSecretHex, lpSecretHex, lpMainAddress, restoreHeight, depositHeight, viewKeyLeHex, lpSecretIsLe = false }) {
@@ -922,7 +991,7 @@ async function _sweepMintDeposit({ userSecretHex, lpSecretHex, lpMainAddress, re
   const walletName = 'sweep-tmp';
   const walletPass = 'sweep';
   const fs = await import('fs');
-  const walletDir = process.env.MONERO_WALLET_DIR || path.join(LP_SERVER_DIR, 'monero-wallets');
+  const walletDir = SWEEP_WALLET_DIR;
 
   // Compute restore height for wallet scanning.
   // depositHeight is the Monero block height where the deposit was found — use it
@@ -948,9 +1017,10 @@ async function _sweepMintDeposit({ userSecretHex, lpSecretHex, lpMainAddress, re
     if (fs.existsSync(p)) fs.unlinkSync(p);
   }
 
+  let walletOpened = false;
   try {
     try {
-      await walletRpc('generate_from_keys', {
+      await sweepRpc('generate_from_keys', {
         filename: walletName,
         password: walletPass,
         address: depositAddress,
@@ -962,7 +1032,7 @@ async function _sweepMintDeposit({ userSecretHex, lpSecretHex, lpMainAddress, re
       console.log('[Monero] Sweep wallet created from keys');
     } catch (err) {
       if (err.message.includes('already exists') || err.message.includes('file_exists')) {
-        await walletRpc('open_wallet', { filename: walletName, password: walletPass });
+        await sweepRpc('open_wallet', { filename: walletName, password: walletPass });
         walletOpened = true;
       } else {
         throw err;
@@ -972,23 +1042,29 @@ async function _sweepMintDeposit({ userSecretHex, lpSecretHex, lpMainAddress, re
     // Refresh to scan for incoming transactions using the Monero height
     console.log('[Monero] Refreshing sweep wallet...');
     try {
-      const refreshRes = await walletRpc('refresh', { start_height: moneroRestoreHeight }, 3, 300000);
+      const refreshRes = await sweepRpc('refresh', { start_height: moneroRestoreHeight }, 3, 300000);
       console.log(`[Monero] Refresh complete: blocks_fetched=${refreshRes.blocks_fetched || 0}, transactions=${refreshRes.transactions_transferred || 0}, received_money=${refreshRes.received_money || false}`);
     } catch (err) {
       console.warn('[Monero] Refresh error during sweep:', err.message);
     }
 
     // Check balance
-    const balanceRes = await walletRpc('get_balance', { account_index: 0 });
+    const balanceRes = await sweepRpc('get_balance', { account_index: 0 });
     const balance = BigInt(balanceRes.balance);
     const unlockedBalance = BigInt(balanceRes.unlocked_balance || 0);
 
     // Get current Monero height
-    const heightRes = await walletRpc('get_height', {});
+    const heightRes = await sweepRpc('get_height', {});
     const currentHeight = heightRes.height || 0;
 
     // Get incoming transfers to find the deposit tx
-    const txs = await getIncomingTransfers({ minHeight: 0 });
+    const transfersRes = await sweepRpc('get_transfers', { in: true, account_index: 0 });
+    const txs = (transfersRes.in || []).map(t => ({
+      txid: t.txid,
+      amount: BigInt(t.amount),
+      height: t.height,
+      confirmations: t.confirmations,
+    }));
 
     console.log(`[Monero] Sweep wallet: address=${depositAddress}, balance=${balance} atomic (${unlockedBalance} unlocked), transfers=${txs.length}, height=${currentHeight}, restore_height=${moneroRestoreHeight}`);
 
@@ -1017,7 +1093,7 @@ async function _sweepMintDeposit({ userSecretHex, lpSecretHex, lpMainAddress, re
 
     // Sweep all funds to LP main address
     console.log(`[Monero] Sweeping ${unlockedBalance} atomic units to ${lpMainAddress}`);
-    const sweepRes = await walletRpc('sweep_all', {
+    const sweepRes = await sweepRpc('sweep_all', {
       address: lpMainAddress,
       account_index: 0,
       priority: 1,
@@ -1030,10 +1106,10 @@ async function _sweepMintDeposit({ userSecretHex, lpSecretHex, lpMainAddress, re
 
     return { swept: true, txHashes, amount };
   } finally {
-    // Always restore the main LP wallet
-    console.log('[Monero] Restoring main LP wallet after sweep...');
+    // Close only the temporary wallet on the dedicated sweep rpc.
+    console.log('[Monero] Closing dedicated sweep wallet...');
     try {
-      await walletRpc('close_wallet', {});
+      await sweepRpc('close_wallet', {});
       walletOpened = false;
       // Clean up temp sweep wallet files to avoid corruption on next run
       const fs2 = await import('fs');
@@ -1043,9 +1119,8 @@ async function _sweepMintDeposit({ userSecretHex, lpSecretHex, lpMainAddress, re
           try { fs2.unlinkSync(p); } catch {}
         }
       }
-      await ensureWalletOpen();
     } catch (err) {
-      console.warn('[Monero] Failed to restore main wallet after sweep:', err.message);
+      console.warn('[Monero] Failed to close dedicated sweep wallet:', err.message);
     }
   }
 }
@@ -1071,7 +1146,7 @@ export async function sweepBurnShared({ userSecretHex, lpSecretHex, lpMainAddres
     console.warn('[Monero] MONERO_WALLET_RPC_URL not set — skipping burn sweep');
     return { swept: false, txHashes: [], amount: 0n };
   }
-  return withWalletLock(() => _sweepBurnShared({ userSecretHex, lpSecretHex, lpMainAddress, restoreHeight, userViewSecretHex }));
+  return withSweepLock(() => _sweepBurnShared({ userSecretHex, lpSecretHex, lpMainAddress, restoreHeight, userViewSecretHex }));
 }
 
 export function deriveBurnSharedRecoveryKeys(userSecretHex, lpSecretHex, userViewSecretHex = null) {
@@ -1142,7 +1217,7 @@ async function _sweepBurnShared({ userSecretHex, lpSecretHex, lpMainAddress, res
   const walletName = 'burn-sweep-tmp';
   const walletPass = 'sweep';
   const fs = await import('fs');
-  const walletDir = process.env.MONERO_WALLET_DIR || path.join(LP_SERVER_DIR, 'monero-wallets');
+  const walletDir = SWEEP_WALLET_DIR;
 
   // Compute restore height
   let moneroRestoreHeight = 0;
@@ -1166,7 +1241,7 @@ async function _sweepBurnShared({ userSecretHex, lpSecretHex, lpMainAddress, res
   let walletOpened = false;
   try {
     try {
-      await walletRpc('generate_from_keys', {
+      await sweepRpc('generate_from_keys', {
         filename: walletName,
         password: walletPass,
         address: sharedAddress,
@@ -1178,7 +1253,7 @@ async function _sweepBurnShared({ userSecretHex, lpSecretHex, lpMainAddress, res
       console.log('[Monero] Burn sweep wallet created from keys');
     } catch (err) {
       if (err.message.includes('already exists') || err.message.includes('file_exists')) {
-        await walletRpc('open_wallet', { filename: walletName, password: walletPass });
+        await sweepRpc('open_wallet', { filename: walletName, password: walletPass });
         walletOpened = true;
       } else {
         throw err;
@@ -1188,14 +1263,14 @@ async function _sweepBurnShared({ userSecretHex, lpSecretHex, lpMainAddress, res
     // Refresh to scan for incoming transactions
     console.log('[Monero] Refreshing burn sweep wallet...');
     try {
-      const refreshRes = await walletRpc('refresh', { start_height: moneroRestoreHeight }, 3, 300000);
+      const refreshRes = await sweepRpc('refresh', { start_height: moneroRestoreHeight }, 3, 300000);
       console.log(`[Monero] Burn sweep refresh: blocks_fetched=${refreshRes.blocks_fetched || 0}`);
     } catch (err) {
       console.warn('[Monero] Refresh error during burn sweep:', err.message);
     }
 
     // Check balance
-    const balanceRes = await walletRpc('get_balance', { account_index: 0 });
+    const balanceRes = await sweepRpc('get_balance', { account_index: 0 });
     const balance = BigInt(balanceRes.balance || 0);
     const unlockedBalance = BigInt(balanceRes.unlocked_balance || 0);
 
@@ -1213,7 +1288,7 @@ async function _sweepBurnShared({ userSecretHex, lpSecretHex, lpMainAddress, res
 
     // Sweep all funds to LP main address
     console.log(`[Monero] Burn sweeping ${unlockedBalance} atomic units to ${lpMainAddress}`);
-    const sweepRes = await walletRpc('sweep_all', {
+    const sweepRes = await sweepRpc('sweep_all', {
       address: lpMainAddress,
       account_index: 0,
       priority: 1,
@@ -1226,17 +1301,16 @@ async function _sweepBurnShared({ userSecretHex, lpSecretHex, lpMainAddress, res
 
     return { swept: true, txHashes, amount };
   } finally {
-    console.log('[Monero] Restoring main LP wallet after burn sweep...');
+    console.log('[Monero] Closing dedicated burn sweep wallet...');
     try {
-      if (walletOpened) await walletRpc('close_wallet', {});
+      if (walletOpened) await sweepRpc('close_wallet', {});
       // Clean up temp wallet files
       for (const ext of ['', '.keys', '.address.txt']) {
         const p = `${walletDir}/${walletName}${ext}`;
         if (fs.existsSync(p)) { try { fs.unlinkSync(p); } catch {} }
       }
-      await ensureWalletOpen();
     } catch (err) {
-      console.warn('[Monero] Failed to restore main wallet after burn sweep:', err.message);
+      console.warn('[Monero] Failed to close dedicated burn sweep wallet:', err.message);
     }
   }
 }
@@ -1280,16 +1354,17 @@ export async function createSubaddress(accountIndex = 0, label = '') {
  * blocks while a wallet is loading/refreshing).
  */
 export async function getDaemonHeight() {
-  // First try via wallet RPC (uses the wallet's already-connected daemon)
-  // Only trust it if the height is reasonable for Monero mainnet (> 1000000)
-  // A freshly created unsynced wallet returns height 1
+  // wallet-rpc get_height is the open wallet's scan height, not necessarily the
+  // chain tip. During wallet reopen/refresh it can lag by thousands of blocks,
+  // so never trust it as the primary consensus height. Query daemon(s) directly
+  // and use wallet height only as a fallback/maximum sanity input.
+  let walletHeight = 0;
   try {
-    const res = await walletRpc('get_height', {});
-    const h = Number(res.height);
-    if (h > 1000000) return h;
+    const res = await walletRpc('get_height', {}, 1, 10000);
+    walletHeight = Number(res.height) || 0;
   } catch {}
 
-  // Fall back to direct daemon queries
+  let daemonHeight = 0;
   for (const daemonUrl of DAEMON_URLS) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 10000);
@@ -1302,13 +1377,15 @@ export async function getDaemonHeight() {
       });
       const data = await res.json();
       if (data.error) throw new Error(`daemon error: ${JSON.stringify(data.error)}`);
-      return Number(data.result.height);
+      daemonHeight = Math.max(daemonHeight, Number(data.result.height) || 0);
     } catch (err) {
       console.warn(`[Monero] Daemon ${daemonUrl} failed: ${err.message}, trying next...`);
     } finally {
       clearTimeout(timeout);
     }
   }
+  const best = Math.max(daemonHeight, walletHeight);
+  if (best > 1000000) return best;
   throw new Error('All Monero daemon URLs failed — check your internet connection or set MONERO_DAEMON_URLS in .env');
 }
 
