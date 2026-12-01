@@ -54,6 +54,7 @@ async function main() {
         'function setVaultMarketMetrics(uint16, uint16) external',
         'function setMaxCoLPRange(uint16) external',
         'function userOpenCoLP(address lpVault, uint256 wsxmrAmount, uint256 collateralAmount, uint256 deadline) external returns (uint256 tokenId)',
+        'function userOpenOracleCoLP(address lpVault, uint256 wsxmrAmount, uint256 collateralAmount, uint256 deadline) external returns (uint256 tokenId)',
         'function unwindCoLP(uint256 tokenId, uint256 deadline) external',
         'function collectCoLPFees(uint256 tokenId) external',
         'function getCoLPCapacity(address lpVault) external view returns (uint256)',
@@ -169,7 +170,11 @@ async function main() {
     }
 
     // --- Step 2: Open co-LP ---
-    console.log('Step 2: Open co-LP position');
+    const oracleEligible = process.env.ORACLE_COLP === '1';
+    if (oracleEligible && process.env.KEEP_OPEN !== '1') {
+        throw new Error('ORACLE_COLP=1 creates unbonding-delayed liquidity and cannot be immediately unwound; use KEEP_OPEN=1');
+    }
+    console.log(oracleEligible ? 'Step 2: Open oracle-eligible full-range co-LP position' : 'Step 2: Open co-LP position');
     const configuredWsxmr = process.env.TEST_COLP_WSXMR
         ? ethers.utils.parseUnits(process.env.TEST_COLP_WSXMR, 8)
         : wsxmrBalance;
@@ -190,7 +195,9 @@ async function main() {
     await (await wsxmr.approve(HUB_ADDRESS, wsxmrToDeposit)).wait();
 
     const deadline = Math.floor(Date.now() / 1000) + 3600;
-    const coLPTx = await hub.userOpenCoLP(wallet.address, wsxmrToDeposit, collateralForCoLP, deadline, { gasLimit: 1800000 });
+    const coLPTx = oracleEligible
+        ? await hub.userOpenOracleCoLP(wallet.address, wsxmrToDeposit, collateralForCoLP, deadline, { gasLimit: 1800000 })
+        : await hub.userOpenCoLP(wallet.address, wsxmrToDeposit, collateralForCoLP, deadline, { gasLimit: 1800000 });
     const coLPReceipt = await coLPTx.wait();
     console.log('  Co-LP TX:', coLPTx.hash);
 

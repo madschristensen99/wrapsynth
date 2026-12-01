@@ -125,7 +125,7 @@ const HUB_ABI = [
   'event CoLPCancelled(bytes32 indexed requestId, address indexed user, uint256 wsxmrAmount)',
   'function fulfillCoLP(bytes32 requestId, uint256 collateralAmount, int24 referenceTick) external returns (uint256 tokenId)',
   'function cancelCoLPRequest(bytes32 requestId) external',
-  'function getCoLPRequest(bytes32 requestId) external view returns (tuple(bytes32 requestId, address lpVault, address user, uint256 wsxmrAmount, uint256 deadline, uint256 tokenId, uint8 status))',
+  'function getCoLPRequest(bytes32 requestId) external view returns (tuple(bytes32 requestId, address lpVault, address user, uint256 wsxmrAmount, uint256 deadline, uint256 tokenId, uint8 status, bool oracleEligible))',
   'function getCoLPQuoteCollateralAmount(uint256 wsxmrAmount, int24 referenceTick) external view returns (uint256)',
 ];
 
