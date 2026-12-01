@@ -1017,15 +1017,15 @@ async function _sweepMintDeposit({ userSecretHex, lpSecretHex, lpMainAddress, re
  * @param {number} restoreHeight - Monero block height to start scanning from
  * @returns {Promise<{swept: boolean, txHashes: string[], amount: bigint}>}
  */
-export async function sweepBurnShared({ userSecretHex, lpSecretHex, lpMainAddress, restoreHeight = 0 }) {
+export async function sweepBurnShared({ userSecretHex, lpSecretHex, lpMainAddress, restoreHeight = 0, userViewSecretHex = null }) {
   if (!WALLET_RPC_URL) {
     console.warn('[Monero] MONERO_WALLET_RPC_URL not set — skipping burn sweep');
     return { swept: false, txHashes: [], amount: 0n };
   }
-  return withWalletLock(() => _sweepBurnShared({ userSecretHex, lpSecretHex, lpMainAddress, restoreHeight }));
+  return withWalletLock(() => _sweepBurnShared({ userSecretHex, lpSecretHex, lpMainAddress, restoreHeight, userViewSecretHex }));
 }
 
-export function deriveBurnSharedRecoveryKeys(userSecretHex, lpSecretHex) {
+export function deriveBurnSharedRecoveryKeys(userSecretHex, lpSecretHex, userViewSecretHex = null) {
   const ED25519_L = 2n ** 252n + 27742317777372353535851937790883648493n;
   const G = ed.ExtendedPoint.BASE;
 
@@ -1037,12 +1037,19 @@ export function deriveBurnSharedRecoveryKeys(userSecretHex, lpSecretHex) {
 
   const combinedSpendHex = _toLe32(combinedSpendScalar).toString('hex');
 
-  // Derive the user's private view key from their revealed spend key
+  // Normally the user's private view key is derived from their revealed spend key
   // (same derivation as seedManager.js: keccak256(LE(spendKey)) read LE, mod L).
-  const userSpendBytesLE = _toLe32(userSecretBigInt);
-  const userViewHash = ethers.keccak256(userSpendBytesLE);
-  const userViewBytesLE = Buffer.from(userViewHash.slice(2), 'hex').reverse();
-  const userPrivateViewKey = BigInt('0x' + userViewBytesLE.toString('hex')) % ED25519_L;
+  // Some operator/test flows supply an independent burn view key instead; pass
+  // userViewSecretHex for those so recovery scans the actual shared address.
+  let userPrivateViewKey;
+  if (userViewSecretHex) {
+    userPrivateViewKey = BigInt('0x' + userViewSecretHex.replace(/^0x/, '').padStart(64, '0')) % ED25519_L;
+  } else {
+    const userSpendBytesLE = _toLe32(userSecretBigInt);
+    const userViewHash = ethers.keccak256(userSpendBytesLE);
+    const userViewBytesLE = Buffer.from(userViewHash.slice(2), 'hex').reverse();
+    userPrivateViewKey = BigInt('0x' + userViewBytesLE.toString('hex')) % ED25519_L;
+  }
 
   // Format userPrivateViewKey as little-endian hex for Monero generate_from_keys.
   const userViewKeyLeHex = _toLe32(userPrivateViewKey).toString('hex');
@@ -1074,9 +1081,9 @@ export function deriveBurnSharedRecoveryKeys(userSecretHex, lpSecretHex) {
   return { sharedAddress, combinedSpendHex, userViewKeyLeHex };
 }
 
-async function _sweepBurnShared({ userSecretHex, lpSecretHex, lpMainAddress, restoreHeight }) {
+async function _sweepBurnShared({ userSecretHex, lpSecretHex, lpMainAddress, restoreHeight, userViewSecretHex = null }) {
   const { sharedAddress, combinedSpendHex, userViewKeyLeHex } =
-    deriveBurnSharedRecoveryKeys(userSecretHex, lpSecretHex);
+    deriveBurnSharedRecoveryKeys(userSecretHex, lpSecretHex, userViewSecretHex);
 
   console.log(`[Monero] Burn Sweep: shared address ${sharedAddress}`);
   console.log(`[Monero] Burn Sweep: combined spend key derived (redacted)`);
@@ -1117,7 +1124,7 @@ async function _sweepBurnShared({ userSecretHex, lpSecretHex, lpMainAddress, res
         spendkey: combinedSpendHex,
         viewkey: _canonicalScalarLeHex(userViewKeyLeHex),
         restore_height: moneroRestoreHeight,
-      });
+      }, 2, 300000);
       walletOpened = true;
       console.log('[Monero] Burn sweep wallet created from keys');
     } catch (err) {
@@ -1602,8 +1609,9 @@ export function isWalletRpcHealthy() {
   return _walletRpcHealthy === true;
 }
 
-// Auto-open wallet on first import if RPC URL is configured
-if (WALLET_RPC_URL) {
+// Auto-open wallet on first import if RPC URL is configured. Recovery utilities
+// can disable this because they intentionally open a temporary shared-wallet.
+if (WALLET_RPC_URL && process.env.MONERO_DISABLE_AUTO_OPEN !== 'true') {
   ensureWalletOpen().catch(err => {
     console.warn('[Monero] Failed to auto-open wallet:', err.message);
   });

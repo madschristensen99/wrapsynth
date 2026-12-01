@@ -24,15 +24,17 @@ export function createNonceManager(provider, walletAddress) {
 
   async function getNextNonce() {
     const run = nonceLock.then(async () => {
-      if (cachedNonce === null) {
-        // Timeout prevents a hung getTransactionCount from deadlocking the shared
-        // lock chain (which would stall every subsequent transaction).
-        cachedNonce = await withTimeout(
-          provider.getTransactionCount(walletAddress, 'latest'),
-          15000,
-          'getTransactionCount'
-        );
-      }
+      // Reconcile with the pending chain nonce on every transaction. In beta the
+      // same key is sometimes used by operator scripts outside this daemon; a
+      // purely cached nonce goes stale permanently after any such external tx.
+      // The cache still serializes in-process concurrent senders when the chain
+      // has not yet observed the first broadcast.
+      const chainNonce = await withTimeout(
+        provider.getTransactionCount(walletAddress, 'pending'),
+        15000,
+        'getTransactionCount'
+      );
+      if (cachedNonce === null || chainNonce > cachedNonce) cachedNonce = chainNonce;
       const nonce = cachedNonce;
       cachedNonce++;
       return nonce;

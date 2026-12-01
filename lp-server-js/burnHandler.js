@@ -7,6 +7,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { computeSecretHash } from './commitment.js';
+import { withTimeout } from './nonceManager.js';
 import * as moneroWallet from './moneroWallet.js';
 import { sweepBurnShared } from './moneroWallet.js';
 import * as moneroCrypto from './moneroCrypto.js';
@@ -283,7 +284,13 @@ async function processPropose(reqIdHex, customKeys = {}) {
   }
 
   let secret, lpPublicSpendKey, lpPublicViewKey;
-  if (customKeys.lpPrivateSpendKey) {
+  if (burn.secret && burn.lpPublicSpendKey && burn.lpPublicViewKey) {
+    // Recovery/retry path: reuse the persisted secret so a crash or nonce failure
+    // after generation cannot strand the burn with an unknown secret.
+    secret = hexToBytes(burn.secret);
+    lpPublicSpendKey = normalizeHex32(burn.lpPublicSpendKey);
+    lpPublicViewKey = normalizeHex32(burn.lpPublicViewKey);
+  } else if (customKeys.lpPrivateSpendKey) {
     secret = hexToBytes(customKeys.lpPrivateSpendKey);
     lpPublicSpendKey = '0x' + scalarToPubKeyBE(secret).toString('hex');
     if (customKeys.lpPublicViewKey) {
@@ -359,19 +366,41 @@ async function processPropose(reqIdHex, customKeys = {}) {
   burn.secret = bytesToHex(secret);
   burn.secretHash = secretHash;
 
+  // Persist before broadcasting. The secret is not useful to anyone until
+  // proposeHash lands, but persistence makes nonce/RPC failures recoverable.
+  persistBurnSecret(reqIdHex, burn);
+
   // ─── 5. Call proposeHash on-chain FIRST (before sending XMR) ───────────────
   // This ensures if the tx reverts, no XMR is sent to an unproposed shared address.
+  // Retry nonce-expired broadcasts after resyncing the nonce cache: beta operations
+  // sometimes use the same key in operator scripts outside this daemon.
   console.log(`[${CHAIN}][Burn] Calling proposeHash(${reqIdHex}, ${secretHash}, ...)`);
-  const proposeNonce = await getNextNonce();
-  const tx = await hubContract.proposeHash(reqIdHex, secretHash, lpPublicSpendKey, lpPublicViewKey, { nonce: proposeNonce });
+  let tx = null;
+  let lastProposeErr = null;
+  for (let attempt = 1; attempt <= 3 && !tx; attempt++) {
+    try {
+      const proposeNonce = await getNextNonce();
+      tx = await withTimeout(
+        hubContract.proposeHash(reqIdHex, secretHash, lpPublicSpendKey, lpPublicViewKey, { nonce: proposeNonce }),
+        60000,
+        'proposeHash broadcast'
+      );
+    } catch (err) {
+      lastProposeErr = err;
+      const nonceErr = err.code === 'NONCE_EXPIRED' || /nonce (too low|has already been used)/i.test(err.message || '');
+      if (!nonceErr || attempt === 3) throw err;
+      console.warn(`[${CHAIN}][Burn] proposeHash nonce conflict (attempt ${attempt}/3) — resyncing nonce`);
+      resetNonceCache();
+      await new Promise(r => setTimeout(r, 2000));
+    }
+  }
+  if (!tx) throw lastProposeErr || new Error('proposeHash broadcast failed');
   console.log(`[${CHAIN}][Burn] proposeHash tx: ${tx.hash}`);
-  const receipt = await tx.wait();
+  const receipt = await withTimeout(tx.wait(), 120000, 'proposeHash confirmation');
   console.log(`[${CHAIN}][Burn] proposeHash confirmed in block ${receipt.blockNumber}`);
 
   burn.state = 'proposed';
   burn.proposeTxHash = tx.hash;
-
-  // Persist burn secret immediately after proposeHash confirms
   persistBurnSecret(reqIdHex, burn);
 
   // ─── 6. Send XMR to the shared Monero address (after proposeHash confirms) ──
@@ -979,7 +1008,7 @@ async function startupRecoverBurns() {
     // crash between BurnRequested and proposeHash leaves no persisted
     // secret, so a narrow window would strand the user until deadline.
     const deployedAt = ctx.deployment?.deployedAtBlock || 0;
-    const fromBlock = Math.max(deployedAt, currentBlock - 200000);
+    const fromBlock = Math.max(deployedAt, currentBlock - 20000);
     const burnEvents = await queryFilterChunked(hubContract, hubContract.filters.BurnRequested(), fromBlock, currentBlock);
     const ourBurns = burnEvents.filter(
       e => e.args.lpVault.toLowerCase() === wallet.address.toLowerCase()
