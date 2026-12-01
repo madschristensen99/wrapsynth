@@ -4,7 +4,7 @@
  *
  * Examples:
  *   node scripts/oracleSecuritySim.base.js --live
- *   node scripts/oracleSecuritySim.base.js --price 390 --debt 0.065 --static-floor 10000 \
+ *   node scripts/oracleSecuritySim.base.js --price 390 --debt 0.065 --static-floor 1000 \
  *     --dol-usdc 100 --dol-wsxmr 0.2564
  *
  * Values are intentionally normalized-collateral-unit approximations. For USDC,
@@ -18,14 +18,18 @@ const { ethers } = require('ethers');
 const { HUB_ADDRESS, POOL_ADDRESS, RPC_URL } = require('./deploymentConfig.base');
 
 const BPS = 10000n;
-const STRESS = 2247n;                  // sqrt(1.5)-1
-const HONEST_DIRECT = 4000n;
-const DOL_WSXMR_WEIGHT = 6000n;
-const COLP_COLLATERAL_WEIGHT = 2000n;
-const COLP_WSXMR_WEIGHT = 3500n;
+const DEFAULT_MODEL = {
+    stress: 4142n,                    // sqrt(2)-1
+    honestDirect: 8000n,
+    dolWsxmrWeight: 9000n,
+    coLPCollateralWeight: 3000n,
+    coLPWsxmrWeight: 5000n,
+    mintSecurityMultiple: 1000n,
+    fullSecurityMultiple: 1500n,
+    vaultSecurityMultiple: 1000n,
+    excessSecurityMultiple: 2500n,
+};
 const COLP_MAX_SHARE = 4000n;
-const MINT_SECURITY_MULTIPLE = 15000n;
-const FULL_SECURITY_MULTIPLE = 25000n;
 const MINT_RECOVERY_SECONDS = 7200;
 const FULL_RECOVERY_SECONDS = 43200;
 const FULL_MATURITY_SECONDS = 129600;
@@ -87,14 +91,17 @@ function simulate({
     dolWsxmrAmount,
     coLPCollateralValue = 0n,
     coLPWsxmrAmount = 0n,
+    vaultDebtValue = 0n,
+    vaultExcessValue = 0n,
+    model = DEFAULT_MODEL,
 }) {
     const dolWsxmrValue = (dolWsxmrAmount * price18) / 100000000n;
     const coLPWsxmrValue = (coLPWsxmrAmount * price18) / 100000000n;
 
-    let directEffCollateral = mulBps(dolCollateralValue, HONEST_DIRECT);
-    let directEffWsxmr = mulBps(mulBps(dolWsxmrValue, HONEST_DIRECT), DOL_WSXMR_WEIGHT);
-    let coLPEffCollateral = mulBps(mulBps(coLPCollateralValue, HONEST_DIRECT), COLP_COLLATERAL_WEIGHT);
-    let coLPEffWsxmr = mulBps(mulBps(coLPWsxmrValue, HONEST_DIRECT), COLP_WSXMR_WEIGHT);
+    let directEffCollateral = mulBps(dolCollateralValue, model.honestDirect);
+    let directEffWsxmr = mulBps(mulBps(dolWsxmrValue, model.honestDirect), model.dolWsxmrWeight);
+    let coLPEffCollateral = mulBps(mulBps(coLPCollateralValue, model.honestDirect), model.coLPCollateralWeight);
+    let coLPEffWsxmr = mulBps(mulBps(coLPWsxmrValue, model.honestDirect), model.coLPWsxmrWeight);
 
     const complementary = BPS - COLP_MAX_SHARE;
     const maxCoLPCollateral = (directEffCollateral * COLP_MAX_SHARE) / complementary;
@@ -106,22 +113,32 @@ function simulate({
 
     const effectiveCollateral = directEffCollateral + coLPEffCollateral;
     const effectiveWsxmr = directEffWsxmr + coLPEffWsxmr;
-    const upwardSecurity = mulBps(effectiveCollateral, STRESS);
-    const downwardSecurity = mulBps(effectiveWsxmr, STRESS);
+    const upwardSecurity = mulBps(effectiveCollateral, model.stress);
+    const downwardSecurity = mulBps(effectiveWsxmr, model.stress);
     const systemSecurity = upwardSecurity < downwardSecurity ? upwardSecurity : downwardSecurity;
 
     const systemDebtValue = ((debtWsxmr + pendingWsxmr) * price18) / 100000000n;
-    const debtMintRequirement = mulBps(systemDebtValue, MINT_SECURITY_MULTIPLE);
-    const debtFullRequirement = mulBps(systemDebtValue, FULL_SECURITY_MULTIPLE);
+    const debtMintRequirement = mulBps(systemDebtValue, model.mintSecurityMultiple);
+    const debtFullRequirement = mulBps(systemDebtValue, model.fullSecurityMultiple);
     const mintRequirement = staticFloor > debtMintRequirement ? staticFloor : debtMintRequirement;
     const fullRequirement = staticFloor > debtFullRequirement ? staticFloor : debtFullRequirement;
+    const vaultDebtRequirement = mulBps(vaultDebtValue, model.vaultSecurityMultiple);
+    const vaultExcessRequirement = mulBps(vaultExcessValue, model.excessSecurityMultiple);
+    const vaultLiquidationRequirement = vaultDebtRequirement > vaultExcessRequirement
+        ? vaultDebtRequirement
+        : vaultExcessRequirement;
 
-    // Balanced direct oracle liquidity approximation from the deployment docs:
-    // system security ≈ 0.4 × 0.6 × 0.2247 × collateral-side-value = 0.053928C.
-    const balancedNumerator = 1000000n;
-    const balancedDenominator = 53928n;
-    const mintBalancedSide = fullRequirement === 0n ? 0n : (mintRequirement * balancedNumerator) / balancedDenominator;
-    const fullBalancedSide = fullRequirement === 0n ? 0n : (fullRequirement * balancedNumerator) / balancedDenominator;
+    // Balanced direct-oracle-liquidity estimate from the active model weights.
+    // For collateral-side value C, upward security is:
+    //   C × honestDirect × stress / 1e8
+    // and downward security is:
+    //   C × honestDirect × dolWsxmrWeight × stress / 1e12.
+    // Use the weaker directional coefficient, scaled here by 1e12.
+    const upCoefficientScaled = model.honestDirect * model.stress * 10000n;
+    const downCoefficientScaled = model.honestDirect * model.dolWsxmrWeight * model.stress;
+    const balancedCoefficientScaled = upCoefficientScaled < downCoefficientScaled ? upCoefficientScaled : downCoefficientScaled;
+    const mintBalancedSide = balancedCoefficientScaled === 0n ? 0n : (mintRequirement * 1000000000000n) / balancedCoefficientScaled;
+    const fullBalancedSide = balancedCoefficientScaled === 0n ? 0n : (fullRequirement * 1000000000000n) / balancedCoefficientScaled;
 
     return {
         dolWsxmrValue,
@@ -138,6 +155,10 @@ function simulate({
         systemDebtValue,
         mintRequirement,
         fullRequirement,
+        vaultDebtRequirement,
+        vaultExcessRequirement,
+        vaultLiquidationRequirement,
+        vaultLiquidationPass: systemSecurity > 0n && systemSecurity >= vaultLiquidationRequirement,
         mintPass: systemSecurity > 0n && systemSecurity >= mintRequirement,
         fullPass: systemSecurity > 0n && systemSecurity >= fullRequirement,
         mintBalancedSide,
@@ -158,6 +179,7 @@ async function liveState() {
         'function mintRecoveryStartedAt() external view returns (uint256)',
         'function fullRecoveryStartedAt() external view returns (uint256)',
         'function oracleSecuritySince() external view returns (uint256)',
+        'function getOracleSecurityModel() external view returns (uint256 assumedHonestDirectBps, uint256 dolWsxmrWeightBps, uint256 coLPCollateralWeightBps, uint256 coLPWsxmrWeightBps, uint256 oracleStressRatioBps, uint256 oracleStressSqrtMinusOneBps, uint256 mintSecurityMultipleBps, uint256 fullSecurityMultipleBps, uint256 vaultSecurityMultipleBps, uint256 excessSecurityMultipleBps)',
     ];
     const poolAbi = [
         'function slot0() external view returns (uint160 sqrtPriceX96, int24 tick, uint16 observationIndex, uint16 observationCardinality, uint16 observationCardinalityNext, uint32 feeProtocol, bool unlocked)',
@@ -172,6 +194,23 @@ async function liveState() {
         hub.mintRecoveryStartedAt(), hub.fullRecoveryStartedAt(), hub.oracleSecuritySince(),
         provider.getBlock('latest'),
     ]);
+    let model = DEFAULT_MODEL;
+    try {
+        const modelRaw = await hub.getOracleSecurityModel();
+        model = {
+            stress: bigIntish(modelRaw.oracleStressSqrtMinusOneBps),
+            honestDirect: bigIntish(modelRaw.assumedHonestDirectBps),
+            dolWsxmrWeight: bigIntish(modelRaw.dolWsxmrWeightBps),
+            coLPCollateralWeight: bigIntish(modelRaw.coLPCollateralWeightBps),
+            coLPWsxmrWeight: bigIntish(modelRaw.coLPWsxmrWeightBps),
+            mintSecurityMultiple: bigIntish(modelRaw.mintSecurityMultipleBps),
+            fullSecurityMultiple: bigIntish(modelRaw.fullSecurityMultipleBps),
+            vaultSecurityMultiple: bigIntish(modelRaw.vaultSecurityMultipleBps),
+            excessSecurityMultiple: bigIntish(modelRaw.excessSecurityMultipleBps),
+        };
+    } catch (_) {
+        // Alpha deployments predate getOracleSecurityModel(); keep the simulator usable against them.
+    }
 
     let poolAge = 0;
     try {
@@ -187,7 +226,7 @@ async function liveState() {
         }
     } catch (_) { /* age unavailable */ }
 
-    return { risk, debt, pending, floor, liquidityFloor, dolL, coLPL, mintStart, fullStart, securitySince, now: Number(block.timestamp), poolAge };
+    return { risk, debt, pending, floor, liquidityFloor, dolL, coLPL, mintStart, fullStart, securitySince, now: Number(block.timestamp), poolAge, model };
 }
 
 async function main() {
@@ -202,7 +241,7 @@ async function main() {
     const pendingWsxmr = a.pending !== undefined ? parseWsxmr(a.pending) : live?.pending ? bigIntish(live.pending) : parseWsxmr(process.env.SIM_PENDING_WSXMR || '0');
     const staticFloor = a['static-floor'] !== undefined
         ? parse18(a['static-floor'])
-        : live?.floor ? bigIntish(live.floor) : parse18(process.env.SIM_STATIC_FLOOR || '10000');
+        : live?.floor ? bigIntish(live.floor) : parse18(process.env.SIM_STATIC_FLOOR || '1000');
 
     const dolWsxmrAmount = parseWsxmr(a['dol-wsxmr'] || process.env.SIM_DOL_WSXMR || '0');
     const defaultDolCollateral = (dolWsxmrAmount * price18) / 100000000n;
@@ -215,9 +254,14 @@ async function main() {
         ? parse18(a['colp-usdc'])
         : defaultCoLPCollateral;
 
+    const vaultDebtValue = parse18(a['vault-debt-value'] || process.env.SIM_VAULT_DEBT_VALUE || '0');
+    const vaultExcessValue = parse18(a['vault-excess-value'] || process.env.SIM_VAULT_EXCESS_VALUE || '0');
+
     const sim = simulate({
         price18, debtWsxmr, pendingWsxmr, staticFloor,
         dolCollateralValue, dolWsxmrAmount, coLPCollateralValue, coLPWsxmrAmount,
+        vaultDebtValue, vaultExcessValue,
+        model: live?.model || DEFAULT_MODEL,
     });
 
     console.log('Oracle security simulation — Base');
@@ -241,6 +285,10 @@ async function main() {
     console.log('Requirements:');
     console.log('  mint:', format18(sim.mintRequirement), `progress ${pct(sim.systemSecurity, sim.mintRequirement)}`, sim.mintPass ? 'PASS' : 'FAIL');
     console.log('  full:', format18(sim.fullRequirement), `progress ${pct(sim.systemSecurity, sim.fullRequirement)}`, sim.fullPass ? 'PASS' : 'FAIL');
+    if (vaultDebtValue > 0n || vaultExcessValue > 0n) {
+        console.log('  vault liquidation:', format18(sim.vaultLiquidationRequirement), `progress ${pct(sim.systemSecurity, sim.vaultLiquidationRequirement)}`, sim.vaultLiquidationPass ? 'PASS' : 'FAIL');
+        console.log('    debt component:', format18(sim.vaultDebtRequirement), 'excess-equity component:', format18(sim.vaultExcessRequirement));
+    }
     console.log('  debt value:', format18(sim.systemDebtValue));
     console.log('');
     console.log('Balanced direct-oracle-liquidity estimate:');

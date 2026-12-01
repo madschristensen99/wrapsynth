@@ -47,12 +47,12 @@ The engine weights legs rather than counting raw pool TVL:
 
 | Leg | Effective weight before the directional stress factor |
 |---|---|
-| DOL collateral leg | 40% (`ASSUMED_HONEST_DIRECT_BPS`) |
-| DOL wsXMR leg | 24% (40% × 60%) |
-| oracle-co-LP collateral leg | 8% (40% × 20%) |
-| oracle-co-LP wsXMR leg | 14% (40% × 35%) |
+| DOL collateral leg | 80% (`ASSUMED_HONEST_DIRECT_BPS`) |
+| DOL wsXMR leg | 72% (80% × 90%) |
+| oracle-co-LP collateral leg | 24% (80% × 30%) |
+| oracle-co-LP wsXMR leg | 40% (80% × 50%) |
 
-A 1.5× directional stress move is then applied (`sqrt(1.5) − 1 ≈ 22.47%`).
+A 2× directional stress move is then applied (`sqrt(2) − 1 ≈ 41.42%`).
 Oracle-eligible co-LP is additionally capped so it can supply at most 40% of
 each directional security leg; circular co-LP cannot activate the oracle by
 itself. When judging a vault for liquidation, that vault's own oracle-eligible
@@ -99,15 +99,15 @@ raw pool balances. It is denominated in normalized 18-decimal collateral units.
 - On Base/USDC, one normalized unit is approximately one dollar.
 - On BNB/QQQB, one normalized unit is one QQQB, **not one dollar**.
 - It is compared against `oracleSecuritySystem`, the weaker directional
-  manipulation-cost proxy **after** ownership/circularity haircuts and the
-  1.5× directional stress factor.
+  manipulation-capital proxy **after** ownership/circularity haircuts and the
+  2× directional stress factor.
 - It is not raw pool TVL, raw token balances, or raw Uniswap liquidity `L`.
 
 Debt-proportional requirements can dominate this static floor:
 
 ```text
-mint security requirement = max(ENDOGENOUS_MIN_DEPTH_VALUE, 1.5 × system debt value)
-full security requirement = max(ENDOGENOUS_MIN_DEPTH_VALUE, 2.5 × system debt value)
+mint security requirement = max(ENDOGENOUS_MIN_DEPTH_VALUE, 0.10 × system debt value)
+full security requirement = max(ENDOGENOUS_MIN_DEPTH_VALUE, 0.15 × system debt value)
 ```
 
 Values are in normalized collateral units using the median TWAP window for debt
@@ -166,22 +166,32 @@ For intuition, consider balanced direct oracle liquidity whose collateral leg
 and wsXMR leg are each worth `C` collateral units before haircuts:
 
 ```text
-upward security   ≈ 0.40 × C × 0.2247 ≈ 0.0899 C
-downward security ≈ 0.24 × C × 0.2247 ≈ 0.0539 C
-system security   = min(upward, downward) ≈ 0.0539 C
+upward security   ≈ 0.80 × C × 0.4142 ≈ 0.3314 C
+downward security ≈ 0.72 × C × 0.4142 ≈ 0.2982 C
+system security   = min(upward, downward) ≈ 0.2982 C
 ```
 
-Thus one collateral unit of static security requires roughly **18.6 collateral
+Thus one collateral unit of static security requires roughly **3.35 collateral
 units of balanced direct-oracle-liquidity collateral-side value** before any
-additional safety margin, or about 37.2 collateral units of total two-sided
+additional safety margin, or about 6.71 collateral units of total two-sided
 balanced DOL value. This illustrates why raw pool depth is not a substitute for
 the weighted calculation. Deployment tooling should measure/simulate the real
 liquidity mix rather than copying a nominal dollar target.
 
 The floor is static and does not by itself scale with future wsXMR debt, but
-the contract adds debt-proportional mint/full requirements at runtime. Choose
-the static floor for the minimum viable oracle security bootstrap, then monitor
-the debt-scaled requirements as supply grows.
+the contract adds debt-proportional mint/full requirements at runtime. In the
+corrected beta model these debt multiples are growth throttles (10%/15% of
+system debt value), not the primary wrongful-liquidation profit comparison.
+Vault-level liquidation proof instead compares manipulation capital with the
+relevant vault obligations and extractable excess equity. Choose the static
+floor for the minimum viable oracle security bootstrap, then monitor the
+debt-scaled and vault-scaled requirements as supply grows.
+
+The alpha model documented here previously used 150%/250% debt multiples. That
+model was retired because it is mathematically infeasible for a full-range
+endogenous pool: even if 100% of supply is locked as balanced direct oracle
+liquidity, the weighted mechanical manipulation-capital proxy is only about
+29.8% of debt value under the beta 2× stress weights.
 
 ---
 

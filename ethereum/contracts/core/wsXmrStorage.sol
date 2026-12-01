@@ -105,19 +105,29 @@ contract wsXmrStorage {
     uint256 public constant COLP_BACKING_CREDIT_BPS = 8000; // conservative forced-unwind backing credit
     uint256 public constant MAX_COLP_POSITIONS_PER_VAULT = 24;
     uint256 public constant ORACLE_LP_UNBONDING_SECONDS = 259200; // 72h
-    uint256 public constant ASSUMED_HONEST_DIRECT_BPS = 4000;
-    uint256 public constant DOL_WSXMR_WEIGHT_BPS = 6000;
-    uint256 public constant COLP_COLLATERAL_WEIGHT_BPS = 2000;
-    uint256 public constant COLP_WSXMR_WEIGHT_BPS = 3500;
+
+    // Beta oracle-security model defaults. These are deliberately much less
+    // circularity-punitive than the alpha model and use a 2x stress move. The
+    // old alpha model compared a worst-case manipulation-cost proxy with gross
+    // system debt at 150–250%, which no full-range endogenous pool can ever
+    // satisfy: even 100% of supply locked as perfectly honest balanced liquidity
+    // yields only sqrt(1.5)-1 ≈ 22.5% of supply value in mechanical cost. The
+    // beta debt multiples are therefore debt-growth throttles, while wrongful
+    // liquidation protection is primarily charged against extractable vault
+    // equity through EXCESS_SECURITY_MULTIPLE_BPS.
+    uint256 internal constant DEFAULT_ASSUMED_HONEST_DIRECT_BPS = 8000;
+    uint256 internal constant DEFAULT_DOL_WSXMR_WEIGHT_BPS = 9000;
+    uint256 internal constant DEFAULT_COLP_COLLATERAL_WEIGHT_BPS = 3000;
+    uint256 internal constant DEFAULT_COLP_WSXMR_WEIGHT_BPS = 5000;
     uint256 public constant COLP_MAX_SECURITY_SHARE_BPS = 4000; // co-LP may supply at most 40% of a directional security leg
-    uint256 public constant ORACLE_STRESS_RATIO_BPS = 15000; // 1.5x directional stress move
-    uint256 public constant ORACLE_STRESS_SQRT_MINUS_ONE_BPS = 2247; // sqrt(1.5)-1, rounded down
+    uint256 internal constant DEFAULT_ORACLE_STRESS_RATIO_BPS = 20000; // 2x directional stress move
+    uint256 internal constant DEFAULT_ORACLE_STRESS_SQRT_MINUS_ONE_BPS = 4142; // sqrt(2)-1, rounded down
     uint256 public constant ORACLE_MAX_DIVERGENCE_BPS = 1200;
     uint256 public constant ORACLE_SPOT_MAX_DEVIATION_BPS = 750;
-    uint256 public constant MINT_SECURITY_MULTIPLE_BPS = 15000;
-    uint256 public constant FULL_SECURITY_MULTIPLE_BPS = 25000;
-    uint256 public constant VAULT_SECURITY_MULTIPLE_BPS = 15000;
-    uint256 public constant EXCESS_SECURITY_MULTIPLE_BPS = 15000;
+    uint256 internal constant DEFAULT_MINT_SECURITY_MULTIPLE_BPS = 1000; // 10% of system debt value
+    uint256 internal constant DEFAULT_FULL_SECURITY_MULTIPLE_BPS = 1500; // 15% of system debt value
+    uint256 internal constant DEFAULT_VAULT_SECURITY_MULTIPLE_BPS = 1000; // 10% of vault debt value
+    uint256 internal constant DEFAULT_EXCESS_SECURITY_MULTIPLE_BPS = 2500; // 25% of extractable vault equity
     uint256 public constant FULL_MATURITY_SECONDS = 129600; // 36h
     uint256 public constant MINT_RECOVERY_SECONDS = 7200; // 2h sustained mint-strength security
     uint256 public constant FULL_RECOVERY_SECONDS = 43200; // 12h sustained full-strength security
@@ -595,7 +605,22 @@ contract wsXmrStorage {
     ///         before the minted debt becomes part of globalTotalDebt.
     uint256 public globalPendingMintWsxmr;
 
-    uint256[19] private __gap;
+    // Mutable pre-lock oracle-security model parameters. They are initialized
+    // to the beta defaults in the constructor and frozen when deployer powers
+    // are locked. Keeping these configurable during beta avoids a redeploy for
+    // parameter calibration while preserving immutable production parameters.
+    uint256 internal ASSUMED_HONEST_DIRECT_BPS;
+    uint256 internal DOL_WSXMR_WEIGHT_BPS;
+    uint256 internal COLP_COLLATERAL_WEIGHT_BPS;
+    uint256 internal COLP_WSXMR_WEIGHT_BPS;
+    uint256 internal ORACLE_STRESS_RATIO_BPS;
+    uint256 internal ORACLE_STRESS_SQRT_MINUS_ONE_BPS;
+    uint256 internal MINT_SECURITY_MULTIPLE_BPS;
+    uint256 internal FULL_SECURITY_MULTIPLE_BPS;
+    uint256 internal VAULT_SECURITY_MULTIPLE_BPS;
+    uint256 internal EXCESS_SECURITY_MULTIPLE_BPS;
+
+    uint256[9] private __gap;
 
     // ========== CONSTRUCTOR ==========
 
@@ -607,6 +632,17 @@ contract wsXmrStorage {
         kickBondMin = _kickBondMin;
         globalDebtIndex = 1e18;
         _reentrancyStatus = _NOT_ENTERED;
+
+        ASSUMED_HONEST_DIRECT_BPS = DEFAULT_ASSUMED_HONEST_DIRECT_BPS;
+        DOL_WSXMR_WEIGHT_BPS = DEFAULT_DOL_WSXMR_WEIGHT_BPS;
+        COLP_COLLATERAL_WEIGHT_BPS = DEFAULT_COLP_COLLATERAL_WEIGHT_BPS;
+        COLP_WSXMR_WEIGHT_BPS = DEFAULT_COLP_WSXMR_WEIGHT_BPS;
+        ORACLE_STRESS_RATIO_BPS = DEFAULT_ORACLE_STRESS_RATIO_BPS;
+        ORACLE_STRESS_SQRT_MINUS_ONE_BPS = DEFAULT_ORACLE_STRESS_SQRT_MINUS_ONE_BPS;
+        MINT_SECURITY_MULTIPLE_BPS = DEFAULT_MINT_SECURITY_MULTIPLE_BPS;
+        FULL_SECURITY_MULTIPLE_BPS = DEFAULT_FULL_SECURITY_MULTIPLE_BPS;
+        VAULT_SECURITY_MULTIPLE_BPS = DEFAULT_VAULT_SECURITY_MULTIPLE_BPS;
+        EXCESS_SECURITY_MULTIPLE_BPS = DEFAULT_EXCESS_SECURITY_MULTIPLE_BPS;
     }
 
     // ========== INTERNAL HELPERS ==========

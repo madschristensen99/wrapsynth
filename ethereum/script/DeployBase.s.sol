@@ -260,6 +260,56 @@ contract DeployBase is VanityWsxmrDeployer {
         bool allowEndogenousDisabled = vm.envOr("ALLOW_ENDOGENOUS_DISABLED", false);
         require(endogenousMinLiquidity > 0 || allowEndogenousDisabled, "ENDOGENOUS_MIN_LIQUIDITY required");
         hub.setEndogenousRiskConfig(pool, endogenousMinLiquidity);
+
+        // Oracle-security weights are initialized to the beta defaults in the
+        // constructor. They remain tunable only until deployer lock, so every
+        // deployment writes the effective values explicitly from optional env
+        // overrides before any lock decision.
+        (
+            uint256 assumedHonestDirectBps,
+            uint256 dolWsxmrWeightBps,
+            uint256 coLPCollateralWeightBps,
+            uint256 coLPWsxmrWeightBps,
+            uint256 oracleStressRatioBps,
+            uint256 oracleStressSqrtMinusOneBps,
+            uint256 mintSecurityMultipleBps,
+            uint256 fullSecurityMultipleBps,
+            uint256 vaultSecurityMultipleBps,
+            uint256 excessSecurityMultipleBps
+        ) = hub.getOracleSecurityModel();
+        assumedHonestDirectBps = vm.envOr("ORACLE_ASSUMED_HONEST_DIRECT_BPS", assumedHonestDirectBps);
+        dolWsxmrWeightBps = vm.envOr("ORACLE_DOL_WSXMR_WEIGHT_BPS", dolWsxmrWeightBps);
+        coLPCollateralWeightBps = vm.envOr("ORACLE_COLP_COLLATERAL_WEIGHT_BPS", coLPCollateralWeightBps);
+        coLPWsxmrWeightBps = vm.envOr("ORACLE_COLP_WSXMR_WEIGHT_BPS", coLPWsxmrWeightBps);
+        oracleStressRatioBps = vm.envOr("ORACLE_STRESS_RATIO_BPS", oracleStressRatioBps);
+        oracleStressSqrtMinusOneBps = vm.envOr("ORACLE_STRESS_SQRT_MINUS_ONE_BPS", oracleStressSqrtMinusOneBps);
+        mintSecurityMultipleBps = vm.envOr("ORACLE_MINT_SECURITY_MULTIPLE_BPS", mintSecurityMultipleBps);
+        fullSecurityMultipleBps = vm.envOr("ORACLE_FULL_SECURITY_MULTIPLE_BPS", fullSecurityMultipleBps);
+        vaultSecurityMultipleBps = vm.envOr("ORACLE_VAULT_SECURITY_MULTIPLE_BPS", vaultSecurityMultipleBps);
+        excessSecurityMultipleBps = vm.envOr("ORACLE_EXCESS_SECURITY_MULTIPLE_BPS", excessSecurityMultipleBps);
+        hub.setOracleSecurityModel(
+            assumedHonestDirectBps,
+            dolWsxmrWeightBps,
+            coLPCollateralWeightBps,
+            coLPWsxmrWeightBps,
+            oracleStressRatioBps,
+            oracleStressSqrtMinusOneBps,
+            mintSecurityMultipleBps,
+            fullSecurityMultipleBps,
+            vaultSecurityMultipleBps,
+            excessSecurityMultipleBps
+        );
+        console.log("Oracle assumed honest direct bps:", assumedHonestDirectBps);
+        console.log("Oracle DOL wsXMR weight bps:", dolWsxmrWeightBps);
+        console.log("Oracle co-LP collateral weight bps:", coLPCollateralWeightBps);
+        console.log("Oracle co-LP wsXMR weight bps:", coLPWsxmrWeightBps);
+        console.log("Oracle stress ratio bps:", oracleStressRatioBps);
+        console.log("Oracle stress sqrt minus one bps:", oracleStressSqrtMinusOneBps);
+        console.log("Oracle mint security multiple bps:", mintSecurityMultipleBps);
+        console.log("Oracle full security multiple bps:", fullSecurityMultipleBps);
+        console.log("Oracle vault security multiple bps:", vaultSecurityMultipleBps);
+        console.log("Oracle excess security multiple bps:", excessSecurityMultipleBps);
+
         uint256 endogenousMinDepthValue = vm.envOr("ENDOGENOUS_MIN_DEPTH_VALUE", uint256(0));
         bool allowEndogenousZeroDepth = vm.envOr("ALLOW_ENDOGENOUS_ZERO_DEPTH", false);
         require(

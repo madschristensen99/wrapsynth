@@ -184,4 +184,57 @@ contract BaseEndogenousDepthFloorTest is BaseTestBase {
         riskPool.setCurrentLiquidity(0);
         assertFalse(hub.getEndogenousRisk().active, "zero current liquidity must fail closed");
     }
+
+    // ========== BETA SECURITY-MODEL FEASIBILITY ==========
+
+    /// @notice Regression test for the alpha activation impossibility: when the
+    ///         full wsXMR supply is locked as balanced direct oracle liquidity,
+    ///         measured security must be able to satisfy the debt-scaled FULL
+    ///         requirement. The alpha model required 150–250% of gross debt while
+    ///         even perfect full-range liquidity yields only a fraction of debt
+    ///         value in mechanical manipulation cost.
+    function test_BetaSecurityModelAllowsFullSupplyDirectOracleActivation() public {
+        _setAllSamples(0, 1000);
+        hub.setEndogenousRiskConfig(address(riskPool), 1000);
+
+        // At USDC tick 0, 1 wsXMR (1e8 raw) and 100 USDC (1e8 raw) form a
+        // balanced full-range position with L = 1e8. Seed exactly that much DOL
+        // and exactly 1 wsXMR of system debt.
+        stdstore.target(address(hub)).sig("directOracleLiquidityTotal()").checked_write(uint256(1e8));
+        stdstore.target(address(hub)).sig("globalTotalDebt()").checked_write(uint256(1e8));
+        hub.setEndogenousMinDepthValue(0);
+        _seedOracleSecurityCheckpoints();
+
+        wsXmrStorage.EndogenousRisk memory risk = hub.getEndogenousRisk();
+        assertGt(risk.oracleSecuritySystem, 0, "seeded DOL must produce positive security");
+        assertGe(
+            risk.oracleSecuritySystem,
+            risk.fullSecurityRequirement,
+            "full-supply balanced DOL must be able to satisfy the beta FULL requirement"
+        );
+        assertTrue(risk.active, "feasible beta security must activate mint confidence");
+        assertTrue(risk.liquidationActive, "feasible beta security must activate liquidation confidence");
+    }
+
+    /// @notice The security model is tunable during the admin-upgradable beta but
+    ///         remains frozen once deployer powers are locked.
+    function test_OracleSecurityModelTuningLocksWithDeployer() public {
+        (uint256 honest,,,,,,,,,) = hub.getOracleSecurityModel();
+        assertEq(honest, 8000, "constructor must initialize beta default");
+
+        hub.setOracleSecurityModel(7000, 8000, 2500, 4500, 20000, 4142, 900, 1400, 900, 2400);
+        (uint256 tuned,,,,,,,,,) = hub.getOracleSecurityModel();
+        assertEq(tuned, 7000, "pre-lock tuning must update the model");
+
+        vm.expectRevert();
+        hub.setOracleSecurityModel(7000, 8000, 2500, 4500, 20000, 4143, 900, 1400, 900, 2400);
+
+        vm.prank(user);
+        vm.expectRevert();
+        hub.setOracleSecurityModel(7000, 8000, 2500, 4500, 20000, 4142, 900, 1400, 900, 2400);
+
+        hub.lockDeployer();
+        vm.expectRevert();
+        hub.setOracleSecurityModel(7000, 8000, 2500, 4500, 20000, 4142, 900, 1400, 900, 2400);
+    }
 }

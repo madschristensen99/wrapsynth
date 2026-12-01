@@ -67,6 +67,33 @@ interface IwsXmrHub {
     function setLiquidityRouter(address router) external;
     function setBootstrapDebtCaps(uint256 globalDebtCap, uint256 vaultDebtCap) external;
     function pokeOracleSecurity() external;
+    function setOracleSecurityModel(
+        uint256 assumedHonestDirectBps,
+        uint256 dolWsxmrWeightBps,
+        uint256 coLPCollateralWeightBps,
+        uint256 coLPWsxmrWeightBps,
+        uint256 oracleStressRatioBps,
+        uint256 oracleStressSqrtMinusOneBps,
+        uint256 mintSecurityMultipleBps,
+        uint256 fullSecurityMultipleBps,
+        uint256 vaultSecurityMultipleBps,
+        uint256 excessSecurityMultipleBps
+    ) external;
+    function getOracleSecurityModel()
+        external
+        view
+        returns (
+            uint256 assumedHonestDirectBps,
+            uint256 dolWsxmrWeightBps,
+            uint256 coLPCollateralWeightBps,
+            uint256 coLPWsxmrWeightBps,
+            uint256 oracleStressRatioBps,
+            uint256 oracleStressSqrtMinusOneBps,
+            uint256 mintSecurityMultipleBps,
+            uint256 fullSecurityMultipleBps,
+            uint256 vaultSecurityMultipleBps,
+            uint256 excessSecurityMultipleBps
+        );
     
     // ========== FACET OPERATIONS ==========
     

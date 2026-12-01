@@ -520,15 +520,21 @@ max(0, hardenedBacking(v) − vaultObligationValue(v))
 The excess term exists because a manipulated auction against a healthy vault can
 transfer equity beyond the debt amount when auction competition is thin.
 
-Initial modeling ranges, explicitly subject to simulation:
+Beta correction: the initially proposed 1–3× gross-debt multiples are
+mathematically infeasible for a full-range endogenous pool. Even if all wsXMR
+supply is locked as balanced direct oracle liquidity, weighted mechanical
+manipulation capital is only a fraction of total debt value. The beta model
+therefore treats debt multiples as growth throttles and puts the principal
+wrongful-liquidation comparison on vault-level extractable equity:
 
-- `MINT_SECURITY_MULTIPLE_BPS`: 10000–20000 (1–2× system debt value);
-- `FULL_SECURITY_MULTIPLE_BPS`: 20000–30000 (2–3× system debt value);
-- `VAULT_SECURITY_MULTIPLE_BPS`: 10000–20000 (1–2× vault obligation value);
-- `EXCESS_SECURITY_MULTIPLE_BPS`: 10000–20000 (1–2× vault excess collateral).
+- `MINT_SECURITY_MULTIPLE_BPS`: 1000 (10% of system debt value);
+- `FULL_SECURITY_MULTIPLE_BPS`: 1500 (15% of system debt value);
+- `VAULT_SECURITY_MULTIPLE_BPS`: 1000 (10% of vault obligation value);
+- `EXCESS_SECURITY_MULTIPLE_BPS`: 2500 (25% of vault excess collateral).
 
-These are security-cost multiples, not liquidity TVL multiples. They should be
-revisited only with attack-cost simulation.
+These are security-capital multiples, not liquidity TVL multiples. They are
+beta-tunable before deployer lock and still require attack-cost simulation and
+production sign-off.
 
 ### 9.3 State transitions
 
@@ -927,17 +933,17 @@ the simulation results in §18.3.
 
 | Parameter | Conservative initial value |
 |---|---:|
-| `ASSUMED_HONEST_DIRECT_BPS` | 4000 (40%) |
-| `DOL_WSXMR_WEIGHT_BPS` | 6000 (60%) |
-| `COLP_COLLATERAL_WEIGHT_BPS` | 2000 (20%) |
-| `COLP_WSXMR_WEIGHT_BPS` | 3500 (35%) |
-| `ORACLE_STRESS_RATIO` | 1.5× |
+| `ASSUMED_HONEST_DIRECT_BPS` | 8000 (80%) |
+| `DOL_WSXMR_WEIGHT_BPS` | 9000 (90%) |
+| `COLP_COLLATERAL_WEIGHT_BPS` | 3000 (30%) |
+| `COLP_WSXMR_WEIGHT_BPS` | 5000 (50%) |
+| `ORACLE_STRESS_RATIO` | 2× |
 | `ORACLE_MAX_DIVERGENCE_BPS` | 1200 (12%) |
 | `ORACLE_SPOT_MAX_DEVIATION_BPS` | 750 (7.5%) |
-| `MINT_SECURITY_MULTIPLE_BPS` | 15000 (1.5×) |
-| `FULL_SECURITY_MULTIPLE_BPS` | 25000 (2.5×) |
-| `VAULT_SECURITY_MULTIPLE_BPS` | 15000 (1.5×) |
-| `EXCESS_SECURITY_MULTIPLE_BPS` | 15000 (1.5×) |
+| `MINT_SECURITY_MULTIPLE_BPS` | 1000 (10%) |
+| `FULL_SECURITY_MULTIPLE_BPS` | 1500 (15%) |
+| `VAULT_SECURITY_MULTIPLE_BPS` | 1000 (10%) |
+| `EXCESS_SECURITY_MULTIPLE_BPS` | 2500 (25%) |
 | `ORACLE_LP_UNBONDING_SECONDS` | 259200 (72h) |
 | `FULL_MATURITY_SECONDS` | 129600 (36h) |
 | `FULL_RECOVERY_SECONDS` | 43200 (12h) |

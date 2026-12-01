@@ -165,6 +165,16 @@ function parseAddresses(output) {
         kickBondMin: grabUint('KICK_BOND_MIN'),
         bootstrapGlobalDebtCap: grabUint('Bootstrap global debt cap'),
         bootstrapVaultDebtCap: grabUint('Bootstrap vault debt cap'),
+        oracleAssumedHonestDirectBps: grabUint('Oracle assumed honest direct bps'),
+        oracleDolWsxmrWeightBps: grabUint('Oracle DOL wsXMR weight bps'),
+        oracleCoLPCollateralWeightBps: grabUint('Oracle co-LP collateral weight bps'),
+        oracleCoLPWsxmrWeightBps: grabUint('Oracle co-LP wsXMR weight bps'),
+        oracleStressRatioBps: grabUint('Oracle stress ratio bps'),
+        oracleStressSqrtMinusOneBps: grabUint('Oracle stress sqrt minus one bps'),
+        oracleMintSecurityMultipleBps: grabUint('Oracle mint security multiple bps'),
+        oracleFullSecurityMultipleBps: grabUint('Oracle full security multiple bps'),
+        oracleVaultSecurityMultipleBps: grabUint('Oracle vault security multiple bps'),
+        oracleExcessSecurityMultipleBps: grabUint('Oracle excess security multiple bps'),
     };
 
     // Also try the summary section
@@ -212,12 +222,31 @@ function writeDeployment(chain, addr) {
             liquidationRatioPercent: 120,
             coLPLiquidityTreatment: 'bounded-oracle-eligible-credit-with-direct-liquidity-requirement',
             currentLiquidityCap: true,
+            oracleSecurityModel: {
+                assumedHonestDirectBps: addr.oracleAssumedHonestDirectBps || null,
+                dolWsxmrWeightBps: addr.oracleDolWsxmrWeightBps || null,
+                coLPCollateralWeightBps: addr.oracleCoLPCollateralWeightBps || null,
+                coLPWsxmrWeightBps: addr.oracleCoLPWsxmrWeightBps || null,
+                stressRatioBps: addr.oracleStressRatioBps || null,
+                stressSqrtMinusOneBps: addr.oracleStressSqrtMinusOneBps || null,
+                mintSecurityMultipleBps: addr.oracleMintSecurityMultipleBps || null,
+                fullSecurityMultipleBps: addr.oracleFullSecurityMultipleBps || null,
+                vaultSecurityMultipleBps: addr.oracleVaultSecurityMultipleBps || null,
+                excessSecurityMultipleBps: addr.oracleExcessSecurityMultipleBps || null,
+            },
         },
         deploymentFloors: {
             minThreshold: addr.minThreshold || null,
             kickBondMin: addr.kickBondMin || null,
             bootstrapGlobalDebtCap: addr.bootstrapGlobalDebtCap || null,
             bootstrapVaultDebtCap: addr.bootstrapVaultDebtCap || null,
+        },
+        adminControl: {
+            finalLockSkipped: (process.env.SKIP_FINAL_LOCK || '').toLowerCase() === 'true',
+            deployerOperationsLocked: (process.env.SKIP_FINAL_LOCK || '').toLowerCase() !== 'true',
+            disclosure: (process.env.SKIP_FINAL_LOCK || '').toLowerCase() === 'true'
+                ? 'BETA: deployer powers intentionally remain unlocked; deployment is admin-upgradable.'
+                : 'Deployer powers locked at deployment completion.',
         },
         collateralKey: CHAINS[chain].collateralKey,
         collateralAddress: (CHAINS[chain].manifest || {})[CHAINS[chain].collateralKey] || null,
@@ -326,17 +355,28 @@ async function main() {
         }
         writeDeployment(chain, addr);
 
-        // ── Step 3: testFullCycleNow ──────────────────────────────────────────
-        section('STEP 3: testFullCycleNow (mint + burn)');
-        await runInherit('node', [`scripts/testFullCycleNow.${chain}.js`]);
+        // ── Steps 3–5: optional live smoke tests ─────────────────────────────
+        // These scripts use simulated contract-path Monero steps. They are useful
+        // for disposable rehearsals, but on a real deployment they can leave
+        // operator-held supply whose XMR backing must be reconciled separately.
+        // Never run them implicitly immediately after deployment.
+        const smokeTestsEnabled = ['1', 'true', 'yes'].includes(
+            (process.env.RUN_POST_DEPLOY_SMOKE_TESTS || '').toLowerCase()
+        );
+        if (smokeTestsEnabled) {
+            section('STEP 3: testFullCycleNow (mint + burn)');
+            await runInherit('node', [`scripts/testFullCycleNow.${chain}.js`]);
 
-        // ── Step 4: testCoLPNow ───────────────────────────────────────────────
-        section('STEP 4: testCoLPNow (co-LP position)');
-        await runInherit('node', [`scripts/testCoLPNow.${chain}.js`]);
+            section('STEP 4: testCoLPNow (co-LP position)');
+            await runInherit('node', [`scripts/testCoLPNow.${chain}.js`]);
 
-        // ── Step 5: testPoolSwaps ─────────────────────────────────────────────
-        section('STEP 5: testPoolSwaps (pool trading)');
-        await runInherit('node', [`scripts/testPoolSwaps.${chain}.js`]);
+            section('STEP 5: testPoolSwaps (pool trading)');
+            await runInherit('node', [`scripts/testPoolSwaps.${chain}.js`]);
+        } else {
+            section('POST-DEPLOY SMOKE TESTS SKIPPED');
+            log('Set RUN_POST_DEPLOY_SMOKE_TESTS=1 to run simulated contract-path smoke tests explicitly.', 'yellow');
+            log('For real beta validation, use the real-XMR LP daemon flow instead.', 'yellow');
+        }
 
         // ── Done ──────────────────────────────────────────────────────────────
         const dur = ((Date.now() - t0) / 1000).toFixed(1);
