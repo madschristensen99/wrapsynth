@@ -84,7 +84,7 @@ export const CHAINS = {
             decimals: 6,
             collateralScale: '1000000000000',
             name: 'USD Coin',
-            icon: null,
+            icon: 'assets/tokens/usdc.png',
             priceProxy: { fixedUsd: 1 },
             address: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
             whatItIs: 'Native USDC on Base — Circle-issued USD stablecoin',
