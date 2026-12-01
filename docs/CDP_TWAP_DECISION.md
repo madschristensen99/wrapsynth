@@ -1,3 +1,5 @@
+> **Historical design note:** this document describes the earlier direct-vs-oracle-co-LP oracle-security split. The current implementation uses one uniform canonical full-range liquidity class with a single circularity haircut; see `ENDOGENOUS_CDP_BNB_BASE.md` for current behavior.
+
 # CDP + TWAP vs. Oracle-Free Thresholds — Decision Doc
 
 > **Status: decision record; direction implemented in hardened form on EVM,

@@ -1,7 +1,7 @@
 // Monero RPC Client
 // Handles all Monero daemon and wallet RPC interactions
 
-import { MONERO_CONFIG } from './config.js?v=3.66';
+import { MONERO_CONFIG } from './config.js?v=3.67';
 
 /**
  * Monero RPC Client for daemon and wallet operations

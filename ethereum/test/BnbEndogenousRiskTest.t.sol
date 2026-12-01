@@ -59,12 +59,11 @@ contract BnbEndogenousRiskTest is BnbTestBase {
         // Endogenous-confidence unit tests isolate current-window/security behavior.
         // Recovery/maturity continuity is tested separately; seed aged checkpoints here
         // so these tests do not need to warp hours or invalidate atomic-flow deadlines.
-        stdstore.target(address(hub)).sig("mintRecoveryStartedAt()")
-            .checked_write(block.timestamp - hub.MINT_RECOVERY_SECONDS() - 1);
-        stdstore.target(address(hub)).sig("fullRecoveryStartedAt()")
-            .checked_write(block.timestamp - hub.FULL_RECOVERY_SECONDS() - 1);
+        // The simplified oracle has one continuity checkpoint. Seed it older than
+        // both the recovery and pool-maturity requirements so unit tests can isolate
+        // current security/price behavior without multi-hour warps.
         stdstore.target(address(hub)).sig("oracleSecuritySince()")
-            .checked_write(block.timestamp - hub.FULL_MATURITY_SECONDS() - 1);
+            .checked_write(block.timestamp - hub.ACTIVATION_MATURITY_SECONDS() - 1);
     }
 
     function _activate(int24 tick, uint128 liquidity, uint256 minLiquidity) internal {
@@ -205,7 +204,7 @@ contract BnbEndogenousRiskTest is BnbTestBase {
         assertGt(risk.mintThreshold, baseMintThreshold, "mint side must use the conservative highest window");
     }
 
-    function test_ConcentratedCoLPLiquidityDoesNotActivateOracle() public {
+    function test_NormalCoLPLiquidityBootstrapsOracle() public {
         _lpVaultWithCollateral(lp, 4 ether);
         _completeOneWsxmrMint(lp, user);
         _initializePool();
@@ -219,15 +218,19 @@ contract BnbEndogenousRiskTest is BnbTestBase {
         uint256 trackedLiquidity = hub.protocolCoLPLiquidity();
         assertGt(trackedLiquidity, 0, "co-LP position must still be tracked for transparency");
 
-        // Concentrated instant-exit co-LP remains useful market-making capital, but
-        // it receives zero oracle-security credit. Even when it accounts for the
-        // pool's entire raw measured depth, it must not activate the oracle alone.
+        // Simplified canonical security: normal protocol co-LP is full-range and
+        // bootstraps the oracle as part of the single canonical liquidity class.
+        // Debt-scaled requirements are zeroed here to isolate the accounting rule.
         int24 tick = _oneToOneTick();
         uint128 coLpLiquidity = uint128(trackedLiquidity);
         _activate(tick, coLpLiquidity, coLpLiquidity);
         stdstore.target(address(hub)).sig("directOracleLiquidityTotal()").checked_write(uint256(0));
+        stdstore.target(address(hub)).sig("globalTotalDebt()").checked_write(uint256(0));
+        stdstore.target(address(hub)).sig("globalPendingMintWsxmr()").checked_write(uint256(0));
         wsXmrStorage.EndogenousRisk memory risk = hub.getEndogenousRisk();
-        assertFalse(risk.active, "instant-exit concentrated co-LP must not activate the oracle");
+        assertEq(risk.canonicalLiquidity, trackedLiquidity, "normal co-LP must be canonical oracle liquidity");
+        assertGt(risk.oracleSecuritySystem, 0, "canonical co-LP must produce positive manipulation-cost security");
+        assertTrue(risk.active, "normal full-range co-LP must bootstrap the simplified oracle");
         assertEq(risk.harmonicLiquidity, trackedLiquidity, "raw reported liquidity must not subtract co-LP");
 
         vm.prank(user);
@@ -307,7 +310,7 @@ contract BnbEndogenousRiskTest is BnbTestBase {
         IBurnFacet(address(hub)).refundCommittedBurn(burnId, userSecret);
         assertEq(wsxmr.balanceOf(user), balanceBeforeRefund + burnAmount, "atomic refund must restore escrowed wsXMR");
 
-        vm.warp(block.timestamp + 200);
+        vm.warp(block.timestamp + hub.KICK_GRACE_BLOCKS() - 3500 + 1);
         LiquidationAuctionFacet(address(hub)).openAuction(lp);
         assertEq(
             wsxmr.balanceOf(user), balanceBeforeRefund + burnAmount, "auction must not claw back the executed refund"
@@ -453,8 +456,10 @@ contract BnbEndogenousRiskTest is BnbTestBase {
         assertTrue(risk.active, "test requires active oracle confidence");
         assertGt(risk.oracleSecuritySystem, 0, "test requires positive measured security");
 
+        (,, uint256 longPrice) = hub.getOraclePrices();
+        (,,, uint256 activationSecurityMultiple,,) = hub.getOracleSecurityModel();
         uint256 boundaryWsxmr = (risk.oracleSecuritySystem * 1e8 * 10000)
-            / (risk.longPrice * 15000) + 1;
+            / (longPrice * activationSecurityMultiple) + 1;
         uint256 xmrAmount = boundaryWsxmr * 1e4;
 
         _lpVaultWithCollateral(lp, 1 ether);

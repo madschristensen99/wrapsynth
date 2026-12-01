@@ -50,7 +50,7 @@ if ('serviceWorker' in navigator) {
     });
 }
 </script>
-<link rel="stylesheet" href="app-styles.css?v=3.41">
+<link rel="stylesheet" href="app-styles.css?v=3.67">
 </head>
 <body class="app-page">
 <!-- Animated Background -->
@@ -114,6 +114,20 @@ if ('serviceWorker' in navigator) {
 
   <div class="banner banner-warning" style="margin-top:18px">
     <strong>Capped Base beta.</strong> Bootstrap debt caps are 10 wsXMR globally and 5 wsXMR per vault. The current deployment is admin-upgradable, oracle security is still bootstrapping, and LP-custodied XMR backing is beta-operated. Use small amounts only.
+  </div>
+
+  <div class="risk-strip" id="risk-strip">
+    <div class="risk-title">
+      <b>Market backing status</b>
+      <span id="risk-mode">Loading…</span>
+    </div>
+    <div id="risk-mode-detail" style="font-size:11.5px;color:var(--muted);line-height:1.45;margin-bottom:9px">Reading oracle state…</div>
+    <div class="risk-grid">
+      <div class="risk-cell"><span>Canonical liquidity</span><b id="risk-liquidity">—</b></div>
+      <div class="risk-cell"><span>Mint coverage</span><b id="risk-mint-threshold">—</b></div>
+      <div class="risk-cell"><span>Liquidation trigger</span><b id="risk-liquidation-threshold">—</b></div>
+      <div class="risk-cell"><span>Execution price</span><b>Auction</b></div>
+    </div>
   </div>
 
   <!-- Resume Active Swap Banner -->
@@ -422,17 +436,10 @@ if ('serviceWorker' in navigator) {
             <span id="colp-percentage-feedback"></span>
           </div>
 
+          <div style="font-size:12px;color:var(--muted);line-height:1.45;margin:8px 0">Beta co-LP positions are opened full-range and count as canonical protocol liquidity.</div>
           <button class="cta" id="co-lp-open" disabled>Open Co-LP Position</button>
           <div id="co-lp-status" style="display:none;margin-top:10px;padding:10px 12px;border:1px solid var(--line-2);border-radius:8px;font-size:13px;color:var(--muted);line-height:1.5"></div>
           
-          <div id="co-lp-lp-settings" class="hidden" style="margin-top:20px;padding-top:20px;border-top:1px solid var(--line-2)">
-            <h3 style="font-family:'Plus Jakarta Sans';font-size:14px;font-weight:600;margin-bottom:12px">LP Settings</h3>
-            <div class="label-row"><span>Max Co-LP Range (bps)</span></div>
-            <div class="addr-field">
-              <input id="co-lp-max-range" type="number" placeholder="e.g. 2500" />
-            </div>
-            <button class="cta ghost" id="co-lp-set-range">Update Range</button>
-          </div>
         </div>
       </div>
 
@@ -488,8 +495,8 @@ if ('serviceWorker' in navigator) {
 
 <!-- Populate footer address links from the active chain's manifest -->
 <script type="module">
-  const { bootChain } = await import('./js/chainPicker.js?v=3.66');
-  const { getActiveChain, CONTRACTS } = await import('./js/config.js?v=3.66');
+  const { bootChain } = await import('./js/chainPicker.js?v=3.67');
+  const { getActiveChain, CONTRACTS } = await import('./js/config.js?v=3.67');
   const key = await bootChain();
   if (key) {
     const explorer = getActiveChain().explorer;
@@ -502,6 +509,6 @@ if ('serviceWorker' in navigator) {
     if (router && CONTRACTS.liquidityRouter) { router.textContent = short(CONTRACTS.liquidityRouter); router.href = `${explorer}/address/${CONTRACTS.liquidityRouter}`; }
   }
 </script>
-<script type="module" src="./js/main.js?v=3.66"></script>
+<script type="module" src="./js/main.js?v=3.67"></script>
 </body>
 </html>

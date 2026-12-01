@@ -70,7 +70,7 @@ async function main() {
         'function endogenousMinLiquidity() view returns (uint256)',
         'function endogenousMinDepthValue() view returns (uint256)',
         'function minThreshold() view returns (uint256)',
-        'function getEndogenousRisk() view returns (tuple(bool active, bool liquidationActive, uint8 confidence, uint256 shortPrice, uint256 mediumPrice, uint256 longPrice, uint256 mintThreshold, uint256 liquidationThreshold, uint256 harmonicLiquidity, uint256 oracleSecuritySystem, uint256 upwardOracleSecuritySystem, uint256 downwardOracleSecuritySystem, uint256 mintSecurityRequirement, uint256 fullSecurityRequirement, uint256 divergenceBps))',
+        'function getEndogenousRisk() view returns (tuple(bool active, bool liquidationActive, uint8 confidence, uint256 mintThreshold, uint256 liquidationThreshold, uint256 harmonicLiquidity, uint256 oracleSecuritySystem, uint256 canonicalLiquidity, uint256 securityRequirement, uint256 divergenceBps))',
         'function getVaultCount() view returns (uint256)',
         'function liquidityRouter() view returns (address)',
     ], provider);

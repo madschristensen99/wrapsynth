@@ -8,10 +8,12 @@ import {IwsXmrLiquidityRouter} from "../interfaces/router/IwsXmrLiquidityRouter.
 import {IErrors} from "../interfaces/IErrors.sol";
 
 /// @title OracleLPFacet
-/// @notice Direct oracle-liquidity path: externally funded, full-range, time-delayed liquidity.
+/// @notice External canonical-liquidity path: externally funded, full-range,
+///         time-delayed liquidity.
 /// @dev Kept separate from CoLPFacet to stay below the EIP-170 contract-size limit.
-///      These positions never deploy vault collateral, so their collateral leg is
-///      meaningfully less circular than co-LP. Exit always requires unbonding.
+///      In the simplified oracle this receives exactly the same canonical security
+///      weight as protocol co-LP; the unbonding delay is a liquidity commitment,
+///      not a provenance or independence weight.
 contract OracleLPFacet is wsXmrStorage, IErrors {
     using SafeERC20 for IERC20;
 

@@ -10,14 +10,14 @@
 //   --bundle --format=esm --inject:frontend/buffer-shim.js \
 //   --outfile=../frontend/js/solana/sdk.js
 
-import { getActiveChain, loadDeployment } from '../config.js?v=3.66';
+import { getActiveChain, loadDeployment } from '../config.js?v=3.67';
 import {
     web3, splToken, BN,
     cfg, conn, program, attachWallet, walletTx, confirm, fetchRetry,
     vaultPda, pendingReturns, collateralAccounts, nextNonce,
     listVaults, pdas, accounts, secrets,
 } from './sdk.js?v=3';
-import { computeDepositAddress } from '../moneroCrypto.js?v=3.66';
+import { computeDepositAddress } from '../moneroCrypto.js?v=3.67';
 
 const {
     PublicKey, SystemProgram, ComputeBudgetProgram, Transaction,

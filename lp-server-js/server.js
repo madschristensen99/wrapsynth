@@ -111,11 +111,10 @@ const HUB_ABI = [
   'function KICK_COOLDOWN_BLOCKS() external view returns (uint256)',
   'function wsxmrToken() external view returns (address)',
   'function collateralToken() external view returns (address)',
-  'function getEndogenousRisk() external view returns (tuple(bool active, bool liquidationActive, uint8 confidence, uint256 shortPrice, uint256 mediumPrice, uint256 longPrice, uint256 mintThreshold, uint256 liquidationThreshold, uint256 harmonicLiquidity, uint256 oracleSecuritySystem, uint256 upwardOracleSecuritySystem, uint256 downwardOracleSecuritySystem, uint256 mintSecurityRequirement, uint256 fullSecurityRequirement, uint256 divergenceBps))',
+  'function getEndogenousRisk() external view returns (tuple(bool active, bool liquidationActive, uint8 confidence, uint256 mintThreshold, uint256 liquidationThreshold, uint256 harmonicLiquidity, uint256 oracleSecuritySystem, uint256 canonicalLiquidity, uint256 securityRequirement, uint256 divergenceBps))',
   'function pokeOracleSecurity() external',
-  'function mintRecoveryStartedAt() external view returns (uint256)',
-  'function fullRecoveryStartedAt() external view returns (uint256)',
   'function oracleSecuritySince() external view returns (uint256)',
+  'function getOraclePrices() external view returns (uint256 shortPrice, uint256 mediumPrice, uint256 longPrice)',
   'function isVaultLiquidatable(address lpAddress) external view returns (bool)',
   'function endogenousMinLiquidity() external view returns (uint256)',
   'function protocolCoLPLiquidity() external view returns (uint256)',
@@ -1746,9 +1745,12 @@ async function processCoLPRequest(ctx, reqIdHex) {
   let referenceSource;
   try {
     const risk = await ctx.hub.getEndogenousRisk();
-    if (risk.active && BigInt(risk.shortPrice) > 0n) {
-      referencePrice18 = BigInt(risk.shortPrice);
-      referenceSource = 'endogenous-short-price';
+    if (risk.active) {
+      const [shortPrice] = await ctx.hub.getOraclePrices();
+      if (BigInt(shortPrice) > 0n) {
+        referencePrice18 = BigInt(shortPrice);
+        referenceSource = 'endogenous-short-price';
+      }
     }
   } catch {}
   if (!referencePrice18) {

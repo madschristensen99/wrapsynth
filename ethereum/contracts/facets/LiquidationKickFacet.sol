@@ -42,34 +42,15 @@ contract LiquidationKickFacet is wsXmrStorage {
         if (debt == 0) revert IErrors.InsufficientDebt();
         _snapshotLastGoodRisk();
 
-        // Only FULL_ACTIVE oracle confidence may objectively justify a kick. In
-        // MINT_ACTIVE/BOOTSTRAP/DEGRADED the bonded kick remains a fallback challenge,
+        // Only ACTIVE oracle confidence may objectively justify a kick. In
+        // BOOTSTRAP/DEGRADED the bonded kick remains a fallback challenge,
         // not solvency proof. The vault-specific upward manipulation-cost proxy must
         // also scale with that vault's obligations so a small liquidatable vault cannot
         // be judged by security that is cheap relative to the extractable collateral.
         EndogenousRisk memory risk = _endogenousRisk();
         if (risk.liquidationActive) {
             uint256 obligations = debt + v.pendingDebt + v.interLPPayableTotal;
-            uint256 medianPrice = _median3(risk.shortPrice, risk.mediumPrice, risk.longPrice);
-            uint256 vaultDebtValue = (obligations * medianPrice) / WSXMR_DECIMALS;
-            uint256 vaultSecurityRequirement = (vaultDebtValue * VAULT_SECURITY_MULTIPLE_BPS) / BPS_DENOMINATOR;
-
-            // A manipulated auction against a healthy vault can extract equity beyond
-            // the debt payment. Use face-value backing here deliberately: conservative
-            // unwind backing is appropriate for proving insolvency, but underestimating
-            // extractable equity would weaken the manipulation-cost requirement.
-            uint256 faceBacking = v.collateralShares + v.deployedCollateral;
-            uint256 excessValue = faceBacking > vaultDebtValue ? faceBacking - vaultDebtValue : 0;
-            uint256 excessRequirement = (excessValue * EXCESS_SECURITY_MULTIPLE_BPS) / BPS_DENOMINATOR;
-            if (excessRequirement > vaultSecurityRequirement) vaultSecurityRequirement = excessRequirement;
-
-            uint256 minPrice = risk.shortPrice < risk.mediumPrice
-                ? (risk.shortPrice < risk.longPrice ? risk.shortPrice : risk.longPrice)
-                : (risk.mediumPrice < risk.longPrice ? risk.mediumPrice : risk.longPrice);
-            (uint256 effectiveCollateral,) = _effectiveOracleSidesForVault(minPrice, lpVault);
-            uint256 vaultUpwardSecurity =
-                (effectiveCollateral * ORACLE_STRESS_SQRT_MINUS_ONE_BPS) / BPS_DENOMINATOR;
-            if (vaultUpwardSecurity < vaultSecurityRequirement) revert NotLiquidatable();
+            if (!_vaultOracleSecurityPass(v, obligations)) revert NotLiquidatable();
             if (_marketLiquidationCoverageOk(v, obligations, risk.liquidationThreshold)) {
                 revert NotLiquidatable();
             }
@@ -124,10 +105,11 @@ contract LiquidationKickFacet is wsXmrStorage {
         uint256 backing = _freeCollateral(v) + _conservativeCoLPBackingCredit(v, obligations, backingThreshold);
         uint256 vaultOracleSecurity;
         if (risk.liquidationActive) {
-            uint256 minPrice = risk.shortPrice < risk.mediumPrice
-                ? (risk.shortPrice < risk.longPrice ? risk.shortPrice : risk.longPrice)
-                : (risk.mediumPrice < risk.longPrice ? risk.mediumPrice : risk.longPrice);
-            (uint256 effectiveCollateral,) = _effectiveOracleSidesForVault(minPrice, lpVault);
+            (uint256 shortPrice, uint256 mediumPrice, uint256 longPrice) = _twapPrices();
+            uint256 minPrice = shortPrice < mediumPrice
+                ? (shortPrice < longPrice ? shortPrice : longPrice)
+                : (mediumPrice < longPrice ? mediumPrice : longPrice);
+            (uint256 effectiveCollateral,) = _effectiveOracleSides(minPrice);
             vaultOracleSecurity = (effectiveCollateral * ORACLE_STRESS_SQRT_MINUS_ONE_BPS) / BPS_DENOMINATOR;
         }
 

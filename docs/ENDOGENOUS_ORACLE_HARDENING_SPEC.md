@@ -1,3 +1,5 @@
+> **Historical design note:** this document describes the earlier direct-vs-oracle-co-LP weighted security model. The current implementation uses the simplified uniform canonical-liquidity model documented in `ENDOGENOUS_CDP_BNB_BASE.md`; this file is retained for design history and attack analysis, not as exact current behavior.
+
 # Endogenous Oracle Hardening — Implementation Specification
 
 > **Status: active target design, partially implemented in the EVM working

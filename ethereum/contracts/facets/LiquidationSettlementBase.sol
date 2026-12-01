@@ -32,9 +32,43 @@ abstract contract LiquidationSettlementBase is wsXmrStorage {
     event AuctionOpened(address indexed vault, uint256 offeredCollateral);
     event VaultFrozen(address indexed vault);
 
-    /// @dev Runs the grace→auction transition exactly once.
-    function _ensureAuctionOpened(address lpVault, Vault storage v, Kick storage k) internal {
-        if (k.auctionOpened) return;
+    /// @dev Runs the grace→auction transition exactly once. Returns false when an
+    ///      objectively triggered kick is cancelled because the market defense
+    ///      succeeded during the public grace window.
+    function _ensureAuctionOpened(address lpVault, Vault storage v, Kick storage k) internal returns (bool) {
+        if (k.auctionOpened) return true;
+
+        // Battle/defense recheck for objectively triggered endogenous kicks. The
+        // kick is not a point-of-no-return at the manipulated price observed hours
+        // earlier: before burning state into an auction, re-read current market
+        // risk. If current time-weighted pricing shows the vault covered again,
+        // the challenge was repelled and the kicker's bond compensates the vault.
+        // Loss of activation security must not itself cancel the kick; a vault
+        // cannot escape liquidation by withdrawing its own canonical liquidity.
+        if (k.oracleConfidenceAtKick == OracleConfidence.ACTIVE) {
+            EndogenousRisk memory risk = _endogenousRisk();
+            uint256 obligations = _totalObligations(v);
+            // The recheck must not require the oracle to remain ACTIVE. Otherwise
+            // a vault could repel a valid objective kick simply by withdrawing its
+            // own canonical liquidity and driving security below the activation
+            // requirement. Price evidence is still useful in BOOTSTRAP: cancellation
+            // is allowed only when current time-weighted market pricing says the
+            // vault is covered again. If pricing is unreadable or stress-divergent,
+            // fail closed and leave the kick open for a later retry rather than
+            // converting possibly manipulated data into irreversible collateral
+            // seizure.
+            if (risk.confidence == OracleConfidence.DEGRADED || risk.liquidationThreshold == 0) {
+                revert OracleDegraded();
+            }
+            if (_marketLiquidationCoverageOk(v, obligations, risk.liquidationThreshold)) {
+                v.collateralShares += k.bond;
+                vaultLastKickResolved[lpVault] = block.timestamp;
+                delete vaultKicks[lpVault];
+                emit KickCancelled(lpVault, k.kicker, k.bond, true);
+                return false;
+            }
+        }
+
         k.auctionOpened = true;
 
         _settleInFlightBurns(v, lpVault);
@@ -52,6 +86,7 @@ abstract contract LiquidationSettlementBase is wsXmrStorage {
         k.offeredCollateral = _freeCollateral(v);
 
         emit AuctionOpened(lpVault, k.offeredCollateral);
+        return true;
     }
 
     /// @dev ENDED kick → FROZEN. Runs in-flight settlement first if the auction
@@ -62,7 +97,7 @@ abstract contract LiquidationSettlementBase is wsXmrStorage {
         if (!k.active) revert NoActiveKick();
         if (_kickPhase(k) != KickPhase.ENDED) revert AuctionNotEnded();
 
-        _ensureAuctionOpened(lpVault, v, k);
+        if (!_ensureAuctionOpened(lpVault, v, k)) return;
 
         vaultFrozen[lpVault] = true;
         vaultLastKickResolved[lpVault] = block.timestamp;

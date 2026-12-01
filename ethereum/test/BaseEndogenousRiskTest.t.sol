@@ -58,12 +58,11 @@ contract BaseEndogenousRiskTest is BaseTestBase {
         // Endogenous-confidence unit tests isolate current-window/security behavior.
         // Recovery/maturity continuity is tested separately; seed aged checkpoints here
         // so these tests do not need to warp hours or invalidate atomic-flow deadlines.
-        stdstore.target(address(hub)).sig("mintRecoveryStartedAt()")
-            .checked_write(block.timestamp - hub.MINT_RECOVERY_SECONDS() - 1);
-        stdstore.target(address(hub)).sig("fullRecoveryStartedAt()")
-            .checked_write(block.timestamp - hub.FULL_RECOVERY_SECONDS() - 1);
+        // The simplified oracle has one continuity checkpoint. Seed it older than
+        // both the recovery and pool-maturity requirements so unit tests can isolate
+        // current security/price behavior without multi-hour warps.
         stdstore.target(address(hub)).sig("oracleSecuritySince()")
-            .checked_write(block.timestamp - hub.FULL_MATURITY_SECONDS() - 1);
+            .checked_write(block.timestamp - hub.ACTIVATION_MATURITY_SECONDS() - 1);
     }
 
     function _activate(int24 tick, uint128 liquidity, uint256 minLiquidity) internal {
@@ -131,31 +130,25 @@ contract BaseEndogenousRiskTest is BaseTestBase {
         assertLt(risk.liquidationThreshold, 1.28e18, "liquidation threshold should be near 1.2 collateral/wsXMR");
     }
 
-    function test_OracleRecoveryCheckpointsGateActivation() public {
+    function test_OracleRecoveryCheckpointGatesActivation() public {
         int24 tick = _oneToOneTick();
         _setAllSamples(tick, 1000);
         hub.setEndogenousRiskConfig(address(riskPool), 1000);
         stdstore.target(address(hub)).sig("directOracleLiquidityTotal()").checked_write(uint256(1e16));
 
         wsXmrStorage.EndogenousRisk memory risk = hub.getEndogenousRisk();
-        assertFalse(risk.active, "current security alone must not activate before a recovery checkpoint");
+        assertFalse(risk.active, "current security alone must not activate before a continuity checkpoint");
 
         uint256 start = block.timestamp;
         hub.pokeOracleSecurity();
-        assertGt(hub.mintRecoveryStartedAt(), 0, "poke must start mint recovery continuity");
+        assertGt(hub.oracleSecuritySince(), 0, "poke must start security continuity");
         assertFalse(hub.getEndogenousRisk().active, "fresh checkpoint must not activate immediately");
 
-        vm.warp(start + hub.MINT_RECOVERY_SECONDS() + 1);
+        vm.warp(start + hub.ACTIVATION_RECOVERY_SECONDS() + 1);
         risk = hub.getEndogenousRisk();
-        assertTrue(risk.active, "aged mint checkpoint must activate mint confidence");
-        assertFalse(risk.liquidationActive, "mint confidence must not permit objective liquidation");
-        assertTrue(risk.confidence == wsXmrStorage.OracleConfidence.MINT_ACTIVE);
-
-        vm.warp(start + hub.FULL_MATURITY_SECONDS() + 1);
-        risk = hub.getEndogenousRisk();
-        assertTrue(risk.active, "mature full-strength security must remain active");
-        assertTrue(risk.liquidationActive, "mature full-strength security must permit liquidation confidence");
-        assertTrue(risk.confidence == wsXmrStorage.OracleConfidence.FULL_ACTIVE);
+        assertTrue(risk.active, "aged continuity checkpoint must activate market pricing");
+        assertTrue(risk.liquidationActive, "the simplified ACTIVE state includes objective liquidation");
+        assertTrue(risk.confidence == wsXmrStorage.OracleConfidence.ACTIVE);
     }
 
     function test_WithdrawnCurrentLiquidityCannotActivateFromStaleHistory() public {
@@ -228,6 +221,60 @@ contract BaseEndogenousRiskTest is BaseTestBase {
         _kickVault(makeAddr("kicker"), lp);
     }
 
+    function test_ObjectiveKickIsCancelledWhenMarketDefenseRecoversBeforeAuction() public {
+        _lpVaultWithCollateral(lp, 220_000_000);
+        _completeOneWsxmrMint(lp, user);
+
+        int24 baseTick = _oneToOneTick();
+        int24 highTick = _highTick(baseTick);
+        _activate(highTick, 1000, 1000);
+        assertTrue(hub.isVaultLiquidatable(lp), "sustained high price should justify the initial kick");
+
+        address kicker = makeAddr("defenseKicker");
+        uint256 bond = _kickVault(kicker, lp);
+        uint256 collateralBefore = VaultFacet(address(hub)).getVault(lp).collateralShares;
+
+        // The public defense window works: the market recovers before the auction
+        // transition, so the manipulated/objective justification no longer exists.
+        _setAllSamples(baseTick, 1000);
+        vm.warp(block.timestamp + hub.KICK_GRACE_BLOCKS() + 1);
+        LiquidationAuctionFacet(address(hub)).openAuction(lp);
+
+        (bool active,,,,,,,) = LiquidationAuctionFacet(address(hub)).auctionState(lp);
+        assertFalse(active, "successful market defense must cancel the objective kick");
+        assertEq(
+            VaultFacet(address(hub)).getVault(lp).collateralShares,
+            collateralBefore + bond,
+            "repelled kicker bond must compensate vault equity"
+        );
+    }
+
+    function test_VaultCannotCancelObjectiveKickByWithdrawingCanonicalSecurity() public {
+        _lpVaultWithCollateral(lp, 220_000_000);
+        _completeOneWsxmrMint(lp, user);
+
+        int24 baseTick = _oneToOneTick();
+        int24 highTick = _highTick(baseTick);
+        _activate(highTick, 1000, 1000);
+        assertTrue(hub.isVaultLiquidatable(lp), "sustained high price should justify the initial kick");
+
+        address kicker = makeAddr("securityWithdrawalKicker");
+        _kickVault(kicker, lp);
+
+        // Canonical-security withdrawal turns the oracle back to BOOTSTRAP, but it
+        // must not erase the objective kick. Otherwise a vault could escape a valid
+        // liquidation simply by removing its own liquidity. Current price evidence is
+        // unchanged, so the auction transition must proceed.
+        stdstore.target(address(hub)).sig("directOracleLiquidityTotal()").checked_write(uint256(0));
+        assertFalse(hub.getEndogenousRisk().active, "test setup requires security to fall below activation");
+        vm.warp(block.timestamp + hub.KICK_GRACE_BLOCKS() + 1);
+        LiquidationAuctionFacet(address(hub)).openAuction(lp);
+
+        (bool active, , , uint256 offeredCollateral, , , , ) = LiquidationAuctionFacet(address(hub)).auctionState(lp);
+        assertTrue(active, "loss of oracle activation must not cancel an objectively triggered kick");
+        assertGt(offeredCollateral, 0, "auction must still open against the unrecovered vault");
+    }
+
     function test_SustainedHighPriceRaisesMintRequirementEvenIfLongWindowLow() public {
         int24 baseTick = _oneToOneTick();
         int24 highTick = _highTick(baseTick);
@@ -242,7 +289,7 @@ contract BaseEndogenousRiskTest is BaseTestBase {
         assertGt(risk.mintThreshold, baseMintThreshold, "mint side must use the conservative highest window");
     }
 
-    function test_ConcentratedCoLPGetsNoOracleCreditAndOracleCoLPUnbonds() public {
+    function test_NormalCoLPBootstrapsCanonicalOracleAndOracleCoLPUnbonds() public {
         _lpVaultWithCollateral(lp, 400_000_000);
         _completeOneWsxmrMint(lp, user);
         _initializePool();
@@ -254,22 +301,26 @@ contract BaseEndogenousRiskTest is BaseTestBase {
 
         uint256 trackedLiquidity = hub.protocolCoLPLiquidity();
         assertGt(trackedLiquidity, 0, "co-LP position must still be tracked for transparency");
-        assertEq(hub.coLPOracleLiquidityTotal(), 0, "concentrated instant-exit co-LP must receive zero oracle credit");
+        assertEq(hub.coLPOracleLiquidityTotal(), 0, "normal co-LP no longer uses the legacy oracle-eligibility ledger");
 
-        // Even with pool windows at the raw-L floor, non-eligible co-LP alone must not
-        // activate the oracle. Direct-liquidity seeding is removed here so this tests
-        // the provenance/range rule rather than bootstrap depth.
+        // Simplified canonical security: normal protocol co-LP is full-range and does
+        // bootstrap the oracle. Direct-liquidity seeding and debt-scaled requirements
+        // are removed here so this isolates the canonical co-LP accounting rule.
         int24 tick = _oneToOneTick();
         // Use a high raw-L activation floor so the oracle-eligible position is small
         // relative to the per-vault concentration cap; raw pool depth is independently
         // mocked here and is not the security measurement being tested.
         _activate(tick, 1e12, 1e12);
         stdstore.target(address(hub)).sig("directOracleLiquidityTotal()").checked_write(uint256(0));
+        stdstore.target(address(hub)).sig("globalTotalDebt()").checked_write(uint256(0));
+        stdstore.target(address(hub)).sig("globalPendingMintWsxmr()").checked_write(uint256(0));
         wsXmrStorage.EndogenousRisk memory risk = hub.getEndogenousRisk();
-        assertFalse(risk.active, "instant-exit concentrated co-LP must not activate the oracle");
+        assertEq(risk.canonicalLiquidity, trackedLiquidity, "normal co-LP must be canonical oracle liquidity");
+        assertGt(risk.oracleSecuritySystem, 0, "canonical co-LP must produce positive manipulation-cost security");
+        assertTrue(risk.active, "normal full-range co-LP must bootstrap the simplified oracle");
 
         uint256 oracleTokenId = _openUserOracleCoLP(coLpWsxmr, block.timestamp + 1 hours);
-        assertGt(hub.coLPOracleLiquidityTotal(), 0, "full-range unbonding co-LP must receive discounted oracle credit");
+        assertGt(hub.coLPOracleLiquidityTotal(), 0, "legacy oracle-co-LP bookkeeping remains available for unbonding positions");
         assertEq(
             hub.coLPOracleLiquidityByVault(lp),
             hub.coLPOracleLiquidityTotal(),
@@ -282,7 +333,8 @@ contract BaseEndogenousRiskTest is BaseTestBase {
 
         vm.prank(user);
         CoLPFacet(address(hub)).startCoLPOracleUnbonding(oracleTokenId);
-        assertEq(hub.coLPOracleLiquidityTotal(), 0, "oracle credit must be removed when unbonding starts");
+        assertEq(hub.coLPOracleLiquidityTotal(), 0, "legacy unbonding ledger must be removed when exit starts");
+        assertGt(hub.protocolCoLPLiquidity(), 0, "canonical liquidity remains while the position is still in the pool");
 
         vm.warp(block.timestamp + hub.ORACLE_LP_UNBONDING_SECONDS());
         vm.prank(user);
@@ -403,7 +455,7 @@ contract BaseEndogenousRiskTest is BaseTestBase {
         IBurnFacet(address(hub)).refundCommittedBurn(burnId, userSecret);
         assertEq(wsxmr.balanceOf(user), balanceBeforeRefund + burnAmount, "atomic refund must restore escrowed wsXMR");
 
-        vm.warp(block.timestamp + 200);
+        vm.warp(block.timestamp + hub.KICK_GRACE_BLOCKS() - 3500 + 1);
         LiquidationAuctionFacet(address(hub)).openAuction(lp);
         assertEq(
             wsxmr.balanceOf(user), balanceBeforeRefund + burnAmount, "auction must not claw back the executed refund"

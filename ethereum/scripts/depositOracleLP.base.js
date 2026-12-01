@@ -18,11 +18,9 @@ const { installDynamicFeeOverrides } = require('./evmFeeOverrides');
 const { HUB_ADDRESS, WSXMR_ADDRESS, COLLATERAL_ADDRESS, RPC_URL, EXPLORER } = require('./deploymentConfig.base');
 
 const RISK_TUPLE =
-    'tuple(bool active, bool liquidationActive, uint8 confidence, uint256 shortPrice, ' +
-    'uint256 mediumPrice, uint256 longPrice, uint256 mintThreshold, uint256 liquidationThreshold, ' +
-    'uint256 harmonicLiquidity, uint256 oracleSecuritySystem, uint256 upwardOracleSecuritySystem, ' +
-    'uint256 downwardOracleSecuritySystem, uint256 mintSecurityRequirement, ' +
-    'uint256 fullSecurityRequirement, uint256 divergenceBps)';
+    'tuple(bool active, bool liquidationActive, uint8 confidence, uint256 mintThreshold, ' +
+    'uint256 liquidationThreshold, uint256 harmonicLiquidity, uint256 oracleSecuritySystem, ' +
+    'uint256 canonicalLiquidity, uint256 securityRequirement, uint256 divergenceBps)';
 
 function parseRequiredAmount(envName, decimals) {
     const raw = process.env[envName];
@@ -128,9 +126,9 @@ async function main() {
     ]);
     console.log('directOracleLiquidityTotal:', totalLiquidity.toString());
     console.log('oracleSecuritySystem:', ethers.utils.formatEther(risk.oracleSecuritySystem), 'normalized collateral units');
-    console.log('mintSecurityRequirement:', ethers.utils.formatEther(risk.mintSecurityRequirement));
-    console.log('fullSecurityRequirement:', ethers.utils.formatEther(risk.fullSecurityRequirement));
-    console.log('confidence:', risk.confidence, '(0=DISABLED, 1=BOOTSTRAP, 2=MINT_ACTIVE, 3=FULL_ACTIVE, 4=DEGRADED)');
+    console.log('canonicalLiquidity:', risk.canonicalLiquidity.toString());
+    console.log('securityRequirement:', ethers.utils.formatEther(risk.securityRequirement));
+    console.log('confidence:', risk.confidence, '(0=DISABLED, 1=BOOTSTRAP, 2=ACTIVE, 3=DEGRADED)');
     console.log('Final balances:', ethers.utils.formatUnits(finalCollateralBalance, 6), 'USDC,', ethers.utils.formatUnits(finalWsxmrBalance, 8), 'wsXMR');
 }
 

@@ -20,8 +20,8 @@ import {IErrors} from "../contracts/interfaces/IErrors.sol";
  *         and in-flight burn settlement at auction open.
  * @dev    Block math mirrors wsXmrStorage constants:
  *           kickBlock = K
- *           GRACE      [K,      K+3600)
- *           OPEN_DELAY [K+3600, K+5400)
+ *           GRACE      [K,      K+14400)
+ *           OPEN_DELAY [K+14400, K+16200)
  *           ACTIVE     [K+5400, K+91800)
  *           ENDED      >= K+91800
  *         X(t) ascends 500→10000 bps over 86400 blocks from K+5400.
@@ -34,7 +34,7 @@ contract AuctionLifecycleTestBnb is BnbMockTestBase {
     address user2 = makeAddr("user2");
 
     // Phase offsets (blocks) — mirror wsXmrStorage constants
-    uint256 constant GRACE_BLOCKS = 3600;
+    uint256 constant GRACE_BLOCKS = 14400;
     uint256 constant OPEN_DELAY_BLOCKS = 1800;
     uint256 constant DURATION_BLOCKS = 86400;
     uint256 constant DECAY_START = GRACE_BLOCKS + OPEN_DELAY_BLOCKS; // 5400

@@ -42,14 +42,10 @@ contract wsXmrHub is wsXmrStorage, IwsXmrHub {
     event EndogenousMinDepthValueSet(uint256 minDepthValue);
     event BootstrapDebtCapsSet(uint256 globalDebtCap, uint256 vaultDebtCap);
     event OracleSecurityModelSet(
-        uint256 assumedHonestDirectBps,
-        uint256 dolWsxmrWeightBps,
-        uint256 coLPCollateralWeightBps,
-        uint256 coLPWsxmrWeightBps,
+        uint256 canonicalLiquidityHaircutBps,
         uint256 oracleStressRatioBps,
         uint256 oracleStressSqrtMinusOneBps,
-        uint256 mintSecurityMultipleBps,
-        uint256 fullSecurityMultipleBps,
+        uint256 activationSecurityMultipleBps,
         uint256 vaultSecurityMultipleBps,
         uint256 excessSecurityMultipleBps
     );
@@ -253,80 +249,57 @@ contract wsXmrHub is wsXmrStorage, IwsXmrHub {
         external
         view
         returns (
-            uint256 assumedHonestDirectBps_,
-            uint256 dolWsxmrWeightBps_,
-            uint256 coLPCollateralWeightBps_,
-            uint256 coLPWsxmrWeightBps_,
+            uint256 canonicalLiquidityHaircutBps_,
             uint256 oracleStressRatioBps_,
             uint256 oracleStressSqrtMinusOneBps_,
-            uint256 mintSecurityMultipleBps_,
-            uint256 fullSecurityMultipleBps_,
+            uint256 activationSecurityMultipleBps_,
             uint256 vaultSecurityMultipleBps_,
             uint256 excessSecurityMultipleBps_
         )
     {
         return (
-            ASSUMED_HONEST_DIRECT_BPS,
-            DOL_WSXMR_WEIGHT_BPS,
-            COLP_COLLATERAL_WEIGHT_BPS,
-            COLP_WSXMR_WEIGHT_BPS,
+            CANONICAL_LIQUIDITY_HAIRCUT_BPS,
             ORACLE_STRESS_RATIO_BPS,
             ORACLE_STRESS_SQRT_MINUS_ONE_BPS,
-            MINT_SECURITY_MULTIPLE_BPS,
-            FULL_SECURITY_MULTIPLE_BPS,
+            ACTIVATION_SECURITY_MULTIPLE_BPS,
             VAULT_SECURITY_MULTIPLE_BPS,
             EXCESS_SECURITY_MULTIPLE_BPS
         );
     }
 
-    /// @notice Tune the beta oracle-security model before deployer lock.
+    /// @notice Tune the simplified beta oracle-security model before deployer lock.
     /// @dev Weight inputs are basis points. The stress sqrt input must correspond
     ///      to the configured stress ratio; it is supplied rather than derived
     ///      on-chain so deployment calibration is explicit and deterministic.
     ///      These parameters govern activation throttles/proof requirements; they
     ///      do not change auction execution or atomic mint/burn settlement.
     function setOracleSecurityModel(
-        uint256 assumedHonestDirectBps_,
-        uint256 dolWsxmrWeightBps_,
-        uint256 coLPCollateralWeightBps_,
-        uint256 coLPWsxmrWeightBps_,
+        uint256 canonicalLiquidityHaircutBps_,
         uint256 oracleStressRatioBps_,
         uint256 oracleStressSqrtMinusOneBps_,
-        uint256 mintSecurityMultipleBps_,
-        uint256 fullSecurityMultipleBps_,
+        uint256 activationSecurityMultipleBps_,
         uint256 vaultSecurityMultipleBps_,
         uint256 excessSecurityMultipleBps_
     ) external onlyDeployer {
-        if (assumedHonestDirectBps_ > BPS_DENOMINATOR) revert IErrors.InvalidValue();
-        if (dolWsxmrWeightBps_ > BPS_DENOMINATOR) revert IErrors.InvalidValue();
-        if (coLPCollateralWeightBps_ > BPS_DENOMINATOR) revert IErrors.InvalidValue();
-        if (coLPWsxmrWeightBps_ > BPS_DENOMINATOR) revert IErrors.InvalidValue();
+        if (canonicalLiquidityHaircutBps_ > BPS_DENOMINATOR) revert IErrors.InvalidValue();
         if (oracleStressRatioBps_ < BPS_DENOMINATOR) revert IErrors.InvalidValue();
         if (oracleStressRatioBps_ > 10 * BPS_DENOMINATOR) revert IErrors.InvalidValue();
         uint256 expectedSqrtMinusOne = _sqrt(oracleStressRatioBps_ * BPS_DENOMINATOR) - BPS_DENOMINATOR;
         if (oracleStressSqrtMinusOneBps_ != expectedSqrtMinusOne) revert IErrors.InvalidValue();
 
-        ASSUMED_HONEST_DIRECT_BPS = assumedHonestDirectBps_;
-        DOL_WSXMR_WEIGHT_BPS = dolWsxmrWeightBps_;
-        COLP_COLLATERAL_WEIGHT_BPS = coLPCollateralWeightBps_;
-        COLP_WSXMR_WEIGHT_BPS = coLPWsxmrWeightBps_;
+        CANONICAL_LIQUIDITY_HAIRCUT_BPS = canonicalLiquidityHaircutBps_;
         ORACLE_STRESS_RATIO_BPS = oracleStressRatioBps_;
         ORACLE_STRESS_SQRT_MINUS_ONE_BPS = oracleStressSqrtMinusOneBps_;
-        MINT_SECURITY_MULTIPLE_BPS = mintSecurityMultipleBps_;
-        FULL_SECURITY_MULTIPLE_BPS = fullSecurityMultipleBps_;
+        ACTIVATION_SECURITY_MULTIPLE_BPS = activationSecurityMultipleBps_;
         VAULT_SECURITY_MULTIPLE_BPS = vaultSecurityMultipleBps_;
         EXCESS_SECURITY_MULTIPLE_BPS = excessSecurityMultipleBps_;
         _updateOracleSecurityCheckpoints();
 
         emit OracleSecurityModelSet(
-            assumedHonestDirectBps_,
-            dolWsxmrWeightBps_,
-            coLPCollateralWeightBps_,
-            coLPWsxmrWeightBps_,
+            canonicalLiquidityHaircutBps_,
             oracleStressRatioBps_,
             oracleStressSqrtMinusOneBps_,
-            mintSecurityMultipleBps_,
-            fullSecurityMultipleBps_,
+            activationSecurityMultipleBps_,
             vaultSecurityMultipleBps_,
             excessSecurityMultipleBps_
         );
@@ -436,6 +409,13 @@ contract wsXmrHub is wsXmrStorage, IwsXmrHub {
     ///         hub because EIP-1153 delegate context cannot enter staticcall.
     function getEndogenousRisk() external view returns (EndogenousRisk memory) {
         return _endogenousRisk();
+    }
+
+    /// @notice Multi-window endogenous oracle prices. Kept separate from the
+    ///         compact risk snapshot because encoding very large structs through
+    ///         the hub hits Solidity/Yul stack limits.
+    function getOraclePrices() external view returns (uint256 shortPrice, uint256 mediumPrice, uint256 longPrice) {
+        return _twapPrices();
     }
 
     /// @notice Whether the active endogenous engine proves a vault below its

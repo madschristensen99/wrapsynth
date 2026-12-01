@@ -231,12 +231,10 @@ export function createCrKeeper(ctx) {
 
     let security = 0n;
     try { security = BigInt(risk.oracleSecuritySystem || 0); } catch { security = 0n; }
-    const checkpoints = await Promise.all([
-      hub.mintRecoveryStartedAt ? hub.mintRecoveryStartedAt().catch(() => 0n) : Promise.resolve(0n),
-      hub.fullRecoveryStartedAt ? hub.fullRecoveryStartedAt().catch(() => 0n) : Promise.resolve(0n),
-      hub.oracleSecuritySince ? hub.oracleSecuritySince().catch(() => 0n) : Promise.resolve(0n),
-    ]);
-    const checkpointOpen = checkpoints.some(v => BigInt(v || 0) !== 0n);
+    const securitySince = hub.oracleSecuritySince
+      ? await hub.oracleSecuritySince().catch(() => 0n)
+      : 0n;
+    const checkpointOpen = BigInt(securitySince || 0) !== 0n;
     if (security === 0n && !checkpointOpen) return;
 
     oraclePokeInFlight = true;

@@ -75,10 +75,6 @@ export const CHAINS = {
         nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
         manifestUrl: './deployment.base.json',
         dexscreenerSlug: 'base',
-        // DexScreener doesn't index the tiny wsXMR/USDC UniV3 pool, so link
-        // the token page by token address instead of pool address.
-        // {wsxmr} is replaced with CONTRACTS.wsxmrToken at render time.
-        tradeUrl: 'https://dexscreener.com/base/{wsxmr}',
         collateral: {
             symbol: 'USDC',
             decimals: 6,

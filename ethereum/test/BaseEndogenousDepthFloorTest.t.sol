@@ -41,12 +41,11 @@ contract BaseEndogenousDepthFloorTest is BaseTestBase {
     }
 
     function _seedOracleSecurityCheckpoints() internal {
-        stdstore.target(address(hub)).sig("mintRecoveryStartedAt()")
-            .checked_write(block.timestamp - hub.MINT_RECOVERY_SECONDS() - 1);
-        stdstore.target(address(hub)).sig("fullRecoveryStartedAt()")
-            .checked_write(block.timestamp - hub.FULL_RECOVERY_SECONDS() - 1);
+        // The simplified oracle has one continuity checkpoint. Seed it older than
+        // both the recovery and pool-maturity requirements so unit tests can isolate
+        // current security/price behavior without multi-hour warps.
         stdstore.target(address(hub)).sig("oracleSecuritySince()")
-            .checked_write(block.timestamp - hub.FULL_MATURITY_SECONDS() - 1);
+            .checked_write(block.timestamp - hub.ACTIVATION_MATURITY_SECONDS() - 1);
     }
 
     function _seedOracleSecurity() internal {
@@ -76,9 +75,10 @@ contract BaseEndogenousDepthFloorTest is BaseTestBase {
         _activate(0, 1000, 1000);
         wsXmrStorage.EndogenousRisk memory risk = hub.getEndogenousRisk();
         assertTrue(risk.active, "engine must activate for exact-math check");
-        assertEq(risk.shortPrice, 1e20, "USDC tick-0 price must be exactly 1e20 normalized units");
-        assertEq(risk.mediumPrice, 1e20, "USDC tick-0 price must be exactly 1e20 normalized units");
-        assertEq(risk.longPrice, 1e20, "USDC tick-0 price must be exactly 1e20 normalized units");
+        (uint256 shortPrice, uint256 mediumPrice, uint256 longPrice) = hub.getOraclePrices();
+        assertEq(shortPrice, 1e20, "USDC tick-0 price must be exactly 1e20 normalized units");
+        assertEq(mediumPrice, 1e20, "USDC tick-0 price must be exactly 1e20 normalized units");
+        assertEq(longPrice, 1e20, "USDC tick-0 price must be exactly 1e20 normalized units");
         assertEq(risk.mintThreshold, 1.5e20, "mint threshold must be exactly 150% of the USDC-scaled price");
         assertEq(
             risk.liquidationThreshold, 1.2e20, "liquidation threshold must be exactly 120% of the USDC-scaled price"
@@ -188,12 +188,12 @@ contract BaseEndogenousDepthFloorTest is BaseTestBase {
     // ========== BETA SECURITY-MODEL FEASIBILITY ==========
 
     /// @notice Regression test for the alpha activation impossibility: when the
-    ///         full wsXMR supply is locked as balanced direct oracle liquidity,
-    ///         measured security must be able to satisfy the debt-scaled FULL
+    ///         full wsXMR supply is locked as balanced canonical liquidity,
+    ///         measured security must be able to satisfy the debt-scaled activation
     ///         requirement. The alpha model required 150–250% of gross debt while
     ///         even perfect full-range liquidity yields only a fraction of debt
     ///         value in mechanical manipulation cost.
-    function test_BetaSecurityModelAllowsFullSupplyDirectOracleActivation() public {
+    function test_BetaSecurityModelAllowsFullSupplyCanonicalActivation() public {
         _setAllSamples(0, 1000);
         hub.setEndogenousRiskConfig(address(riskPool), 1000);
 
@@ -209,8 +209,8 @@ contract BaseEndogenousDepthFloorTest is BaseTestBase {
         assertGt(risk.oracleSecuritySystem, 0, "seeded DOL must produce positive security");
         assertGe(
             risk.oracleSecuritySystem,
-            risk.fullSecurityRequirement,
-            "full-supply balanced DOL must be able to satisfy the beta FULL requirement"
+            risk.securityRequirement,
+            "full-supply balanced canonical liquidity must satisfy the beta activation requirement"
         );
         assertTrue(risk.active, "feasible beta security must activate mint confidence");
         assertTrue(risk.liquidationActive, "feasible beta security must activate liquidation confidence");
@@ -219,22 +219,23 @@ contract BaseEndogenousDepthFloorTest is BaseTestBase {
     /// @notice The security model is tunable during the admin-upgradable beta but
     ///         remains frozen once deployer powers are locked.
     function test_OracleSecurityModelTuningLocksWithDeployer() public {
-        (uint256 honest,,,,,,,,,) = hub.getOracleSecurityModel();
-        assertEq(honest, 8000, "constructor must initialize beta default");
+        (uint256 haircut,,,,,) = hub.getOracleSecurityModel();
+        assertEq(haircut, 5000, "constructor must initialize beta canonical haircut");
 
-        hub.setOracleSecurityModel(7000, 8000, 2500, 4500, 20000, 4142, 900, 1400, 900, 2400);
-        (uint256 tuned,,,,,,,,,) = hub.getOracleSecurityModel();
-        assertEq(tuned, 7000, "pre-lock tuning must update the model");
+        hub.setOracleSecurityModel(6000, 20000, 4142, 900, 900, 2400);
+        (uint256 tuned,,,,,) = hub.getOracleSecurityModel();
+        assertEq(tuned, 6000, "pre-lock tuning must update the model");
 
+        // The stress sqrt input must exactly match sqrt(stressRatio)-1.
         vm.expectRevert();
-        hub.setOracleSecurityModel(7000, 8000, 2500, 4500, 20000, 4143, 900, 1400, 900, 2400);
+        hub.setOracleSecurityModel(6000, 20000, 4143, 900, 900, 2400);
 
         vm.prank(user);
         vm.expectRevert();
-        hub.setOracleSecurityModel(7000, 8000, 2500, 4500, 20000, 4142, 900, 1400, 900, 2400);
+        hub.setOracleSecurityModel(6000, 20000, 4142, 900, 900, 2400);
 
         hub.lockDeployer();
         vm.expectRevert();
-        hub.setOracleSecurityModel(7000, 8000, 2500, 4500, 20000, 4142, 900, 1400, 900, 2400);
+        hub.setOracleSecurityModel(6000, 20000, 4142, 900, 900, 2400);
     }
 }

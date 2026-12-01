@@ -102,7 +102,7 @@ contract LiquidationAuctionFacet is LiquidationSettlementBase, ILiquidationAucti
     /**
      * @notice Bid on an active auction — pay `wsxmrAmount` of remaining debt.
      * @dev Partial bids are enabled only for auctions whose kick was objectively
-     *      triggered in FULL_ACTIVE endogenous confidence. Fallback bonded
+     *      triggered in ACTIVE endogenous confidence. Fallback bonded
      *      challenges remain whole-debt because their ex-post wrongful-kick bond
      *      classification is defined for a single clearing haircut.
      *
@@ -127,7 +127,10 @@ contract LiquidationAuctionFacet is LiquidationSettlementBase, ILiquidationAucti
         if (!k.active) revert NoActiveKick();
         if (_kickPhase(k) != KickPhase.ACTIVE) revert BidNotOpen();
 
-        _ensureAuctionOpened(lpVault, v, k);
+        if (!_ensureAuctionOpened(lpVault, v, k)) {
+            _reentrancyStatus = _NOT_ENTERED;
+            return;
+        }
 
         uint256 debt = _denormalizeDebt(v.normalizedDebt);
         if (debt == 0) {
@@ -140,7 +143,7 @@ contract LiquidationAuctionFacet is LiquidationSettlementBase, ILiquidationAucti
         if (wsxmrAmount == 0) revert IErrors.ZeroAmount();
 
         uint256 payment = wsxmrAmount > debt ? debt : wsxmrAmount;
-        if (payment < debt && k.oracleConfidenceAtKick != OracleConfidence.FULL_ACTIVE) {
+        if (payment < debt && k.oracleConfidenceAtKick != OracleConfidence.ACTIVE) {
             revert IErrors.InvalidValue();
         }
 
@@ -157,13 +160,13 @@ contract LiquidationAuctionFacet is LiquidationSettlementBase, ILiquidationAucti
         if (bidderRaw == 0) revert IErrors.InvalidValue();
 
         uint256 totalOutNorm = _normFromRaw(bidderRaw) + _normFromRaw(chipRaw);
-        v.collateralShares = totalOutNorm > v.collateralShares ? 0 : v.collateralShares - totalOutNorm;
+        v.collateralShares -= totalOutNorm;
 
         // The full slice associated with the repaid debt fraction leaves the
         // auction pool. Its LP-surplus portion remains vault collateral but is
         // no longer available to future bidders; this preserves the ratio faced
         // by subsequent partial bidders.
-        k.offeredCollateral = sliceNorm > k.offeredCollateral ? 0 : k.offeredCollateral - sliceNorm;
+        k.offeredCollateral -= sliceNorm;
 
         if (chipRaw > 0) {
             pendingReturns[k.kicker][collateralToken] += chipRaw;
@@ -173,8 +176,8 @@ contract LiquidationAuctionFacet is LiquidationSettlementBase, ILiquidationAucti
         // Clear exactly the paid debt fraction. Proportional normalized reduction
         // avoids debt-index rounding dust; a final payment clears the remainder exactly.
         uint256 normalizedPayment = payment == debt ? v.normalizedDebt : (v.normalizedDebt * payment) / debt;
-        v.normalizedDebt = normalizedPayment > v.normalizedDebt ? 0 : v.normalizedDebt - normalizedPayment;
-        globalTotalDebt = globalTotalDebt > payment ? globalTotalDebt - payment : 0;
+        v.normalizedDebt -= normalizedPayment;
+        globalTotalDebt -= payment;
         k.filledDebt += payment;
 
         IwsXmrHub(address(this)).burnTokens(msg.sender, payment);
@@ -192,7 +195,7 @@ contract LiquidationAuctionFacet is LiquidationSettlementBase, ILiquidationAucti
         // against — the auction clearing result is execution discovery, not proof
         // that the objective trigger was wrongful. In fallback bonded-kick mode
         // retain the legacy wrongful-kick classification.
-        bool endogenousKick = k.oracleConfidenceAtKick == OracleConfidence.FULL_ACTIVE;
+        bool endogenousKick = k.oracleConfidenceAtKick == OracleConfidence.ACTIVE;
         bool wrongful = endogenousKick ? false : xBps <= KICK_SANE_BPS;
         uint256 bondRaw = _rawFromNorm(k.bond);
         if (wrongful) {

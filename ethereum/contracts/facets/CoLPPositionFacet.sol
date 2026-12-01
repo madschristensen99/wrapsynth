@@ -259,17 +259,12 @@ contract CoLPPositionFacet is wsXmrStorage, IErrors {
         uint128 liquidity;
         int24 tickLower;
         int24 tickUpper;
-        if (oracleEligible) {
-            (tokenId, liquidity, tickLower, tickUpper, collateralConsumed, wsxmrConsumed) =
-                IwsXmrLiquidityRouter(liquidityRouter)
-                    .mintFullRangePosition(collateralAmount, wsxmrAmount, deadline, uint16(DEFAULT_COLP_SLIPPAGE_BPS));
-        } else {
-            (tokenId, liquidity, tickLower, tickUpper, collateralConsumed, wsxmrConsumed) =
-                IwsXmrLiquidityRouter(liquidityRouter)
-                    .mintConcentratedPosition(
-                        collateralAmount, wsxmrAmount, rangeBps, deadline, uint16(DEFAULT_COLP_SLIPPAGE_BPS)
-                    );
-        }
+        // Simplified canonical liquidity: every new protocol co-LP position is
+        // full-range regardless of the legacy range/oracle flags. Aggregate canonical
+        // liquidity is therefore measurable as one uniform oracle-security class.
+        (tokenId, liquidity, tickLower, tickUpper, collateralConsumed, wsxmrConsumed) =
+            IwsXmrLiquidityRouter(liquidityRouter)
+                .mintFullRangePosition(collateralAmount, wsxmrAmount, deadline, uint16(DEFAULT_COLP_SLIPPAGE_BPS));
 
         vault.deployedCollateral += _normFromRaw(collateralConsumed);
         vault.deployedWsxmr += wsxmrConsumed;

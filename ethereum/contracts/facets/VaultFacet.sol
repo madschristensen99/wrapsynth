@@ -431,7 +431,7 @@ contract VaultFacet is wsXmrStorage, IVaultFacet {
         uint256 threshold = _coverageThreshold(vault);
         Kick memory kick = vaultKicks[vault.lpAddress];
         if (
-            kick.active && kick.oracleConfidenceAtKick == OracleConfidence.FULL_ACTIVE
+            kick.active && kick.oracleConfidenceAtKick == OracleConfidence.ACTIVE
                 && kick.liquidationThresholdAtKick > threshold
         ) {
             threshold = kick.liquidationThresholdAtKick;

@@ -10,7 +10,7 @@
  * against their respective commitments and compressed Ed25519 public keys.
  */
 
-import { combineSpendKeys, toLeHex } from './burnSweep.js?v=3.66';
+import { combineSpendKeys, toLeHex } from './burnSweep.js?v=3.67';
 
 const ED25519_L = 2n ** 252n + 27742317777372353535851937790883648493n;
 
@@ -33,7 +33,7 @@ export async function deriveMintDepositAddress(userSecretHex, lpSecretHex) {
     const lpSpendPub = Point.BASE.multiply(lpSecret).toRawBytes();         // view pub
     const combinedSpend = Point.BASE.multiply(combined).toRawBytes();    // spend pub
 
-    const { deriveMoneroAddress } = await import('./moneroCrypto.js?v=3.66');
+    const { deriveMoneroAddress } = await import('./moneroCrypto.js?v=3.67');
     return deriveMoneroAddress(combinedSpend, lpSpendPub, true);
 }
 

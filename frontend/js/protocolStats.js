@@ -1,8 +1,8 @@
 // Protocol Stats - Calculate real-time protocol metrics
 
-import { getPublicClient, getContractEventsChunked, readHub } from './viemClient.js?v=3.66';
-import { CONTRACTS, getActiveChain, getDeployment } from './config.js?v=3.66';
-import { fetchDisplayPrices } from './prices.js?v=3.66';
+import { getPublicClient, getContractEventsChunked, readHub } from './viemClient.js?v=3.67';
+import { CONTRACTS, getActiveChain, getDeployment } from './config.js?v=3.67';
+import { fetchDisplayPrices } from './prices.js?v=3.67';
 import { formatUnits } from 'https://esm.sh/viem@2.7.0';
 
 // Correct inline event definitions matching the deployed contract ABI
@@ -220,30 +220,37 @@ export async function updateEndogenousRiskUI() {
     const liquidationEl = document.getElementById('risk-liquidation-threshold');
 
     try {
-        const [risk, coLPLiquidity, minimumLiquidity] = await Promise.all([
+        const [risk, prices, minimumLiquidity] = await Promise.all([
             readHub('getEndogenousRisk'),
-            readHub('protocolCoLPLiquidity').catch(() => 0n),
+            readHub('getOraclePrices').catch(() => null),
             readHub('endogenousMinLiquidity').catch(() => 0n)
         ]);
 
-        const active = Boolean(risk.active);
-        modeEl.textContent = active ? 'Endogenous active' : 'Floor-only';
-        modeEl.style.color = active ? '#22c55e' : '#fb923c';
-        liquidityEl.textContent = active ? compactNumber(risk.harmonicLiquidity) : 'below floor';
+        const confidence = Number(risk.confidence ?? 0);
+        const active = confidence === 2 && Boolean(risk.active);
+        const degraded = confidence === 3;
+
+        if (active) {
+            modeEl.textContent = 'Market pricing active';
+            modeEl.style.color = '#22c55e';
+        } else if (degraded) {
+            modeEl.textContent = 'Market pricing degraded';
+            modeEl.style.color = '#ef4444';
+        } else {
+            modeEl.textContent = 'Static beta backing';
+            modeEl.style.color = '#fb923c';
+        }
+
+        liquidityEl.textContent = active ? compactNumber(risk.canonicalLiquidity) : 'bootstrapping';
         mintEl.textContent = active ? thresholdX(risk.mintThreshold) : 'static floor';
         liquidationEl.textContent = active ? thresholdX(risk.liquidationThreshold) : 'bonded challenge';
 
-        const short = thresholdX(risk.shortPrice);
-        const medium = thresholdX(risk.mediumPrice);
-        const long = thresholdX(risk.longPrice);
-        const coLP = compactNumber(coLPLiquidity || 0n);
-        const minimum = compactNumber(minimumLiquidity || 0n);
-        const security = compactNumber(risk.oracleSecuritySystem || 0n);
-        const securityRequirement = compactNumber(risk.fullSecurityRequirement || risk.mintSecurityRequirement || 0n);
         detailEl.textContent = active
-            ? `TWAP windows ${short}/${medium}/${long}; oracle security ${security}/${securityRequirement}; tracked co-LP ${coLP}`
-            : `market pricing inactive until readability and oracle-security floors pass (raw liquidity floor ${minimum})`;
-        detailEl.title = "Prices are collateral units per wsXMR across short/medium/long windows. Raw pool liquidity is only a readability floor; activation also requires weighted oracle security from direct oracle LP and discounted eligible co-LP. Instant-exit/concentrated co-LP receives no oracle-security credit, and a vault's own co-LP is excluded when judging that vault. Current active liquidity caps historical samples so withdrawn depth cannot activate the engine. The pool oracle only gates risk creation and liquidation triggers; auctions execute collateral settlement.";
+            ? 'Collateral requirements are currently derived from time-weighted pool pricing and liquidity depth.'
+            : degraded
+                ? 'New minting is temporarily restricted because market pricing is inconsistent. Burns and existing positions continue.'
+                : 'Minting and redemption are backed by conservative fixed collateral requirements while market security bootstraps.';
+        detailEl.title = 'Auctions always discover collateral execution prices; market pricing only gates when new risk or objective liquidation challenges may occur.';
     } catch (err) {
         modeEl.textContent = 'Unavailable';
         modeEl.style.color = 'var(--muted)';

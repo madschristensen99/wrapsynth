@@ -32,10 +32,10 @@ import "../contracts/BaseAddresses.sol";
  *   - No trusted third-party oracle is read by protocol execution.
  *   - Atomic mint/burn completion and refund paths are cryptographically enforced.
  *   - Collateral risk is gated by the deployment's own USDC/wsXMR Uniswap V3
- *     multi-window TWAP once raw readability liquidity, oracle-security weight, recovery,
- *     and maturity requirements pass. Circular instant-exit co-LP receives no oracle-security
- *     credit; discounted full-range co-LP and externally funded direct oracle LP are the
- *     bounded oracle-liquidity classes.
+ *     multi-window TWAP once raw readability liquidity, canonical manipulation-cost
+ *     security, recovery, and maturity requirements pass. All new protocol co-LP is
+ *     full-range canonical liquidity and receives one uniform circularity haircut;
+ *     externally funded canonical LP uses the same security weight.
  *   - The TWAP never sets a collateral seizure price. It can only gate minting
  *     and trigger liquidation; Dutch auctions remain the execution-price
  *     discovery mechanism.
@@ -261,52 +261,36 @@ contract DeployBase is VanityWsxmrDeployer {
         require(endogenousMinLiquidity > 0 || allowEndogenousDisabled, "ENDOGENOUS_MIN_LIQUIDITY required");
         hub.setEndogenousRiskConfig(pool, endogenousMinLiquidity);
 
-        // Oracle-security weights are initialized to the beta defaults in the
-        // constructor. They remain tunable only until deployer lock, so every
+        // Simplified oracle-security parameters are initialized to beta defaults in
+        // the constructor. They remain tunable only until deployer lock, so every
         // deployment writes the effective values explicitly from optional env
         // overrides before any lock decision.
         (
-            uint256 assumedHonestDirectBps,
-            uint256 dolWsxmrWeightBps,
-            uint256 coLPCollateralWeightBps,
-            uint256 coLPWsxmrWeightBps,
+            uint256 canonicalLiquidityHaircutBps,
             uint256 oracleStressRatioBps,
             uint256 oracleStressSqrtMinusOneBps,
-            uint256 mintSecurityMultipleBps,
-            uint256 fullSecurityMultipleBps,
+            uint256 activationSecurityMultipleBps,
             uint256 vaultSecurityMultipleBps,
             uint256 excessSecurityMultipleBps
         ) = hub.getOracleSecurityModel();
-        assumedHonestDirectBps = vm.envOr("ORACLE_ASSUMED_HONEST_DIRECT_BPS", assumedHonestDirectBps);
-        dolWsxmrWeightBps = vm.envOr("ORACLE_DOL_WSXMR_WEIGHT_BPS", dolWsxmrWeightBps);
-        coLPCollateralWeightBps = vm.envOr("ORACLE_COLP_COLLATERAL_WEIGHT_BPS", coLPCollateralWeightBps);
-        coLPWsxmrWeightBps = vm.envOr("ORACLE_COLP_WSXMR_WEIGHT_BPS", coLPWsxmrWeightBps);
+        canonicalLiquidityHaircutBps = vm.envOr("ORACLE_CANONICAL_LIQUIDITY_HAIRCUT_BPS", canonicalLiquidityHaircutBps);
         oracleStressRatioBps = vm.envOr("ORACLE_STRESS_RATIO_BPS", oracleStressRatioBps);
         oracleStressSqrtMinusOneBps = vm.envOr("ORACLE_STRESS_SQRT_MINUS_ONE_BPS", oracleStressSqrtMinusOneBps);
-        mintSecurityMultipleBps = vm.envOr("ORACLE_MINT_SECURITY_MULTIPLE_BPS", mintSecurityMultipleBps);
-        fullSecurityMultipleBps = vm.envOr("ORACLE_FULL_SECURITY_MULTIPLE_BPS", fullSecurityMultipleBps);
+        activationSecurityMultipleBps = vm.envOr("ORACLE_ACTIVATION_SECURITY_MULTIPLE_BPS", activationSecurityMultipleBps);
         vaultSecurityMultipleBps = vm.envOr("ORACLE_VAULT_SECURITY_MULTIPLE_BPS", vaultSecurityMultipleBps);
         excessSecurityMultipleBps = vm.envOr("ORACLE_EXCESS_SECURITY_MULTIPLE_BPS", excessSecurityMultipleBps);
         hub.setOracleSecurityModel(
-            assumedHonestDirectBps,
-            dolWsxmrWeightBps,
-            coLPCollateralWeightBps,
-            coLPWsxmrWeightBps,
+            canonicalLiquidityHaircutBps,
             oracleStressRatioBps,
             oracleStressSqrtMinusOneBps,
-            mintSecurityMultipleBps,
-            fullSecurityMultipleBps,
+            activationSecurityMultipleBps,
             vaultSecurityMultipleBps,
             excessSecurityMultipleBps
         );
-        console.log("Oracle assumed honest direct bps:", assumedHonestDirectBps);
-        console.log("Oracle DOL wsXMR weight bps:", dolWsxmrWeightBps);
-        console.log("Oracle co-LP collateral weight bps:", coLPCollateralWeightBps);
-        console.log("Oracle co-LP wsXMR weight bps:", coLPWsxmrWeightBps);
+        console.log("Oracle canonical liquidity haircut bps:", canonicalLiquidityHaircutBps);
         console.log("Oracle stress ratio bps:", oracleStressRatioBps);
         console.log("Oracle stress sqrt minus one bps:", oracleStressSqrtMinusOneBps);
-        console.log("Oracle mint security multiple bps:", mintSecurityMultipleBps);
-        console.log("Oracle full security multiple bps:", fullSecurityMultipleBps);
+        console.log("Oracle activation security multiple bps:", activationSecurityMultipleBps);
         console.log("Oracle vault security multiple bps:", vaultSecurityMultipleBps);
         console.log("Oracle excess security multiple bps:", excessSecurityMultipleBps);
 

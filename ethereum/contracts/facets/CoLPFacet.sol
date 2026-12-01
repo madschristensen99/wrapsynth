@@ -225,8 +225,9 @@ contract CoLPFacet is wsXmrStorage, ICoLPFacet {
         uint256 spotPrice =
             _quoteAtTick(spotTick, uint128(WSXMR_DECIMALS), wsxmrToken, collateralToken) * _collateralScale();
 
-        uint256 upper = (risk.shortPrice * (BPS_DENOMINATOR + COLP_SPOT_TWAP_MAX_DEVIATION_BPS)) / BPS_DENOMINATOR;
-        uint256 lower = (risk.shortPrice * (BPS_DENOMINATOR - COLP_SPOT_TWAP_MAX_DEVIATION_BPS)) / BPS_DENOMINATOR;
+        (uint256 shortPrice,,) = _twapPrices();
+        uint256 upper = (shortPrice * (BPS_DENOMINATOR + COLP_SPOT_TWAP_MAX_DEVIATION_BPS)) / BPS_DENOMINATOR;
+        uint256 lower = (shortPrice * (BPS_DENOMINATOR - COLP_SPOT_TWAP_MAX_DEVIATION_BPS)) / BPS_DENOMINATOR;
         if (spotPrice > upper || spotPrice < lower) revert SpotPriceDeviation();
     }
 
@@ -372,29 +373,21 @@ contract CoLPFacet is wsXmrStorage, ICoLPFacet {
         int24 tickUpper;
         uint256 _collateralConsumed;
         uint256 _wsxmrConsumed;
-        if (oracleEligible) {
-            (
-                _tokenId,
-                liquidity,
-                tickLower,
-                tickUpper,
-                _collateralConsumed,
-                _wsxmrConsumed
-            ) = IwsXmrLiquidityRouter(liquidityRouter)
-                .mintFullRangePosition(collateralAmount, wsxmrAmount, deadline, uint16(DEFAULT_COLP_SLIPPAGE_BPS));
-        } else {
-            (
-                _tokenId,
-                liquidity,
-                tickLower,
-                tickUpper,
-                _collateralConsumed,
-                _wsxmrConsumed
-            ) = IwsXmrLiquidityRouter(liquidityRouter)
-                .mintConcentratedPosition(
-                    collateralAmount, wsxmrAmount, rangeBps, deadline, uint16(DEFAULT_COLP_SLIPPAGE_BPS)
-                );
-        }
+        // Simplified canonical liquidity: every new protocol co-LP position is
+        // full-range regardless of the legacy range/oracle flags. This makes the
+        // aggregate liquidity accounting meaningful and lets normal co-LP bootstrap
+        // the oracle as part of one uniform canonical liquidity class. Concentrated
+        // market-making can still exist outside the protocol, but it receives no
+        // canonical security credit.
+        (
+            _tokenId,
+            liquidity,
+            tickLower,
+            tickUpper,
+            _collateralConsumed,
+            _wsxmrConsumed
+        ) = IwsXmrLiquidityRouter(liquidityRouter)
+            .mintFullRangePosition(collateralAmount, wsxmrAmount, deadline, uint16(DEFAULT_COLP_SLIPPAGE_BPS));
         tokenId = _tokenId;
         collateralConsumed = _collateralConsumed;
         wsxmrConsumed = _wsxmrConsumed;

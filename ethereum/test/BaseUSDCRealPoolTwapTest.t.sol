@@ -107,7 +107,7 @@ contract BaseUSDCRealPoolTwapTest is BaseTestBase {
     ///      history, then age that checkpoint and write one current observation.
     function _matureOracleSecurity() internal {
         hub.pokeOracleSecurity();
-        vm.warp(block.timestamp + hub.MINT_RECOVERY_SECONDS() + 1);
+        vm.warp(block.timestamp + hub.ACTIVATION_RECOVERY_SECONDS() + 1);
         minter.mint(pool, RANGE_LO, RANGE_HI, 1000);
     }
 
@@ -143,7 +143,8 @@ contract BaseUSDCRealPoolTwapTest is BaseTestBase {
         _matureOracleSecurity();
         risk = hub.getEndogenousRisk();
         assertTrue(risk.active, "same pool must activate once long-window history exists");
-        _assertNear(risk.longPrice, 420e18, 500, "long window price must reflect real USDC scaling");
+        (,, uint256 bootstrapLongPrice) = hub.getOraclePrices();
+        _assertNear(bootstrapLongPrice, 420e18, 500, "long window price must reflect real USDC scaling");
     }
 
     /// @notice After 25h of real oracle history the engine must activate, and the
@@ -168,13 +169,14 @@ contract BaseUSDCRealPoolTwapTest is BaseTestBase {
 
         // $420 XMR / $1 USDC -> 420e18 normalized USDC per 1 wsXMR, within 5%
         // (tick rounding plus dust-swap drift).
-        _assertNear(risk.shortPrice, 420e18, 500, "short window price must reflect real USDC scaling");
-        _assertNear(risk.mediumPrice, 420e18, 500, "medium window price must reflect real USDC scaling");
-        _assertNear(risk.longPrice, 420e18, 500, "long window price must reflect real USDC scaling");
+        (uint256 shortPrice, uint256 mediumPrice, uint256 longPrice) = hub.getOraclePrices();
+        _assertNear(shortPrice, 420e18, 500, "short window price must reflect real USDC scaling");
+        _assertNear(mediumPrice, 420e18, 500, "medium window price must reflect real USDC scaling");
+        _assertNear(longPrice, 420e18, 500, "long window price must reflect real USDC scaling");
 
         // At a constant price all windows agree, so thresholds derive exactly.
-        uint256 expectedMint = (risk.longPrice * 150 + 99) / 100;
-        uint256 expectedLiq = (risk.longPrice * 120) / 100;
+        uint256 expectedMint = (longPrice * 150 + 99) / 100;
+        uint256 expectedLiq = (longPrice * 120) / 100;
         assertEq(risk.mintThreshold, expectedMint, "mint threshold must be exactly 150% of max window price");
         assertEq(
             risk.liquidationThreshold, expectedLiq, "liquidation threshold must be exactly 120% of min window price"
@@ -253,19 +255,20 @@ contract BaseUSDCRealPoolTwapTest is BaseTestBase {
         // Windows must genuinely diverge on the real oracle: the short window
         // reacts, the long window lags. A ~2x pump fully inside the short window
         // but only ~9% of the long window must produce a large spread.
-        uint256 maxPrice = risk.shortPrice > risk.mediumPrice ? risk.shortPrice : risk.mediumPrice;
-        if (risk.longPrice > maxPrice) maxPrice = risk.longPrice;
-        uint256 minPrice = risk.shortPrice < risk.mediumPrice ? risk.shortPrice : risk.mediumPrice;
-        if (risk.longPrice < minPrice) minPrice = risk.longPrice;
+        (uint256 shortPrice, uint256 mediumPrice, uint256 longPrice) = hub.getOraclePrices();
+        uint256 maxPrice = shortPrice > mediumPrice ? shortPrice : mediumPrice;
+        if (longPrice > maxPrice) maxPrice = longPrice;
+        uint256 minPrice = shortPrice < mediumPrice ? shortPrice : mediumPrice;
+        if (longPrice < minPrice) minPrice = longPrice;
 
         assertGt(maxPrice * 100, minPrice * 115, "pump must create >15% divergence across windows on the real oracle");
 
         // Directional proof: the pump RAISED collateral-per-wsXMR, so the window
         // ordering must be strictly short > medium > long — the short window is
         // fully post-pump, the medium window is ~37% post-pump, the long ~9%.
-        assertGt(risk.shortPrice, risk.mediumPrice, "short window must react fastest to the pump");
-        assertGt(risk.mediumPrice, risk.longPrice, "medium window must react before the long window");
-        assertGt(risk.shortPrice * 100, risk.longPrice * 130, "pump magnitude must exceed 30% spot-vs-long spread");
+        assertGt(shortPrice, mediumPrice, "short window must react fastest to the pump");
+        assertGt(mediumPrice, longPrice, "medium window must react before the long window");
+        assertGt(shortPrice * 100, longPrice * 130, "pump magnitude must exceed 30% spot-vs-long spread");
 
         // Exact internal consistency: mint uses the maximum, liquidation the minimum.
         assertEq(risk.mintThreshold, (maxPrice * 150 + 99) / 100, "mint threshold must use the highest window");

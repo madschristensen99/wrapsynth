@@ -53,7 +53,7 @@ interface ILiquidationAuctionFacet is IErrors {
     function bid(address lpVault) external;
 
     /// @notice Bid a partial amount of remaining debt. Enabled only for auctions
-    ///         whose kick used FULL_ACTIVE endogenous confidence.
+    ///         whose kick used ACTIVE endogenous confidence.
     function bid(address lpVault, uint256 wsxmrAmount) external;
 
     /// @notice Resolve a no-bid auction — freeze the vault, return the bond.

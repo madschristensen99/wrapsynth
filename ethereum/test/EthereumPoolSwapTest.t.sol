@@ -394,8 +394,8 @@ contract PoolSwapTestEthereum is EthereumMockTestBase, IUniswapV3SwapCallbackEth
     }
 
 
-    // ========== Co-LP concentration cap: per-vault, multi-vault activation path ==========
-    function test_CoLPConcentrationCap_PerVaultAndIndependentVaults() public {
+    // ========== Simplified canonical co-LP: no per-vault concentration cap ==========
+    function test_CanonicalCoLP_NoPerVaultConcentrationCap() public {
         vm.startPrank(lp);
         VaultFacet(address(hub)).createVault();
         deal(USDE, lp, 500 ether);
@@ -417,36 +417,41 @@ contract PoolSwapTestEthereum is EthereumMockTestBase, IUniswapV3SwapCallbackEth
 
         uint256 wsxmrAmount = 1e7; // 0.1 wsXMR
         uint256 deadline = block.timestamp + 1 hours;
-        uint256 firstTokenId = _openUserCoLP(wsxmrAmount, 0, deadline);
-        assertTrue(firstTokenId > 0, "initial uncapped co-LP should open");
-
-        uint256 tracked = hub.vaultCoLPLiquidity(lp);
-        assertGt(tracked, 0, "vault co-LP liquidity must be tracked");
-
-        // Make the first vault's existing liquidity exactly 50% of the activation floor.
-        // Equality is allowed; any additional protocol-mediated co-LP for that vault is not.
-        hub.setEndogenousRiskConfig(address(0), tracked * 2);
-
         (, int24 referenceTick,,,,,) = IUniswapV3Pool(poolAddr).slot0();
         uint256 collateralAmount = CoLPFacet(address(hub)).getCoLPQuoteCollateralAmount(wsxmrAmount, referenceTick);
 
         vm.prank(user);
-        bytes32 cappedReq = CoLPFacet(address(hub)).requestCoLP(lp, wsxmrAmount, deadline);
+        bytes32 firstReq = CoLPFacet(address(hub)).requestCoLP(lp, wsxmrAmount, deadline);
         vm.prank(lp);
-        vm.expectRevert(bytes4(keccak256("CoLPConcentrationCap()")));
-        CoLPFacet(address(hub)).fulfillCoLP(cappedReq, collateralAmount, referenceTick);
-        vm.prank(user);
-        CoLPFacet(address(hub)).cancelCoLPRequest(cappedReq);
+        uint256 firstTokenId = CoLPFacet(address(hub)).fulfillCoLP(firstReq, collateralAmount, referenceTick);
+        assertTrue(firstTokenId > 0, "initial canonical co-LP should open");
 
-        // The cap is per vault, not global: a second independently collateralized
-        // vault can supply the other 50% needed for activation.
+        uint256 tracked = hub.vaultCoLPLiquidity(lp);
+        assertGt(tracked, 0, "vault canonical co-LP liquidity must be tracked");
+        uint256 canonicalBefore = hub.protocolCoLPLiquidity();
+
+        // Configure the readability floor so the first vault is already half of it.
+        // The simplified canonical model deliberately has no per-vault independence
+        // cap: sybil vaults can fake independence, so security uses one uniform
+        // circularity haircut instead. Additional same-vault canonical co-LP is allowed.
+        hub.setEndogenousRiskConfig(poolAddr, tracked * 2);
+        vm.prank(user);
+        bytes32 sameVaultReq = CoLPFacet(address(hub)).requestCoLP(lp, wsxmrAmount, deadline);
+        vm.prank(lp);
+        uint256 sameVaultTokenId = CoLPFacet(address(hub)).fulfillCoLP(sameVaultReq, collateralAmount, referenceTick);
+        assertTrue(sameVaultTokenId > 0, "same-vault canonical co-LP must not be concentration-capped");
+        assertGt(hub.vaultCoLPLiquidity(lp), tracked, "same-vault canonical liquidity should increase");
+        assertGt(hub.protocolCoLPLiquidity(), canonicalBefore, "aggregate canonical liquidity should increase");
+
+        // A second independently collateralized vault can also add canonical liquidity.
+        uint256 canonicalAfterSameVault = hub.protocolCoLPLiquidity();
         vm.prank(user);
         bytes32 secondReq = CoLPFacet(address(hub)).requestCoLP(lp2, wsxmrAmount, deadline);
         vm.prank(lp2);
         uint256 secondTokenId = CoLPFacet(address(hub)).fulfillCoLP(secondReq, collateralAmount, referenceTick);
-        assertTrue(secondTokenId > 0, "independent vault should be able to supply the other half");
-        assertEq(hub.vaultCoLPLiquidity(lp), tracked, "first vault tracking unchanged");
-        assertGt(hub.vaultCoLPLiquidity(lp2), 0, "second vault liquidity tracked");
+        assertTrue(secondTokenId > 0, "independent vault should be able to add canonical liquidity");
+        assertGt(hub.vaultCoLPLiquidity(lp2), 0, "second vault canonical liquidity tracked");
+        assertGt(hub.protocolCoLPLiquidity(), canonicalAfterSameVault, "second vault increases aggregate canonical liquidity");
     }
 
     // Helper to get user's mint requests

@@ -697,8 +697,8 @@ contract MintFacet is wsXmrStorage, IMintFacet {
     }
     /// @dev Oracle-state admission control for new mint risk. Post-reveal completion
     ///      intentionally does not call this helper. DISABLED/BOOTSTRAP use hard
-    ///      fallback debt caps; MINT_ACTIVE/FULL_ACTIVE require projected system debt
-    ///      to remain inside measured directional manipulation-cost security.
+    ///      fallback debt caps; ACTIVE requires projected system debt to remain
+    ///      inside measured directional manipulation-cost security.
     function _enforceMintOracleAdmission(Vault memory vault, uint256 wsxmrAmount) internal view {
         EndogenousRisk memory risk = _endogenousRisk();
         if (risk.confidence == OracleConfidence.DEGRADED) revert OracleDegraded();
@@ -713,9 +713,11 @@ contract MintFacet is wsXmrStorage, IMintFacet {
             return;
         }
 
-        uint256 medianPrice = _median3(risk.shortPrice, risk.mediumPrice, risk.longPrice);
+        (uint256 shortPrice, uint256 mediumPrice, uint256 longPrice) = _twapPrices();
+        uint256 medianPrice = _median3(shortPrice, mediumPrice, longPrice);
         uint256 projectedSystemDebtValue = (projectedSystemWsxmr * medianPrice) / WSXMR_DECIMALS;
-        uint256 projectedRequirement = (projectedSystemDebtValue * MINT_SECURITY_MULTIPLE_BPS) / BPS_DENOMINATOR;
+        uint256 projectedRequirement = (projectedSystemDebtValue * ACTIVATION_SECURITY_MULTIPLE_BPS) / BPS_DENOMINATOR;
+        if (projectedRequirement < endogenousMinDepthValue) projectedRequirement = endogenousMinDepthValue;
         if (risk.oracleSecuritySystem < projectedRequirement) revert OracleSecurityInsufficient();
     }
 

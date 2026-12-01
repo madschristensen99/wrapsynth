@@ -1,9 +1,9 @@
 // UI Controller
 // Manages all DOM interactions and updates
 
-import { DECIMALS, ASSET, explorerAddressUrl, getActiveChain, getActiveChainKey } from './config.js?v=3.66';
-import { getIconSVG } from './icons.js?v=3.66';
-import { launchMintCelebration, launchBurnAnimation } from './animations.js?v=3.66';
+import { DECIMALS, ASSET, explorerAddressUrl, getActiveChain, getActiveChainKey } from './config.js?v=3.67';
+import { getIconSVG } from './icons.js?v=3.67';
+import { launchMintCelebration, launchBurnAnimation } from './animations.js?v=3.67';
 
 /**
  * UI Element References
@@ -460,7 +460,7 @@ export function showResumeCountdown(requestId, deadlineBlock, currentBlock, onRe
     // Poll the contract timestamp clock every 5s to update countdown
     const intervalId = setInterval(async () => {
         try {
-            const { getContractBlockNumber } = await import('./viemClient.js?v=3.66');
+            const { getContractBlockNumber } = await import('./viemClient.js?v=3.67');
             cachedCurrent = Number(await getContractBlockNumber());
             updateMsg();
             if (cachedCurrent >= cachedDeadline) {
@@ -538,7 +538,7 @@ export async function showBurnTab() {
     saveActiveTab('burn');
 
     // Update balance when showing burn tab
-    const { getUserAddress, getWsXmrBalance } = await import('./viemClient.js?v=3.66');
+    const { getUserAddress, getWsXmrBalance } = await import('./viemClient.js?v=3.67');
     const address = getUserAddress();
     if (address) {
         try {

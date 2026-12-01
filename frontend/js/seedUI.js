@@ -1,7 +1,7 @@
 // Seed Phrase UI Components for Wrapsynth
 
-import { generateSeedPhrase, validateSeedPhrase, createKeySet } from './seedManager.js?v=3.66';
-import { storeSeed, hasStoredSeed, loadSeed } from './seedStorage.js?v=3.66';
+import { generateSeedPhrase, validateSeedPhrase, createKeySet } from './seedManager.js?v=3.67';
+import { storeSeed, hasStoredSeed, loadSeed } from './seedStorage.js?v=3.67';
 
 /**
  * Show seed generation modal

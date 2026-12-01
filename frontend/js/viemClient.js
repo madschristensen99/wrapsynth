@@ -2,7 +2,7 @@
 // Uses createPublicClient and createWalletClient as required
 
 import { createPublicClient, createWalletClient, custom, http, fallback, parseAbi, defineChain } from 'https://esm.sh/viem@2.7.0';
-import { CHAINS, CONTRACTS, ABIS, RAW_ABIS, getActiveChain, getActiveChainKey } from './config.js?v=3.66';
+import { CHAINS, CONTRACTS, ABIS, RAW_ABIS, getActiveChain, getActiveChainKey } from './config.js?v=3.67';
 
 // viem chain definitions, built lazily from the CHAINS registry so every
 // supported chain (including ones viem doesn't ship built-in) works.
@@ -32,7 +32,8 @@ const _extraHubAbi = parseAbi([
     'function refundCommittedBurn(bytes32 requestId, bytes32 userSecret) external',
     'function requestBurnWithIssuer(uint256 wsxmrAmount, address lpVault, address issuerVault, address user, bytes32 claimCommitment, bytes32 userPublicKey, bytes32 userViewKey) external returns (bytes32 requestId)',
     'function abandonedBurns(bytes32 requestId) external view returns (bool)',
-    'function getVaultBurnRequests(address vault) external view returns (bytes32[])'
+    'function getVaultBurnRequests(address vault) external view returns (bytes32[])',
+    'function getOraclePrices() external view returns (uint256 shortPrice, uint256 mediumPrice, uint256 longPrice)'
 ]);
 const _endogenousRiskAbi = [{
     type: 'function', name: 'getEndogenousRisk', stateMutability: 'view',
@@ -43,17 +44,12 @@ const _endogenousRiskAbi = [{
             { type: 'bool', name: 'active', internalType: 'bool' },
             { type: 'bool', name: 'liquidationActive', internalType: 'bool' },
             { type: 'uint8', name: 'confidence', internalType: 'enum wsXmrStorage.OracleConfidence' },
-            { type: 'uint256', name: 'shortPrice', internalType: 'uint256' },
-            { type: 'uint256', name: 'mediumPrice', internalType: 'uint256' },
-            { type: 'uint256', name: 'longPrice', internalType: 'uint256' },
             { type: 'uint256', name: 'mintThreshold', internalType: 'uint256' },
             { type: 'uint256', name: 'liquidationThreshold', internalType: 'uint256' },
             { type: 'uint256', name: 'harmonicLiquidity', internalType: 'uint256' },
             { type: 'uint256', name: 'oracleSecuritySystem', internalType: 'uint256' },
-            { type: 'uint256', name: 'upwardOracleSecuritySystem', internalType: 'uint256' },
-            { type: 'uint256', name: 'downwardOracleSecuritySystem', internalType: 'uint256' },
-            { type: 'uint256', name: 'mintSecurityRequirement', internalType: 'uint256' },
-            { type: 'uint256', name: 'fullSecurityRequirement', internalType: 'uint256' },
+            { type: 'uint256', name: 'canonicalLiquidity', internalType: 'uint256' },
+            { type: 'uint256', name: 'securityRequirement', internalType: 'uint256' },
             { type: 'uint256', name: 'divergenceBps', internalType: 'uint256' }
         ]
     }]
