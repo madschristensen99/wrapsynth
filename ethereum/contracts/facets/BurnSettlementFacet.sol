@@ -13,9 +13,19 @@ import {Ed25519} from "../Ed25519.sol";
  *      same diamond dispatch and preserve the existing atomic burn semantics.
  */
 contract BurnSettlementFacet is BurnFacetBase {
+
+    event InterLPClaimSettled(bytes32 indexed claimId, address indexed issuerVault, address indexed claimantVault, uint256 wsxmrAmount);
+    event InterLPClaimCollateralPaid(bytes32 indexed claimId, address indexed issuerVault, address indexed claimantVault, uint256 collateralPaid);
     constructor(address _wsxmrToken, address _verifierProxy, uint256 _minThreshold, uint256 _kickBondMin)
         BurnFacetBase(_wsxmrToken, _verifierProxy, _minThreshold, _kickBondMin)
     {}
+
+    modifier nonReentrant() {
+        if (_reentrancyStatus == _ENTERED) revert ReentrancyGuard();
+        _reentrancyStatus = _ENTERED;
+        _;
+        _reentrancyStatus = _NOT_ENTERED;
+    }
 
 
     /// @notice LP reveals the Ed25519 secret for a committed burn — pure reveal, no settlement
@@ -38,6 +48,7 @@ contract BurnSettlementFacet is BurnFacetBase {
         (uint256 px, uint256 py) = Ed25519.scalarMultBase(uint256(secret));
         bytes32 computedHash = keccak256(abi.encodePacked(px, py));
         if (computedHash != request.secretHash) revert InvalidSecret();
+        if (bytes32(Ed25519.compressPoint(px, py)) != burnLpPublicKeys[requestId]) revert InvalidSecret();
 
         request.revealedSecret = secret;
         emit BurnSecretRevealed(requestId, secret);
@@ -82,56 +93,12 @@ contract BurnSettlementFacet is BurnFacetBase {
         (uint256 px, uint256 py) = Ed25519.scalarMultBase(uint256(secret));
         bytes32 computedHash = keccak256(abi.encodePacked(px, py));
         if (computedHash != request.secretHash) revert InvalidSecret();
+        if (bytes32(Ed25519.compressPoint(px, py)) != burnLpPublicKeys[requestId]) revert InvalidSecret();
 
         request.revealedSecret = secret;
         _settleBurn(request, requestId);
 
         _reentrancyStatus = _NOT_ENTERED;
-    }
-
-    /// @dev Reduce the issuer-of-record's public debt after a burn settles and, for
-    ///      clearing burns, preserve total obligations by creating an inter-LP claim.
-    ///      Direct burns issuer == servicing vault are identical to the legacy path.
-    function _recordIssuerDebtReduction(BurnRequest storage request) internal {
-        Vault storage issuer = _vaults[request.issuerVault];
-        uint256 normalizedBurnAmount = (request.wsxmrAmount * 1e18 + globalDebtIndex - 1) / globalDebtIndex;
-        if (normalizedBurnAmount > issuer.normalizedDebt) {
-            normalizedBurnAmount = issuer.normalizedDebt;
-        }
-        issuer.normalizedDebt -= normalizedBurnAmount;
-        uint256 reducedDebt = _denormalizeDebt(normalizedBurnAmount);
-        globalTotalDebt = globalTotalDebt >= reducedDebt ? globalTotalDebt - reducedDebt : 0;
-
-        if (request.issuerVault == request.lpVault || reducedDebt == 0) return;
-
-        issuer.interLPPayableTotal += reducedDebt;
-        Vault storage claimant = _vaults[request.lpVault];
-        claimant.interLPReceivableTotal += reducedDebt;
-
-        bytes32 claimId =
-            keccak256(abi.encodePacked(request.requestId, request.issuerVault, request.lpVault, ++_requestNonce));
-        interLPClaims[claimId] = InterLPClaim({
-            claimId: claimId,
-            issuerVault: request.issuerVault,
-            claimantVault: request.lpVault,
-            wsxmrAmount: reducedDebt,
-            // Insurance is priced at the issuer's OWN declared par-settlement
-            // rate — never the endogenous mint coverage ratio. The coverage
-            // threshold inflates to 150% of market when the risk engine is on;
-            // using it here would let a self-dealt clearing burn extract 150%
-            // collateral for 100% wsXMR cost. The issuer's raw threshold is the
-            // par rate it itself declared for settling its debt — the same rate
-            // a direct burn slash would pay. The issuer can always settle the
-            // claim in wsXMR at par instead (see settleInterLPClaim), so this
-            // seizure path exists only for a defaulting or dead issuer.
-            insuranceCollateral: _parCollateral(reducedDebt, issuer.thresholdSharesPerWsxmr),
-            deadline: block.timestamp + INTER_LP_SETTLEMENT_BLOCKS,
-            settled: false,
-            collateralClaimed: false
-        });
-        issuerInterLPClaims[request.issuerVault].push(claimId);
-        claimantInterLPClaims[request.lpVault].push(claimId);
-        emit InterLPClaimCreated(claimId, request.issuerVault, request.lpVault, reducedDebt, request.requestId);
     }
 
     /// @dev Shared settlement for finalizeBurn and settleBurn — releases the collateral
@@ -160,8 +127,7 @@ contract BurnSettlementFacet is BurnFacetBase {
         _recordIssuerDebtReduction(request);
         IwsXmrHub(address(this)).burnTokens(address(this), request.wsxmrAmount);
 
-        if (globalPendingBurnDebt < request.wsxmrAmount) globalPendingBurnDebt = 0;
-        else globalPendingBurnDebt -= request.wsxmrAmount;
+        _clearPendingBurnAccounting(request);
 
         if (rewardRaw > 0) {
             pendingReturns[request.user][collateralToken] += rewardRaw;
@@ -211,8 +177,7 @@ contract BurnSettlementFacet is BurnFacetBase {
             }
         }
 
-        if (globalPendingBurnDebt < request.wsxmrAmount) globalPendingBurnDebt = 0;
-        else globalPendingBurnDebt -= request.wsxmrAmount;
+        _clearPendingBurnAccounting(request);
 
         // Atomic reversal: debt was never reduced at request time, so restoring the
         // escrowed wsXMR returns the public supply/debt relation to its original state.
@@ -283,8 +248,7 @@ contract BurnSettlementFacet is BurnFacetBase {
         // because the user is receiving collateral instead of reversing the swap.
         _recordIssuerDebtReduction(request);
         IwsXmrHub(address(this)).burnTokens(address(this), request.wsxmrAmount);
-        if (globalPendingBurnDebt < request.wsxmrAmount) globalPendingBurnDebt = 0;
-        else globalPendingBurnDebt -= request.wsxmrAmount;
+        _clearPendingBurnAccounting(request);
 
         pendingReturns[request.user][collateralToken] += payoutRaw;
         emit ReturnQueued(request.user, collateralToken, payoutRaw);
@@ -319,8 +283,7 @@ contract BurnSettlementFacet is BurnFacetBase {
             vault.lockedCollateral -= totalLock;
         }
 
-        if (globalPendingBurnDebt < request.wsxmrAmount) globalPendingBurnDebt = 0;
-        else globalPendingBurnDebt -= request.wsxmrAmount;
+        _clearPendingBurnAccounting(request);
 
         // Restore the escrowed wsXMR to the holder.
         IwsXmrHub(address(this)).transferAsset(wsxmrToken, request.user, request.wsxmrAmount);
@@ -367,8 +330,7 @@ contract BurnSettlementFacet is BurnFacetBase {
         _recordIssuerDebtReduction(request);
         IwsXmrHub(address(this)).burnTokens(address(this), request.wsxmrAmount);
 
-        if (globalPendingBurnDebt < request.wsxmrAmount) globalPendingBurnDebt = 0;
-        else globalPendingBurnDebt -= request.wsxmrAmount;
+        _clearPendingBurnAccounting(request);
 
         // Pay par value to holder (no reward for force-settle)
         pendingReturns[request.user][collateralToken] += baseRaw;
@@ -430,8 +392,7 @@ contract BurnSettlementFacet is BurnFacetBase {
                 vault.lockedCollateral -= totalLock;
             }
 
-            if (globalPendingBurnDebt < request.wsxmrAmount) globalPendingBurnDebt = 0;
-            else globalPendingBurnDebt -= request.wsxmrAmount;
+            _clearPendingBurnAccounting(request);
 
             request.status = BurnStatus.CANCELLED;
             _removeVaultBurnRequest(request.lpVault, requestId);
@@ -477,8 +438,7 @@ contract BurnSettlementFacet is BurnFacetBase {
             vault.lockedCollateral -= totalLock;
         }
 
-        if (globalPendingBurnDebt < request.wsxmrAmount) globalPendingBurnDebt = 0;
-        else globalPendingBurnDebt -= request.wsxmrAmount;
+        _clearPendingBurnAccounting(request);
 
         // Do NOT restore wsXMR — the user must reveal userSecret via
         // resolveDeclinedProposal to reclaim it, which also gives the LP the key
@@ -491,11 +451,117 @@ contract BurnSettlementFacet is BurnFacetBase {
         _reentrancyStatus = _NOT_ENTERED;
     }
 
+    // ========== INTER-LP CLEARING ==========
+
+    /// @notice Settle an inter-LP claim by paying the claimant in wsXMR, 1:1.
+    /// @dev Anyone may pay on the issuer's behalf. This is the issuer's defence
+    ///      against forced collateral seizure: a clearing burn reduces the
+    ///      issuer's public debt, freeing exactly enough mint capacity for the
+    ///      issuer to re-mint and hand over the same wsXMR amount. Because the
+    ///      claim can always be settled at par, the collateral-insurance seizure
+    ///      path is only a default penalty — never a profitable extraction
+    ///      target for an attacker who fabricated the claim through a self-dealt
+    ///      clearing burn.
+    function settleInterLPClaim(bytes32 claimId) external nonReentrant {
+        InterLPClaim storage claim = interLPClaims[claimId];
+        if (claim.claimId == bytes32(0)) revert InvalidValue();
+        if (claim.settled || claim.collateralClaimed) revert InvalidStatus();
+        if (!_vaults[claim.issuerVault].active) revert VaultDoesNotExist();
+
+        claim.settled = true;
+        Vault storage issuer = _vaults[claim.issuerVault];
+        Vault storage claimant = _vaults[claim.claimantVault];
+        issuer.interLPPayableTotal =
+            issuer.interLPPayableTotal >= claim.wsxmrAmount ? issuer.interLPPayableTotal - claim.wsxmrAmount : 0;
+        claimant.interLPReceivableTotal = claimant.interLPReceivableTotal >= claim.wsxmrAmount
+            ? claimant.interLPReceivableTotal - claim.wsxmrAmount
+            : 0;
+
+        // wsXMR moves directly to the claimant vault — compensation for the XMR
+        // leg it advanced when servicing the clearing burn.
+        IwsXmrHub(address(this)).burnTokens(msg.sender, claim.wsxmrAmount);
+        IwsXmrHub(address(this)).mintTokens(claim.claimantVault, claim.wsxmrAmount);
+
+        emit InterLPClaimSettled(claimId, claim.issuerVault, claim.claimantVault, claim.wsxmrAmount);
+    }
+
+    /// @notice Confirm that the claimant vault received satisfactory settlement for a claim.
+    /// @dev The XMR leg cannot be verified by the EVM. This is therefore claimant-controlled:
+    ///      the claimant clears the obligation only when it accepts that settlement happened.
+    ///      Atomic settlement of the inter-LP XMR leg is a future hardened iteration; collateral
+    ///      default remains the oracle-free enforcement fallback.
+    function confirmInterLPClaimSettled(bytes32 claimId) external {
+        InterLPClaim storage claim = interLPClaims[claimId];
+        if (claim.claimId == bytes32(0)) revert InvalidValue();
+        if (claim.settled || claim.collateralClaimed) revert InvalidStatus();
+        if (msg.sender != claim.claimantVault) revert Unauthorized();
+
+        claim.settled = true;
+        Vault storage issuer = _vaults[claim.issuerVault];
+        Vault storage claimant = _vaults[claim.claimantVault];
+        issuer.interLPPayableTotal =
+            issuer.interLPPayableTotal >= claim.wsxmrAmount ? issuer.interLPPayableTotal - claim.wsxmrAmount : 0;
+        claimant.interLPReceivableTotal = claimant.interLPReceivableTotal >= claim.wsxmrAmount
+            ? claimant.interLPReceivableTotal - claim.wsxmrAmount
+            : 0;
+
+        emit InterLPClaimSettled(claimId, claim.issuerVault, claim.claimantVault, claim.wsxmrAmount);
+    }
+
+    /// @notice Claim the issuer's explicit collateral insurance after the settlement deadline.
+    /// @dev Pays up to the claim's snapshotted insuranceCollateral in normalized collateral units.
+    ///      No price oracle is involved: the amount is the exact collateral-unit promise made by
+    ///      the issuer for the obligation. Any market-value shortfall is the underwriter risk
+    ///      accepted by the claimant when it chose to intermediate the claim.
+    function claimInterLPCollateral(bytes32 claimId) external nonReentrant {
+        InterLPClaim storage claim = interLPClaims[claimId];
+        if (claim.claimId == bytes32(0)) revert InvalidValue();
+        if (claim.settled || claim.collateralClaimed) revert InvalidStatus();
+        if (msg.sender != claim.claimantVault) revert Unauthorized();
+        if (block.timestamp < claim.deadline) revert InvalidStatus();
+
+        // Seizure is blocked while the issuer is in a kick/auction or frozen:
+        // the offered collateral in a running auction was already snapshotted
+        // and claimants must not race the liquidation machinery. A frozen
+        // vault's remaining collateral is reserved for repayDebt/backstop
+        // resolution. The claimant's alternative — being made whole in wsXMR —
+        // remains available via settleInterLPClaim regardless.
+        if (vaultKicks[claim.issuerVault].active) revert KickActive();
+        if (vaultFrozen[claim.issuerVault]) revert VaultIsFrozen();
+
+        claim.collateralClaimed = true;
+        Vault storage issuer = _vaults[claim.issuerVault];
+        Vault storage claimant = _vaults[claim.claimantVault];
+
+        issuer.interLPPayableTotal =
+            issuer.interLPPayableTotal >= claim.wsxmrAmount ? issuer.interLPPayableTotal - claim.wsxmrAmount : 0;
+        claimant.interLPReceivableTotal = claimant.interLPReceivableTotal >= claim.wsxmrAmount
+            ? claimant.interLPReceivableTotal - claim.wsxmrAmount
+            : 0;
+
+        // Cap seizure at FREE collateral — collateral locked for in-flight mint
+        // key bonds and burn locks belongs to those users' settlement paths,
+        // never to inter-LP creditors.
+        uint256 freeNorm = _freeCollateral(issuer);
+        uint256 payoutNorm = claim.insuranceCollateral;
+        if (payoutNorm > freeNorm) payoutNorm = freeNorm;
+        uint256 payoutRaw = _rawFromNorm(payoutNorm);
+        uint256 deductNorm = _normFromRaw(payoutRaw);
+        issuer.collateralShares -= deductNorm;
+        if (payoutRaw > 0) {
+            pendingReturns[claim.claimantVault][collateralToken] += payoutRaw;
+            emit ReturnQueued(claim.claimantVault, collateralToken, payoutRaw);
+        }
+
+        emit InterLPClaimCollateralPaid(claimId, claim.issuerVault, claim.claimantVault, payoutRaw);
+    }
+
+
     // ========== DIAMOND INTROSPECTION ==========
 
     /// @notice Returns all function selectors implemented by this facet
     function selectors() external pure returns (bytes4[] memory) {
-        bytes4[] memory sels = new bytes4[](9);
+        bytes4[] memory sels = new bytes4[](12);
         sels[0] = this.revealBurnSecret.selector;
         sels[1] = this.settleBurn.selector;
         sels[2] = this.finalizeBurn.selector;
@@ -505,6 +571,9 @@ contract BurnSettlementFacet is BurnFacetBase {
         sels[6] = this.forceSettleBurn.selector;
         sels[7] = this.resolveDeclinedProposal.selector;
         sels[8] = this.abandonProposedBurn.selector;
+        sels[9] = this.settleInterLPClaim.selector;
+        sels[10] = this.confirmInterLPClaimSettled.selector;
+        sels[11] = this.claimInterLPCollateral.selector;
         return sels;
     }
 }

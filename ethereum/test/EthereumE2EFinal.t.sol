@@ -82,7 +82,7 @@ contract E2EFinalTestEthereum is EthereumMockTestBase {
         (uint256 bpx, uint256 bpy) = Ed25519.scalarMultBase(uint256(burnSecret));
         bytes32 burnSecretHash = keccak256(abi.encodePacked(bpx, bpy));
         vm.prank(lp);
-        bytes32 lpPublicSpendKey = bytes32(uint256(0x1111111111111111111111111111111111111111111111111111111111111111));
+        bytes32 lpPublicSpendKey = bytes32(Ed25519.compressPoint(bpx, bpy));
         bytes32 lpPublicViewKey = bytes32(uint256(0x2222222222222222222222222222222222222222222222222222222222222222));
         IBurnFacet(address(hub)).proposeHash(burnId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
         console.log("[7] LP proposed hash\n");

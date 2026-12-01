@@ -190,6 +190,79 @@ export async function verifyTxPaysAddress(daemonUrl, txid, address, viewKeyLeHex
 }
 
 /**
+ * Verify the same tx/output against multiple independent daemon endpoints and
+ * require agreement on inclusion block + decoded amount before trusting it.
+ * Daemon responses are not consensus proofs; a single remote daemon can serve a
+ * fabricated tx/block. A two-of-N cross-operator quorum does not make remote
+ * nodes trustless, but it prevents one malicious or broken endpoint from
+ * unilaterally triggering the browser's auto-confirm path.
+ *
+ * @param {string[]} daemonUrls - independent daemon base URLs
+ * @param {string} txid - 64-char hex tx hash
+ * @param {string} address - destination address to check
+ * @param {string} viewKeyLeHex - private view key, little-endian hex (no 0x)
+ * @param {number} requiredQuorum - minimum agreeing positive responses (default 2)
+ * @returns {Promise<{found, amount, confirmations, blockHeight, inPool, outputIndex, quorumCount, nodesChecked, nodesReachable, verifyingNodes}>}
+ */
+export async function verifyTxPaysAddressQuorum(daemonUrls, txid, address, viewKeyLeHex, requiredQuorum = 2) {
+    const urls = [...new Set((daemonUrls || []).filter(Boolean))];
+    const settled = await Promise.all(urls.map(async (url) => {
+        try {
+            return { url, reachable: true, ...(await verifyTxPaysAddress(url, txid, address, viewKeyLeHex)) };
+        } catch (err) {
+            return { url, reachable: false, found: false, error: err && err.message ? err.message : String(err) };
+        }
+    }));
+
+    const positives = settled.filter(r => r.reachable && r.found);
+    const groups = new Map();
+    for (const r of positives) {
+        const amountKey = r.amount == null ? 'unknown' : r.amount.toString();
+        const key = r.inPool ? `pool|${amountKey}` : `height:${r.blockHeight}|${amountKey}`;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(r);
+    }
+
+    let best = [];
+    for (const group of groups.values()) {
+        if (group.length > best.length) best = group;
+    }
+
+    const nodesReachable = settled.filter(r => r.reachable).length;
+    if (best.length >= requiredQuorum) {
+        const inPool = best.every(r => r.inPool);
+        const confirmations = best.reduce((min, r) => Math.min(min, r.confirmations || 0), Number.POSITIVE_INFINITY);
+        const amounts = best.map(r => r.amount).filter(a => a != null);
+        const amount = amounts.length ? amounts.reduce((min, a) => a < min ? a : min, amounts[0]) : null;
+        return {
+            found: true,
+            amount,
+            confirmations: confirmations === Number.POSITIVE_INFINITY ? 0 : confirmations,
+            blockHeight: best[0].blockHeight,
+            inPool,
+            outputIndex: best[0].outputIndex,
+            quorumCount: best.length,
+            nodesChecked: urls.length,
+            nodesReachable,
+            verifyingNodes: best.map(r => r.url),
+        };
+    }
+
+    return {
+        found: false,
+        amount: null,
+        confirmations: 0,
+        blockHeight: null,
+        inPool: false,
+        outputIndex: null,
+        quorumCount: best.length,
+        nodesChecked: urls.length,
+        nodesReachable,
+        verifyingNodes: best.map(r => r.url),
+    };
+}
+
+/**
  * Scan a range of Monero blocks for any tx paying `address` an output
  * decodable with `viewKeyLeHex`. Mirrors the LP server's scanDepositViaDaemon.
  * @param {string} daemonUrl - base daemon URL

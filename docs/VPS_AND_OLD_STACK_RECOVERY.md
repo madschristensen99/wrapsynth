@@ -1,8 +1,15 @@
 # VPS & Old-Stack Recovery Notes
 
-Snapshot taken 2026-11-11, after the oracle-free Base migration. This doc exists so the
+Snapshot taken 2026-11-11, after the first oracle-free Base migration. This doc exists so the
 **old oracle-based deployments** (Base / BNB / Robinhood) can be revived if needed —
 they still hold real funds.
+
+> **Currency warning:** references below to the "new oracle-free stack" mean the
+> 2026-11-11 pre-endogenous deployments. They are now themselves old relative to
+> the hardened endogenous-CDP working tree and pending fresh redeployments.
+> Treat all addresses, pm2 state, collateral assets (especially cbBTC-era Base),
+> and operational notes as point-in-time recovery information, not current
+> production deployment documentation.
 
 ## VPS access
 

@@ -1,13 +1,29 @@
 {
   "cluster": "devnet",
   "rpc": "https://solana-devnet.g.alchemy.com/v2/alch_7wDL_t8oR_BiXDbZIsCEc",
-  "programId": "13yVZdDwtSYsfK4BsGHNPX9TwkYu4b1fm4gnaxN8cUm4",
-  "globalState": "44cYeeRSrDeRnPaW4v2Bi5Fchy5FnU1uR9ggLypfFHPK",
-  "wsxmrMint": "6RjRNyTeWbGegRDzH4hdT6mhDPmNjjeBMdEfAgWVBTBi",
-  "collateralMint": "So11111111111111111111111111111111111111112",
-  "collateralEscrow": "2WTGoawvZXVihpuU7UUMUm7WP1fUkKu3uEUtwfg9T9FV",
-  "solEscrow": "7m2qffmuosjkRyRyCspH9Fov23BYHDFDqmUuHFDNgNzi",
-  "authority": "7FvX1WSggPmLNVsoQSWkYabEFHGSzetYJGfbz4vwyowU",
+  "programId": "8avpPRoygFnvfxxXbSXvhhDxjVkybwzncuYk7o3cT7Em",
+  "deployerAuthority": "7FvX1WSggPmLNVsoQSWkYabEFHGSzetYJGfbz4vwyowU",
+  "globalState": "5ZtDykR8NSDjnjme92EiGAuR3f3hjjnqZTxwCwouipZr",
+  "wsxmrMint": "DaKhBYAw9iL7Kaf3erTR2CaQQVvLFTDCdvQMT6j65HX8",
+  "collateralMint": "AzbtcKwopNvTiSEzLtQ4HaHCoq8dW8oBQTb1vWsTxVNm",
+  "collateralDecimals": 6,
+  "collateralKind": "devnet USDC substitute \u2014 locally created test mint, no real value",
+  "collateralMintAuthority": "7FvX1WSggPmLNVsoQSWkYabEFHGSzetYJGfbz4vwyowU",
+  "programCollateralVault": "GnDCL8jKmFTbWgxAfopNrcVLifW3J9SXKj2CEjM3r8sB",
+  "market": {
+    "pool": "Fzbix86DFGFxP2LNpVzXvGab6xbZ2v21ohhs4qp97UvX",
+    "collateralVault": "DcJsqoTGT2Kzbmw4kz3iYrxk4xFFy4NPHQUvHiqZKXPq",
+    "wsxmrVault": "CYzxG2rKeDYRrX6QcavSTr1ttWqkpVrRr9oBCo6DrKXN",
+    "coLpRequestEscrow": "CFpvE9FKE7WyRf4gABtGEqBK4t3Lvf7qET2vWcg3d3HZ",
+    "twapWindowsSeconds": [
+      7200,
+      21600,
+      86400
+    ],
+    "minLiquidityShares": "80000000",
+    "minDepthCollateralRaw": "50000000",
+    "circularityNote": "protocol co-LP depth counts toward activation by design; independent manipulation resistance is limited in capped beta"
+  },
   "seeds": {
     "globalState": "global_state",
     "wsxmrMint": "wsxmr_mint",
@@ -17,17 +33,39 @@
     "pendingReturns": "pending_returns",
     "mintRequest": "mint_request",
     "burnRequest": "burn_request",
-    "solEscrow": "sol_escrow",
     "auction": "auction",
-    "auctionBond": "auction_bond"
+    "auctionBond": "auction_bond",
+    "marketPool": "market_pool",
+    "marketCollateralVault": "market_collateral_vault",
+    "marketWsxmrVault": "market_wsxmr_vault",
+    "coLpRequestEscrow": "co_lp_request_escrow",
+    "coLpPosition": "co_lp_position",
+    "coLpRequest": "co_lp_request"
   },
-  "generatedAt": "2026-11-11T16:04:56.301Z",
+  "transactions": {
+    "collateralMint": null,
+    "initialize": "3xwf6P9mn5u9n74aEv8pfFFeZXwoyVKRhK3LjkBCWx2rqJE7hxroX9gEwbDY5Vn8MmqDeZYoWn63MD2kVxHfwX6W",
+    "initializeMarket": "59Q2eSbPqx2EsZF8aB7sDnVHLWoEqcpXZNPVVczxGp5fRcWjiVAzgsznzBoxZFnrCDXLZVLN3gWCBnoawzBGeQjA"
+  },
+  "generatedAt": "2026-11-30T17:34:52.320Z",
   "network": "solana",
-  "wsXmrHub": "13yVZdDwtSYsfK4BsGHNPX9TwkYu4b1fm4gnaxN8cUm4",
-  "wsXMR": "6RjRNyTeWbGegRDzH4hdT6mhDPmNjjeBMdEfAgWVBTBi",
-  "liquidityRouter": "44cYeeRSrDeRnPaW4v2Bi5Fchy5FnU1uR9ggLypfFHPK",
+  "wsXmrHub": "8avpPRoygFnvfxxXbSXvhhDxjVkybwzncuYk7o3cT7Em",
+  "wsXMR": "DaKhBYAw9iL7Kaf3erTR2CaQQVvLFTDCdvQMT6j65HX8",
+  "liquidityRouter": "Fzbix86DFGFxP2LNpVzXvGab6xbZ2v21ohhs4qp97UvX",
   "vaults": [
-    "DqV47is1E19QMfbVVHT3AisiksYpRFAaA7kAVTe3Nr3X"
+    "CVAjXrqF8FApvDFMhuqXgBGhS8prseKgsF6wHucqzqz9"
   ],
-  "lpAddress": "9SBJ4AAXUWQzMntDPZXSafTQZtCfzTFAMizd4By9ZpqW"
+  "lpAddress": "8bs3PZqoaKi4c3Eq6rosgxC3uCQwHxKnqy7w24MdsS6",
+  "collateralTokenProgram": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+  "wsxmrTokenProgram": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+  "programUpgrade": {
+    "signature": "66UtQdamFT3UxKzKepbmw6duKeKCedUQcQLb1GJ6rUw9pRJC11mLFww59bt2ieN7mX6cvxAcBh1k8PJXRdm36c3z",
+    "upgradedAt": "2026-11-30T18:37:00Z",
+    "slot": 528038217,
+    "reason": "deployed binary drifted from current source; upgraded in place so devnet byte-matches the audited default-features build",
+    "binarySha256": "f0bda2dbc9dd1559d4eec5ec696d2846a4aa9c48da9a1be63ade96399f048c62",
+    "binaryMatchesLocalBuild": true,
+    "productionTimingVerified": "set_mint_timeout simulation rejects 1799s and 600s, accepts 1800s \u2014 MIN_MINT_TIMEOUT_SECONDS=1800 production constant enforced; test-lifecycle ruled out",
+    "fundingNote": "old superseded program 13yVZdDwtSYsfK4BsGHNPX9TwkYu4b1fm4gnaxN8cUm4 closed with owner approval, 5.49134284 SOL rent reclaimed to fund buffer; buffer rent spilled back after upgrade"
+  }
 }

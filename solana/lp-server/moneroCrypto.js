@@ -61,8 +61,14 @@ export async function addEd25519Points(pointA, pointB) {
   return combined.toRawBytes();
 }
 
-export function deriveMoneroAddress(publicSpendKey, publicViewKey, mainnet = true) {
-  const networkByte = mainnet ? 0x12 : 0x35;
+// Monero network bytes for standard addresses: mainnet 18 (0x12),
+// testnet 53 (0x35), stagenet 36 (0x24). Selected once from MONERO_NETWORK
+// (mainnet|stagenet|testnet) — the LP server MUST agree with its daemon or
+// deposits are literally unsendable.
+const NETWORK = process.env.MONERO_NETWORK || 'mainnet';
+const NETWORK_BYTE = { mainnet: 0x12, testnet: 0x35, stagenet: 0x24 }[NETWORK] ?? 0x12;
+export function deriveMoneroAddress(publicSpendKey, publicViewKey) {
+  const networkByte = NETWORK_BYTE;
   const data = new Uint8Array(1 + 32 + 32);
   data[0] = networkByte;
   data.set(publicSpendKey, 1);
@@ -100,7 +106,7 @@ export async function computeDepositAddress(userCommitment, lpPublicSpendKey, lp
   const combinedSpendKey = await addEd25519Points(userBytes, lpSpendBytes);
   const combinedViewKey = lpViewBytes;
 
-  return deriveMoneroAddress(combinedSpendKey, combinedViewKey, true);
+  return deriveMoneroAddress(combinedSpendKey, combinedViewKey);
 }
 
 /**
@@ -120,5 +126,5 @@ export async function computeBurnAddress(userPublicKey, userViewKey, lpPublicSpe
   const combinedSpendKey = await addEd25519Points(userSpendBytes, lpSpendBytes);
   const combinedViewKey = userViewBytes;
 
-  return deriveMoneroAddress(combinedSpendKey, combinedViewKey, true);
+  return deriveMoneroAddress(combinedSpendKey, combinedViewKey);
 }

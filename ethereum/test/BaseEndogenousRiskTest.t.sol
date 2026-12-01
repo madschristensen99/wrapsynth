@@ -8,14 +8,18 @@ import {VaultFacet} from "../contracts/facets/VaultFacet.sol";
 import {MintFacet} from "../contracts/facets/MintFacet.sol";
 import {LiquidationAuctionFacet} from "../contracts/facets/LiquidationAuctionFacet.sol";
 import {CoLPFacet} from "../contracts/facets/CoLPFacet.sol";
+import {OracleLPFacet} from "../contracts/facets/OracleLPFacet.sol";
 import {wsXmrStorage} from "../contracts/core/wsXmrStorage.sol";
 import {Ed25519} from "../contracts/Ed25519.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {IUniswapV3Pool} from "../contracts/interfaces/external/IUniswapV3Pool.sol";
+import {stdStorage, StdStorage} from "forge-std/StdStorage.sol";
 
 /// @notice Tests the security-gated endogenous market-risk engine on Base with real 8-decimal cbBTC collateral.
 /// @dev The mock pool exposes independent multi-window TWAP/liquidity samples so
 ///      manipulation asymmetry can be tested without aging a real pool.
 contract BaseEndogenousRiskTest is BaseTestBase {
+    using stdStorage for StdStorage;
     MockEndogenousPool internal riskPool;
 
     uint32 internal SHORT;
@@ -50,9 +54,36 @@ contract BaseEndogenousRiskTest is BaseTestBase {
         riskPool.setSample(LONG, tick, liquidity);
     }
 
+    function _seedOracleSecurityCheckpoints() internal {
+        // Endogenous-confidence unit tests isolate current-window/security behavior.
+        // Recovery/maturity continuity is tested separately; seed aged checkpoints here
+        // so these tests do not need to warp hours or invalidate atomic-flow deadlines.
+        stdstore.target(address(hub)).sig("mintRecoveryStartedAt()")
+            .checked_write(block.timestamp - hub.MINT_RECOVERY_SECONDS() - 1);
+        stdstore.target(address(hub)).sig("fullRecoveryStartedAt()")
+            .checked_write(block.timestamp - hub.FULL_RECOVERY_SECONDS() - 1);
+        stdstore.target(address(hub)).sig("oracleSecuritySince()")
+            .checked_write(block.timestamp - hub.FULL_MATURITY_SECONDS() - 1);
+    }
+
     function _activate(int24 tick, uint128 liquidity, uint256 minLiquidity) internal {
         _setAllSamples(tick, liquidity);
         hub.setEndogenousRiskConfig(address(riskPool), minLiquidity);
+        // Oracle-confidence unit tests need a large directional-security measurement.
+        // The integration of real direct-LP accounting is tested separately; here we
+        // seed the aggregate directly so pool-window manipulation tests can focus on
+        // confidence behavior rather than bootstrap capital availability.
+        stdstore.target(address(hub)).sig("directOracleLiquidityTotal()").checked_write(uint256(1e16));
+        _seedOracleSecurityCheckpoints();
+    }
+
+    function _openUserOracleCoLP(uint256 wsxmrAmount, uint256 deadline) internal returns (uint256) {
+        (, int24 referenceTick,,,,,) = IUniswapV3Pool(pool).slot0();
+        uint256 collateralAmount = CoLPFacet(address(hub)).getCoLPQuoteCollateralAmount(wsxmrAmount, referenceTick);
+        vm.prank(user);
+        bytes32 reqId = CoLPFacet(address(hub)).requestOracleCoLP(lp, wsxmrAmount, deadline);
+        vm.prank(lp);
+        return CoLPFacet(address(hub)).fulfillCoLP(reqId, collateralAmount, referenceTick);
     }
 
     function _getUserMintRequests(address u) internal returns (bytes32[] memory) {
@@ -98,6 +129,33 @@ contract BaseEndogenousRiskTest is BaseTestBase {
         assertLt(risk.mintThreshold, 1.6e18, "mint threshold should be near 1.5 collateral/wsXMR");
         assertGt(risk.liquidationThreshold, 1.12e18, "liquidation threshold should be near 1.2 collateral/wsXMR");
         assertLt(risk.liquidationThreshold, 1.28e18, "liquidation threshold should be near 1.2 collateral/wsXMR");
+    }
+
+    function test_OracleRecoveryCheckpointsGateActivation() public {
+        int24 tick = _oneToOneTick();
+        _setAllSamples(tick, 1000);
+        hub.setEndogenousRiskConfig(address(riskPool), 1000);
+        stdstore.target(address(hub)).sig("directOracleLiquidityTotal()").checked_write(uint256(1e16));
+
+        wsXmrStorage.EndogenousRisk memory risk = hub.getEndogenousRisk();
+        assertFalse(risk.active, "current security alone must not activate before a recovery checkpoint");
+
+        uint256 start = block.timestamp;
+        hub.pokeOracleSecurity();
+        assertGt(hub.mintRecoveryStartedAt(), 0, "poke must start mint recovery continuity");
+        assertFalse(hub.getEndogenousRisk().active, "fresh checkpoint must not activate immediately");
+
+        vm.warp(start + hub.MINT_RECOVERY_SECONDS() + 1);
+        risk = hub.getEndogenousRisk();
+        assertTrue(risk.active, "aged mint checkpoint must activate mint confidence");
+        assertFalse(risk.liquidationActive, "mint confidence must not permit objective liquidation");
+        assertTrue(risk.confidence == wsXmrStorage.OracleConfidence.MINT_ACTIVE);
+
+        vm.warp(start + hub.FULL_MATURITY_SECONDS() + 1);
+        risk = hub.getEndogenousRisk();
+        assertTrue(risk.active, "mature full-strength security must remain active");
+        assertTrue(risk.liquidationActive, "mature full-strength security must permit liquidation confidence");
+        assertTrue(risk.confidence == wsXmrStorage.OracleConfidence.FULL_ACTIVE);
     }
 
     function test_WithdrawnCurrentLiquidityCannotActivateFromStaleHistory() public {
@@ -152,8 +210,11 @@ contract BaseEndogenousRiskTest is BaseTestBase {
         riskPool.setSample(MEDIUM, baseTick, 1000);
         riskPool.setSample(LONG, baseTick, 1000);
         hub.setEndogenousRiskConfig(address(riskPool), 1000);
+        stdstore.target(address(hub)).sig("directOracleLiquidityTotal()").checked_write(uint256(1e16));
+        _seedOracleSecurityCheckpoints();
 
         assertFalse(hub.isVaultLiquidatable(lp), "short-window pump must not liquidate");
+        hub.pokeOracleSecurity(); // keeper checkpoint records the degraded interruption
 
         (bool ok,) = address(hub).call(abi.encodeWithSelector(LiquidationAuctionFacet.kick.selector, lp));
         assertFalse(ok, "kick must revert when only the short window is manipulated");
@@ -161,7 +222,9 @@ contract BaseEndogenousRiskTest is BaseTestBase {
         // Once the price is sustained across every window, the same vault is
         // objectively below market-priced liquidation coverage and may be kicked.
         _setAllSamples(highTick, 1000);
-        assertTrue(hub.isVaultLiquidatable(lp), "sustained price move should liquidate");
+        assertFalse(hub.isVaultLiquidatable(lp), "recovery checkpoints must reset after the manipulated interruption");
+        _seedOracleSecurityCheckpoints();
+        assertTrue(hub.isVaultLiquidatable(lp), "sustained price move should liquidate after recovery evidence");
         _kickVault(makeAddr("kicker"), lp);
     }
 
@@ -179,33 +242,93 @@ contract BaseEndogenousRiskTest is BaseTestBase {
         assertGt(risk.mintThreshold, baseMintThreshold, "mint side must use the conservative highest window");
     }
 
-    function test_ProtocolCoLPLiquidityCountsTowardActivation() public {
+    function test_ConcentratedCoLPGetsNoOracleCreditAndOracleCoLPUnbonds() public {
         _lpVaultWithCollateral(lp, 400_000_000);
         _completeOneWsxmrMint(lp, user);
         _initializePool();
 
         uint256 coLpWsxmr = 1e5;
-        uint256 collateralLeg = 39_000_000;
         vm.prank(user);
-        wsxmr.approve(address(hub), coLpWsxmr);
-        vm.prank(user);
-        uint256 tokenId = CoLPFacet(address(hub)).userOpenCoLP(lp, coLpWsxmr, collateralLeg, block.timestamp + 1 hours);
+        wsxmr.approve(address(hub), 1e8);
+        uint256 instantTokenId = _openUserCoLP(coLpWsxmr, 0, block.timestamp + 1 hours);
 
         uint256 trackedLiquidity = hub.protocolCoLPLiquidity();
-        assertGt(trackedLiquidity, 0, "co-LP position must be tracked as trusted endogenous liquidity");
+        assertGt(trackedLiquidity, 0, "co-LP position must still be tracked for transparency");
+        assertEq(hub.coLPOracleLiquidityTotal(), 0, "concentrated instant-exit co-LP must receive zero oracle credit");
 
-        // Model a pool whose entire measured depth is the co-LP position. Under
-        // the explicit trusted-co-LP model this is sufficient for activation.
+        // Even with pool windows at the raw-L floor, non-eligible co-LP alone must not
+        // activate the oracle. Direct-liquidity seeding is removed here so this tests
+        // the provenance/range rule rather than bootstrap depth.
         int24 tick = _oneToOneTick();
-        uint128 coLpLiquidity = uint128(trackedLiquidity);
-        _activate(tick, coLpLiquidity, coLpLiquidity);
+        // Use a high raw-L activation floor so the oracle-eligible position is small
+        // relative to the per-vault concentration cap; raw pool depth is independently
+        // mocked here and is not the security measurement being tested.
+        _activate(tick, 1e12, 1e12);
+        stdstore.target(address(hub)).sig("directOracleLiquidityTotal()").checked_write(uint256(0));
         wsXmrStorage.EndogenousRisk memory risk = hub.getEndogenousRisk();
-        assertTrue(risk.active, "trusted co-LP liquidity must count toward activation");
-        assertEq(risk.harmonicLiquidity, trackedLiquidity, "reported liquidity must not subtract co-LP");
+        assertFalse(risk.active, "instant-exit concentrated co-LP must not activate the oracle");
+
+        uint256 oracleTokenId = _openUserOracleCoLP(coLpWsxmr, block.timestamp + 1 hours);
+        assertGt(hub.coLPOracleLiquidityTotal(), 0, "full-range unbonding co-LP must receive discounted oracle credit");
+        assertEq(
+            hub.coLPOracleLiquidityByVault(lp),
+            hub.coLPOracleLiquidityTotal(),
+            "oracle co-LP liquidity must be attributable to the backing vault"
+        );
 
         vm.prank(user);
-        CoLPFacet(address(hub)).unwindCoLP(tokenId, block.timestamp + 1 hours);
+        vm.expectRevert();
+        CoLPFacet(address(hub)).unwindCoLP(oracleTokenId, type(uint256).max);
+
+        vm.prank(user);
+        CoLPFacet(address(hub)).startCoLPOracleUnbonding(oracleTokenId);
+        assertEq(hub.coLPOracleLiquidityTotal(), 0, "oracle credit must be removed when unbonding starts");
+
+        vm.warp(block.timestamp + hub.ORACLE_LP_UNBONDING_SECONDS());
+        vm.prank(user);
+        CoLPFacet(address(hub)).unwindCoLP(oracleTokenId, type(uint256).max);
+
+        // Ordinary instant-exit co-LP remains capital-efficient and immediately exitable.
+        vm.prank(user);
+        CoLPFacet(address(hub)).unwindCoLP(instantTokenId, type(uint256).max);
         assertEq(hub.protocolCoLPLiquidity(), 0, "draining must remove tracked co-LP liquidity");
+    }
+
+    function test_DirectOracleLPRequiresUnbondingAndUpdatesAggregate() public {
+        _lpVaultWithCollateral(lp, 400_000_000);
+        _completeOneWsxmrMint(lp, user);
+        _initializePool();
+
+        uint256 wsxmrLeg = 1e5;
+        uint256 collateralLeg = 42_000_000; // initialized test-pool ratio: ~420 collateral per wsXMR
+        deal(USDE, user, collateralLeg);
+        vm.startPrank(user);
+        wsxmr.approve(address(hub), wsxmrLeg);
+        IERC20(USDE).approve(address(hub), collateralLeg);
+        uint256 tokenId = OracleLPFacet(address(hub)).depositOracleLP(collateralLeg, wsxmrLeg, block.timestamp + 1 hours);
+        vm.stopPrank();
+
+        wsXmrStorage.OracleLPPosition memory position = OracleLPFacet(address(hub)).getOracleLPPosition(tokenId);
+        assertEq(position.owner, user);
+        assertGt(position.liquidity, 0);
+        assertEq(hub.directOracleLiquidityTotal(), uint256(position.liquidity));
+
+        vm.prank(user);
+        vm.expectRevert();
+        OracleLPFacet(address(hub)).withdrawOracleLP(tokenId, block.timestamp + 1 hours);
+
+        vm.prank(user);
+        OracleLPFacet(address(hub)).startOracleLPUnbonding(tokenId);
+        assertEq(hub.directOracleLiquidityTotal(), 0, "credit must be removed as soon as exit begins");
+
+        vm.prank(user);
+        vm.expectRevert();
+        OracleLPFacet(address(hub)).withdrawOracleLP(tokenId, block.timestamp + 1 hours);
+
+        vm.warp(block.timestamp + hub.ORACLE_LP_UNBONDING_SECONDS());
+        vm.prank(user);
+        OracleLPFacet(address(hub)).withdrawOracleLP(tokenId, type(uint256).max);
+        assertGt(hub.pendingReturns(user, USDE), 0, "collateral proceeds must be claimable after unbonding");
     }
 
     function test_EndogenousLiquidationCannotOverridePostRevealMint() public {
@@ -261,7 +384,7 @@ contract BaseEndogenousRiskTest is BaseTestBase {
         (uint256 bpx, uint256 bpy) = Ed25519.scalarMultBase(uint256(burnSecret));
         bytes32 burnHash = keccak256(abi.encodePacked(bpx, bpy));
         vm.prank(lp);
-        IBurnFacet(address(hub)).proposeHash(burnId, burnHash, bytes32(uint256(0x1111)), bytes32(uint256(0x2222)));
+        IBurnFacet(address(hub)).proposeHash(burnId, burnHash, bytes32(Ed25519.compressPoint(bpx, bpy)), bytes32(uint256(0x2222)));
         vm.prank(user);
         IBurnFacet(address(hub)).confirmMoneroLock(burnId);
 
@@ -286,4 +409,64 @@ contract BaseEndogenousRiskTest is BaseTestBase {
             wsxmr.balanceOf(user), balanceBeforeRefund + burnAmount, "auction must not claw back the executed refund"
         );
     }
+    function test_PartialBidsClearEndogenousAuctionProportionally() public {
+        _lpVaultWithCollateral(lp, 220_000_000);
+        _completeOneWsxmrMint(lp, user);
+
+        uint256 debt = hub.getVaultDebt(lp);
+        uint256 slicePayment = (debt * 2) / 5;
+        address bidder1 = makeAddr("bidder1");
+        address bidder2 = makeAddr("bidder2");
+        address bidder3 = makeAddr("bidder3");
+        vm.prank(user);
+        wsxmr.transfer(bidder1, slicePayment);
+        vm.prank(user);
+        wsxmr.transfer(bidder2, slicePayment);
+        vm.prank(user);
+        wsxmr.transfer(bidder3, debt - slicePayment - slicePayment);
+
+        int24 highTick = _highTick(_oneToOneTick());
+        _activate(highTick, 1000, 1000);
+        assertTrue(hub.isVaultLiquidatable(lp), "sustained high price should make vault liquidatable");
+        _kickVault(makeAddr("kicker"), lp);
+
+        vm.warp(block.timestamp + hub.KICK_GRACE_BLOCKS() + hub.AUCTION_OPEN_DELAY_BLOCKS() + 1);
+        vm.prank(bidder1);
+        LiquidationAuctionFacet(address(hub)).bid(lp, slicePayment);
+
+        assertEq(hub.getVaultDebt(lp), debt - slicePayment, "first partial bid must clear only its debt slice");
+        (bool activeAfterPartial,,,,,,,) = LiquidationAuctionFacet(address(hub)).auctionState(lp);
+        assertTrue(activeAfterPartial, "auction must remain open after a partial fill");
+        uint256 firstCollateral = IERC20(USDE).balanceOf(bidder1);
+        assertGt(firstCollateral, 0, "first partial bidder must receive its collateral slice");
+
+        vm.prank(bidder2);
+        LiquidationAuctionFacet(address(hub)).bid(lp, slicePayment);
+        assertEq(hub.getVaultDebt(lp), debt - slicePayment - slicePayment, "second partial bid must clear its debt slice");
+        (activeAfterPartial,,,,,,,) = LiquidationAuctionFacet(address(hub)).auctionState(lp);
+        assertTrue(activeAfterPartial, "auction must remain open after the second partial fill");
+        uint256 secondCollateral = IERC20(USDE).balanceOf(bidder2);
+
+        vm.prank(bidder3);
+        LiquidationAuctionFacet(address(hub)).bid(lp);
+
+        assertEq(hub.getVaultDebt(lp), 0, "final bid must clear the remaining debt");
+        (bool activeAfterFinal,,,,,,,) = LiquidationAuctionFacet(address(hub)).auctionState(lp);
+        assertFalse(activeAfterFinal, "auction must close when debt reaches zero");
+        uint256 finalCollateral = IERC20(USDE).balanceOf(bidder3);
+        assertGt(finalCollateral, 0, "final bidder must receive collateral");
+        assertApproxEqAbs(
+            secondCollateral,
+            firstCollateral,
+            2,
+            "equal same-time partial slices must preserve collateral-per-debt ratio"
+        );
+        assertApproxEqAbs(
+            finalCollateral * 2,
+            firstCollateral,
+            3,
+            "final half-size slice must preserve collateral-per-debt ratio"
+        );
+    }
+
 }

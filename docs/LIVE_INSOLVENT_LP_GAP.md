@@ -1,14 +1,18 @@
 # Live-but-Insolvent LP — Gap Analysis
 
-> **Status:** analysis doc. Phase 1 (Option A — coverage-gated grace
-> cancel) is **implemented**: `depositCollateral`/`repayDebt` during GRACE
-> now cancel the kick only if the vault is covered at its declared
-> threshold afterwards. The deeper trigger fix (Options B/C) remains open.
-> Follow-up to `ORACLE_FREE_MIGRATION_SPEC.md` §3.
+> **Status: historical gap analysis with the main trigger fix now implemented
+> directionally on EVM.** Phase 1 (coverage-gated grace cancel) is implemented,
+> and the deeper market-metric direction is implemented in hardened form:
+> when the endogenous engine reaches `FULL_ACTIVE`, a kick must be justified by
+> market-priced liquidation coverage and vault-specific oracle security. Below
+> `FULL_ACTIVE`, fallback bonded kicks are still challenges rather than objective
+> solvency proof. Solana has an experimental endogenous port but not full EVM
+> hardening parity. Read this as the analysis that motivated the current design,
+> not as a statement that the deeper trigger fix remains open.
 >
-> **The problem in one line:** the kick lifecycle tests *liveness*, not
-> *solvency* — an LP that is online but undercollateralized can cancel
-> every kick with a dust deposit and pay no protocol-level consequence.
+> **The historical problem in one line:** the pre-endogenous kick lifecycle
+> tested *liveness*, not *solvency* — an LP that was online but
+> undercollateralized could cancel kicks without restoring real coverage.
 
 ---
 

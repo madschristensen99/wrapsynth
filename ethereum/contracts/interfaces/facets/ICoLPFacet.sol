@@ -40,6 +40,30 @@ interface ICoLPFacet is IErrors {
     );
     event CoLPRangePreferenceUpdated(address indexed vault, uint16 maxRangeBps);
     event CoLPFeesCollected(uint256 indexed tokenId, uint256 collFees, uint256 wsxmrFees);
+    event CoLPRequested(
+        bytes32 indexed requestId,
+        address indexed vault,
+        address indexed user,
+        uint256 wsxmrAmount,
+        uint256 deadline
+    );
+    event CoLPFulfilled(bytes32 indexed requestId, uint256 indexed tokenId);
+    event CoLPCancelled(bytes32 indexed requestId, address indexed user, uint256 wsxmrAmount);
+    event OracleLPDeposited(
+        uint256 indexed tokenId,
+        address indexed owner,
+        uint128 liquidity,
+        uint256 collateralAmount,
+        uint256 wsxmrAmount
+    );
+    event OracleLPUnbondingStarted(uint256 indexed tokenId, address indexed owner, uint256 withdrawableAt);
+    event OracleLPWithdrawn(
+        uint256 indexed tokenId,
+        address indexed owner,
+        uint128 liquidity,
+        uint256 collateralReturned,
+        uint256 wsxmrReturned
+    );
 
     // ========== CO-LP OPERATIONS ==========
 
@@ -47,13 +71,13 @@ interface ICoLPFacet is IErrors {
     /// @param newMaxBps Range width in basis points (1000-10000)
     function setMaxCoLPRange(uint16 newMaxBps) external;
 
-    /// @notice User opens a co-LP position by pairing wsXMR against an LP vault's idle collateral
-    /// @dev Oracle-free: the user supplies both leg amounts directly — negotiated
-    ///      terms with the LP, not an oracle conversion. The pool consumes what
-    ///      its slot0-centered range needs; leftovers reconcile back.
+    /// @notice Exact raw collateral leg matching `wsxmrAmount` at a reference tick.
+    function getCoLPQuoteCollateralAmount(uint256 wsxmrAmount, int24 referenceTick) external view returns (uint256);
+
+    /// @notice LP opens a self-owned co-LP position by pairing wsXMR against its vault's idle collateral.
     /// @param lpVault LP vault address
     /// @param wsxmrAmount Amount of wsXMR to contribute
-    /// @param collateralAmount Raw collateral the vault deploys (agreed off-chain)
+    /// @param collateralAmount Raw collateral the vault deploys
     /// @param deadline Transaction deadline
     /// @return tokenId V3 NFT token ID
     function userOpenCoLP(
@@ -62,6 +86,35 @@ interface ICoLPFacet is IErrors {
         uint256 collateralAmount,
         uint256 deadline
     ) external returns (uint256 tokenId);
+
+    /// @notice LP opens a full-range oracle-eligible co-LP position subject to unbonding.
+    function userOpenOracleCoLP(
+        address lpVault,
+        uint256 wsxmrAmount,
+        uint256 collateralAmount,
+        uint256 deadline
+    ) external returns (uint256 tokenId);
+
+    /// @notice User escrows wsXMR on-chain to request a co-LP position with `lpVault`.
+    function requestCoLP(address lpVault, uint256 wsxmrAmount, uint256 deadline)
+        external
+        returns (bytes32 requestId);
+
+    /// @notice User escrows wsXMR to request a full-range oracle-eligible co-LP position.
+    function requestOracleCoLP(address lpVault, uint256 wsxmrAmount, uint256 deadline)
+        external
+        returns (bytes32 requestId);
+
+    /// @notice LP fulfills an active `CoLPRequest` on-chain at a bounded reference tick.
+    function fulfillCoLP(bytes32 requestId, uint256 collateralAmount, int24 referenceTick)
+        external
+        returns (uint256 tokenId);
+
+    /// @notice Cancel an unfulfilled `CoLPRequest` and refund escrowed wsXMR to the user.
+    function cancelCoLPRequest(bytes32 requestId) external;
+
+    /// @notice Inspect an on-chain co-LP request.
+    function getCoLPRequest(bytes32 requestId) external view returns (wsXmrStorage.CoLPRequest memory);
 
     /// @notice Collect accumulated fees from a co-LP position
     /// @param tokenId V3 NFT token ID
@@ -72,7 +125,10 @@ interface ICoLPFacet is IErrors {
     /// @param deadline Transaction deadline
     function unwindCoLP(uint256 tokenId, uint256 deadline) external;
 
-    /// @notice Keeper-callable rebalance when a position goes out of range
+    /// @notice Begin the unbonding delay for an oracle-eligible co-LP position.
+    function startCoLPOracleUnbonding(uint256 tokenId) external;
+
+    /// @notice Rebalance a position when out of range; callable only by the LP or position user
     /// @param tokenId V3 NFT token ID
     /// @param newRangeBps New range width in basis points
     /// @param deadline Transaction deadline
@@ -90,4 +146,5 @@ interface ICoLPFacet is IErrors {
     /// @notice Get the live co-LP position token IDs for a user
     /// @param user User address
     function getUserPositions(address user) external view returns (uint256[] memory);
+
 }

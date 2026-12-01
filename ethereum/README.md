@@ -1,33 +1,33 @@
 # wsXMR - Wrapped Monero (multi-chain endogenous CDP)
 
-A trust-minimized protocol for wrapping Monero (XMR) using a diamond proxy pattern with LP-backed minting and burning. Target chains: **BNB Chain** (QQQB collateral), **Base** (cbBTC collateral), **Robinhood Chain** (SPY collateral), and **Ethereum mainnet** (DAI collateral).
+A trust-minimized protocol for wrapping Monero (XMR) using a diamond proxy pattern with LP-backed minting and burning. Target chains: **BNB Chain** (QQQB collateral), **Base** (native USDC collateral), **Robinhood Chain** (SPY collateral), and **Ethereum mainnet** (DAI collateral). Robinhood contract/deployment tooling exists, but it is not currently exposed in the production frontend chain picker or active operations; treat it as activation-pending.
 
-**The protocol uses no trusted third-party oracle.** Atomic execution is price-independent. Collateral risk is gated by the deployment's own wsXMR/collateral V3 pool once enough sustained total liquidity exists (including trusted protocol co-LP liquidity), with current active liquidity capping stale historical samples: 2h/6h/24h TWAP windows gate minting and liquidation, while Dutch auctions remain the sole collateral-execution price mechanism. Before endogenous activation, vault/static thresholds provide the fallback floor.
+**The protocol uses no trusted third-party oracle.** Atomic execution is price-independent. Collateral risk is gated by the deployment's own wsXMR/collateral V3 pool once enough sustained depth exists, with current active liquidity capping stale historical samples. Oracle-eligible co-LP can contribute only under bounded direction-aware weights with concentration caps and unbonding-delay checks; it is not treated as independent proof of market truth: 2h/6h/24h TWAP windows gate minting and liquidation, while Dutch auctions remain the sole collateral-execution price mechanism. Before endogenous activation, vault/static thresholds provide the fallback floor.
 
 ## 🚀 Deployments
 
-Fresh endogenous-CDP deployments are pending on all four chains. Per-chain deploy:
+Fresh endogenous-CDP deployments are pending on the active chains. Robinhood deployment/test tooling is present, but frontend/ops activation is pending. Per-chain deploy:
 
 ```shell
 # BNB Chain (chain 56) — QQQB collateral
-forge script script/DeployBnb.s.sol --rpc-url bnb --broadcast --verify -vvvv
+npm run deploy -- bnb
 
-# Base (chain 8453) — cbBTC collateral
-forge script script/DeployBase.s.sol --rpc-url base --broadcast --verify -vvvv
+# Base (chain 8453) — native USDC collateral
+npm run deploy -- base
 
 # Robinhood (chain 4663) — SPY collateral
-forge script script/DeployRobinhood.s.sol --rpc-url robinhood --broadcast -vvvv
+npm run deploy -- robinhood
 
 # Ethereum mainnet (chain 1) — DAI collateral
-forge script script/DeployEthereum.s.sol --rpc-url ethereum --broadcast --verify -vvvv
+npm run deploy -- ethereum
 ```
 
-Each script deploys the full stack — a CREATE2-mined `0xB00F…` vanity `wsXMR` token, `wsXmrHub` (with `MIN_THRESHOLD` immutable), Vault/Mint/Burn/BurnSettlement/LiquidationAuction/CoLP facets, `wsXMRLiquidityRouter`, and the V3 pool — registers facets, initializes the pool, configures the endogenous risk pool, and executes `lockHub()`/`lockDeployer()` as its final step so deployer powers are permanently disabled. The Ethereum script also deploys the auxiliary `Ed25519Helper` used by the operational smoke scripts. Each script writes a manifest to `deployments/<chain>-deployment.json`; copy it to `frontend/deployment.<chain>.json` for the web app.
+Each script deploys the full stack — a CREATE2-mined `0xB00F…` vanity `wsXMR` token, `wsXmrHub` (with `MIN_THRESHOLD` immutable), the full facet set (vault/mint/burn/co-LP/oracle-LP/liquidation plus split support facets), `wsXMRLiquidityRouter`, and the V3 pool — registers facets, initializes the pool, configures the endogenous risk pool, and executes `lockHub()`/`lockDeployer()` as its final step so deployer powers are permanently disabled. On Base only, `SKIP_FINAL_LOCK=true` deliberately leaves those powers unlocked for an explicitly admin-upgradable beta deployment; do not use it for production. The Ethereum script also deploys the auxiliary `Ed25519Helper` used by the operational smoke scripts. The `npm run deploy -- <chain>` entry point is deploy-only: it writes both `deployments/<chain>-deployment.json` and `frontend/deployment.<chain>.json`, and deliberately does not send post-deploy live test transactions. `npm run deploy:test -- <chain>` is the explicit dangerous smoke-test variant for disposable beta deployments.
 
-Required env: `PRIVATE_KEY`, the chain RPC var (`BNB_RPC_URL`, `BASE_RPC_URL`, `ROBINHOOD_RPC_URL`, `ETH_RPC_URL`), and a deliberate nonzero `ENDOGENOUS_MIN_LIQUIDITY` activation floor. Scan keys such as `BSCSCAN_API_KEY`/`ETHERSCAN_API_KEY` are needed for `--verify`. The deploy script uses a fixed initial XMR input of **$420** (override with `XMR_INITIAL_PRICE_USD`) and fetches live collateral prices **off-chain** to initialize the V3 pool's starting tick and, on BNB/Base, to derive an anti-dust static floor when `MIN_THRESHOLD` is unset. These are deploy-time inputs, not runtime third-party oracle reads. See `../docs/ENDOGENOUS_CDP_BNB_BASE.md` for chain-specific QQQB/cbBTC parameter guidance.
+Required env: `PRIVATE_KEY`, the chain RPC var (`BNB_RPC_URL`, `BASE_RPC_URL`, `ROBINHOOD_RPC_URL`, `ETH_RPC_URL`), deliberate nonzero `ENDOGENOUS_MIN_LIQUIDITY` / `ENDOGENOUS_MIN_DEPTH_VALUE` activation floors, and either nonzero `BOOTSTRAP_GLOBAL_DEBT_CAP` / `BOOTSTRAP_VAULT_DEBT_CAP` or explicit `ALLOW_BOOTSTRAP_MINTING_DISABLED=true`. `ENDOGENOUS_MIN_LIQUIDITY` is the minimum worst-window V3 raw liquidity readability floor. Despite its name, `ENDOGENOUS_MIN_DEPTH_VALUE` is a normalized-collateral-denominated directional oracle-security floor compared against weighted DOL/coLP-OEL manipulation-cost estimates — not raw pool TVL — so the appropriate magnitude depends on the collateral asset and expected liquidity mix. Scan keys such as `BSCSCAN_API_KEY`/`ETHERSCAN_API_KEY` are needed for `--verify`. The deploy script uses a fixed initial XMR input of **$420** (override with `XMR_INITIAL_PRICE_USD`) and fetches live collateral prices **off-chain** to initialize the V3 pool's starting tick and, on BNB, to derive an anti-dust static floor when `MIN_THRESHOLD` is unset. On Base, USDC is the dollar numeraire. These are deploy-time inputs, not runtime third-party oracle reads. See `../docs/ENDOGENOUS_CDP_BNB_BASE.md` for chain-specific QQQB/USDC parameter guidance.
 
 Notes:
-- Deploy scripts require `node` for CREATE2 vanity-salt mining. BNB/Base also require `curl` and `jq` for the off-chain collateral-price fetch used in pool initialization/static-floor derivation.
+- Deploy scripts require `node` for CREATE2 vanity-salt mining. BNB also requires `curl` and `jq` for the off-chain collateral-price fetch used in pool initialization/static-floor derivation.
 - Robinhood verification: `forge verify-contract` cannot resolve chain 4663 — generate `--show-standard-json-input` and POST it to `https://api.etherscan.io/v2/api?chainid=4663` with the unified scan API key.
 - Ethereum timing caveat: timeout/auction constants are block-count based and were originally calibrated for faster chains. On Ethereum mainnet (~12s blocks) the same constants represent much longer wall-clock periods; changing that is a separate production-parameter decision, not part of the DAI port.
 - Very small co-LP positions (<~500 wei of paired collateral) revert on the router's slippage floor due to wei rounding — keep test deposits above dust.
@@ -44,18 +44,24 @@ Notes:
                       │  state · collateral · token │
                       │  selector → facet dispatch  │
                       └──────────┬─────────────────┘
-        ┌──────────┬─────────┬──┴──────┬──────────────┬─────────┐
-   VaultFacet  MintFacet  BurnFacet  LiquidationAuction  CoLPFacet
-                                    Facet (kick + Dutch auction)
+        ┌──────────┬─────────┬──┴──────┬──────────────┬─────────┬────────────────┐
+   Core mutation facets: Vault · Mint · Burn · BurnSettlement · CoLP · OracleLP
+   Co-LP support:      CoLPRequest · CoLPPosition
+   Liquidation facets:   LiquidationKick · LiquidationAuction · LiquidationBackstop
+   Split view facets:    VaultView · MintView
 ```
 
-- **wsXmrHub / wsXmrStorage** — single owner of all state and collateral; EIP-1153 transient storage tracks delegate-context so facet logic can't run outside the dispatch path. A handful of views (`getVault`, `getVaultDebt`, `getMintCapacity`, `auctionState`, …) are implemented directly on the hub so `eth_call` reads don't hit the TSTORE-in-staticcall restriction.
-- **VaultFacet** — vault lifecycle, raw collateral deposits/withdrawals (normalized to 18-dec at the boundary), `setThreshold`, `setMaxMintWsxmr`, `repayDebt`, and the kick-cancel hooks (`depositCollateral`/`repayDebt` cancel a kick during grace).
+- **wsXmrHub / wsXmrStorage** — single owner of all state and collateral. Privileged facet entry is guarded by hub self-call provenance (`msg.sender == address(this)`) rather than EIP-1153 transient storage, so diamond-routed view functions remain usable under `eth_call`/`staticcall`. A handful of views (`getVault`, `getVaultDebt`, `getMintCapacity`, `auctionState`, …) are also implemented directly on the hub for frontend/test ergonomics.
+- **VaultFacet** — vault lifecycle, raw collateral deposits/withdrawals (normalized to 18-dec at the boundary), `setThreshold`, `setMaxMintWsxmr`, `repayDebt`, and coverage-gated kick-cancel hooks (`depositCollateral`/`repayDebt` cancel a kick during grace only if coverage is restored).
 - **MintFacet** — the atomic mint state machine; capacity checks are `(debt + pending + mint) × effective coverage threshold ≤ free collateral`; when endogenous pricing is active the market-priced 150% requirement can override low self-quotes. The LP's key bond locks `par × 110%` at `setMintReady`.
 - **BurnFacet** — proportional par collateral locks (`~1.3 × free × wsxmr/debt` cap) plus the burn reward; settlement pays par at `thresholdAtRequest`.
-- **LiquidationAuctionFacet** — `kick` (bonded), grace cancel, `openAuction` (settles in-flight burns + unwinds co-LP first), `bid` (Dutch collateral offer 5%→100%, pays full debt, takes X(t)% collateral), freeze on no-bid, `reauction`, `backstopVault`.
+- **LiquidationKickFacet** — bonded `kick` and one-shot `reauction` initiation. In `FULL_ACTIVE` endogenous confidence the kick must be objectively justified by market-priced liquidation coverage plus vault-specific oracle-security requirements; below that confidence it remains a fallback bonded challenge rather than solvency proof.
+- **LiquidationAuctionFacet** — `openAuction` (settles in-flight burns + unwinds co-LP first), `bid` (Dutch collateral offer 5%→100%; whole-debt fallback bids and partial endogenous bids), and `resolveKick`/freeze handling.
+- **LiquidationBackstopFacet** — `backstopVault` rescue for frozen vaults plus auction display views such as `auctionState`/`getKickBond`, split for EIP-170 size headroom.
 - **BurnSettlementFacet** — burn completion/refund/recovery paths split out of `BurnFacet` so every deployed facet stays below the EIP-170 runtime size limit; selectors are routed through the same hub-facing burn ABI
-- **CoLPFacet** — negotiated co-LP: `userOpenCoLP(vault, wsxmrAmount, collateralAmount, deadline)`; range/market state comes from the pool's own `slot0.sqrtPriceX96`. Co-LP liquidity is tracked publicly and counted as trusted endogenous oracle liquidity because it is the protocol's primary market-making mechanism. This is an explicit circularity tradeoff, not independent manipulation resistance.
+- **CoLPFacet / CoLPRequestFacet / CoLPPositionFacet** — on-chain co-LP split across direct opening/configuration, request escrow/fulfillment, and position lifecycle/views. Direct `userOpenCoLP` is LP-only; third parties escrow wsXMR through `requestCoLP` and the LP fulfills on-chain via `fulfillCoLP` with value-matched amounts and a reference tick. No HTTP or off-chain quote channel exists. Range/market state comes from the pool's own `slot0.sqrtPriceX96`. Concentrated instant-exit co-LP receives no oracle-security credit. Full-range oracle-eligible co-LP can receive bounded credit while locked because exit requires an unbonding delay; credit is removed immediately once unbonding starts. Directional weights, stress haircuts, per-vault concentration caps, own-vault exclusion, and weakest-window proof requirements deliberately limit how much activation/mint/liquidation power it can carry.
+- **OracleLPFacet** — externally funded direct oracle liquidity (`depositOracleLP`) with explicit unbonding; this is the least-circular oracle-liquidity class because the LP supplies both collateral and wsXMR rather than reusing vault collateral.
+- **Split view facets** — `VaultViewFacet` and `MintViewFacet` hold read-only logic split for EIP-170 size headroom. Selector routing through the hub makes the facet split invisible to callers.
 
 ### Units
 
@@ -73,8 +79,8 @@ Per-chain Foundry suites fork their chain and deploy the full stack. Mock suites
 | `*MockTest`-family coverage files (`*MintBurnCoverage`, `*VaultFacetCoverage`, `*SecurityGuardTest`, `*LibraryCoverage`, `*CoLPTest`, …) | Unit/integration against mock collateral on a local Anvil fork |
 | `*AuditRegressionTest` | Security regressions: delegate-context reentrancy, decimal handling, debt-index consistency, kick→auction bad-debt settlement |
 | `*E2E*` suites | Full mint → burn → co-LP → withdraw cycles, timeouts, slashing, kick/auction lifecycle |
-| `*ForkTest` | Real collateral token (QQQB on BNB, cbBTC on Base, SPY on Robinhood, DAI on Ethereum) + real V3 pool |
-| `*EndogenousRiskTest` | Multi-window endogenous activation, asymmetric manipulation resistance, trusted co-LP liquidity inclusion, and atomic execution under liquidation |
+| `*ForkTest` | Real collateral token (QQQB on BNB, SPY on Robinhood, DAI on Ethereum) + real V3 pool; Base has dedicated native-USDC deployment/scaling/co-LP coverage plus the legacy cbBTC harness |
+| `*EndogenousRiskTest` | Multi-window endogenous activation, asymmetric manipulation resistance, bounded oracle credit for eligible co-LP, and atomic execution under liquidation |
 
 ```shell
 # Fork a chain into local Anvil first — public RPCs prune state (~128 blocks on
@@ -86,21 +92,25 @@ anvil --fork-url $BNB_RPC_URL --port 8546 &
 BSC_RPC_URL=http://127.0.0.1:8546 forge test --match-path "test/Bnb*" --fork-url http://127.0.0.1:8546
 
 
+anvil --fork-url $ROBINHOOD_RPC_URL --port 8547 &
+ROBINHOOD_RPC_URL=http://127.0.0.1:8547 forge test --match-path "test/Robin*" --fork-url http://127.0.0.1:8547
+
 anvil --fork-url $ETH_RPC_URL --port 8548 &
 ETH_RPC_URL=http://127.0.0.1:8548 forge test --match-path "test/Ethereum*"
 ```
 
-Current status: **Base 243/243**, **BNB 243/243**, **Ethereum 243/243**, each on its own mainnet Anvil fork. Robinhood compiles but its public RPC times out from test environments — supply a reachable `ROBINHOOD_RPC_URL` to run `test/Robin*`.
+Current status (last recorded local-fork runs, not a live CI badge): **Base 256/256**, **BNB 244/244**, **Ethereum 244/244**, **Robinhood 210/210**. Robinhood uses the default public RPC unless `ROBINHOOD_RPC_URL` is supplied.
 
 ## 📜 Operational scripts
 
-`scripts/` holds per-chain JS smoke tests and utilities (ethers.js, `PRIVATE_KEY` + per-chain RPC env). All are third-party-oracle-free at runtime — no price pushes anywhere:
+`scripts/` holds per-chain JS smoke tests and utilities (ethers.js, `PRIVATE_KEY` + per-chain RPC env). All avoid external price feeds at runtime — there are no price-push transactions anywhere; endogenous risk state is read from the pool on-chain:
 
 | Script | What it does |
 |---|---|
-| `deployAndTestAll.js` | Generic per-chain deployer driving the Foundry deploy scripts |
+| `deployOnly.js` | Safe per-chain deployer: deploys and writes manifests without live test transactions |
+| `deployAndTestAll.js` | Explicit dangerous deploy+smoke-test variant for disposable beta deployments |
 | `testFullCycleNow.<chain>.js` | Vault create + deposit → setThreshold/setMaxMintWsxmr → mint → burn (burn sized to the proportional lock) |
-| `testCoLPNow.<chain>.js` | Mint if needed → `userOpenCoLP(vault, wsxmr, collateral, deadline)` → unwind → withdraw returns |
+| `testCoLPNow.<chain>.js` | Mint if needed → `requestCoLP / fulfillCoLP` → unwind → withdraw returns |
 | `testPoolSwaps.<chain>.js` | Both-direction swaps through the chain's V3 router |
 | `burnOnly.<chain>.js` | Standalone burn against an existing vault |
 | `checkAbiConformance.js` | Compares built artifacts against an on-chain deployment; flags stale selectors |

@@ -6,10 +6,12 @@ pub struct GlobalState {
     pub authority: Pubkey,
     /// wsXMR SPL Token 2022 mint address
     pub wsxmr_mint: Pubkey,
-    /// Collateral SPL token mint (wSOL — SPL identity of the lamport collateral)
+    /// Collateral SPL token mint (devnet USDC substitute; exactly 6 decimals)
     pub collateral_mint: Pubkey,
     /// Authorized liquidity router program
     pub liquidity_router: Pubkey,
+    /// Program-owned endogenous wsXMR/collateral market pool PDA
+    pub market_pool: Pubkey,
 
     /// Total wsXMR debt across all vaults (8 decimals)
     pub global_total_debt: u64,
@@ -20,7 +22,7 @@ pub struct GlobalState {
     /// Pending collateral withdrawals queued in PendingReturns accounts.
     /// Backed by the program_collateral_ata pool.
     pub global_pending_collateral: u64,
-    /// Pending SOL/lamport withdrawals queued in PendingReturns accounts
+    /// Pending SOL/lamport withdrawals queued in PendingReturns accounts (griefing deposits only)
     pub global_pending_sol: u64,
     /// Unbacked wsXMR from liquidation shortfalls
     pub global_bad_debt: u64,
@@ -35,9 +37,9 @@ pub struct GlobalState {
 
 impl GlobalState {
     /// Account discriminator + all fields (zero-copy, no implicit padding).
-    /// Pubkeys: 4 * 32 = 128
+    /// Pubkeys: 5 * 32 = 160
     /// u64s: 7 * 8 = 56
     /// u8 bump + 7 reserved = 8
-    /// Total data: 8 + 128 + 56 + 8 = 200
-    pub const LEN: usize = 8 + 128 + 56 + 8; // = 200
+    /// Total data: 8 + 160 + 56 + 8 = 232
+    pub const LEN: usize = 8 + 160 + 56 + 8; // = 232
 }

@@ -2,6 +2,7 @@
 pragma solidity ^0.8.28;
 
 import {IBurnFacet} from "../contracts/interfaces/facets/IBurnFacet.sol";
+import {BurnFacet} from "../contracts/facets/BurnFacet.sol";
 import {console} from "forge-std/Test.sol";
 import {stdStorage, StdStorage} from "forge-std/StdStorage.sol";
 import {BaseMockTestBase} from "./BaseTestBase.sol";
@@ -9,6 +10,7 @@ import {wsXmrStorage} from "../contracts/core/wsXmrStorage.sol";
 import {VaultFacet} from "../contracts/facets/VaultFacet.sol";
 import {MintFacet} from "../contracts/facets/MintFacet.sol";
 import {LiquidationAuctionFacet} from "../contracts/facets/LiquidationAuctionFacet.sol";
+import {CoLPFacet} from "../contracts/facets/CoLPFacet.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Ed25519} from "../contracts/Ed25519.sol";
 import {IErrors} from "../contracts/interfaces/IErrors.sol";
@@ -459,7 +461,154 @@ contract AuditRegressionTestBase is BaseMockTestBase {
         assertLt(available, vault.collateralShares, "available must be less than total when locked > 0");
     }
 
+    /// @notice Regression: burning 100% of vault debt must be requestable.
+    /// @dev The old proportional 1.3x base lock was uncapped, so large burns reverted even
+    ///      when the vault had far more collateral than required.
+    function test_AuditFix_BurnFullDebt_RequestDoesNotRevert() public {
+        _createVaultAndDeposit(lp, 100 ether);
+        _configureVault(lp);
+
+        uint256 xmrAmount = 100_000_000_000; // 0.1 XMR -> 0.01 wsXMR? conversion is 1e4
+        bytes32 mintId = _completeMint(user, lp, xmrAmount, uint256(0x1111));
+        wsXmrStorage.MintRequest memory mintReq = MintFacet(address(hub)).getMintRequest(mintId);
+        uint256 grossDebt = mintReq.wsxmrAmount;
+        assertGt(grossDebt, 0, "mint must create debt");
+
+        uint256 balance = wsxmr.balanceOf(user);
+        if (balance < grossDebt) {
+            vm.prank(attacker);
+            wsxmr.transfer(user, grossDebt - balance);
+        }
+
+        vm.startPrank(user);
+        wsxmr.approve(address(hub), grossDebt);
+        (uint256 px2, uint256 py2) = Ed25519.scalarMultBase(uint256(0x2222));
+        bytes32 burnCommitment = keccak256(abi.encodePacked(px2, py2));
+        bytes32 burnId = IBurnFacet(address(hub)).requestBurn(grossDebt, lp, user, burnCommitment, bytes32(uint256(2)), bytes32(uint256(3)));
+        vm.stopPrank();
+
+        wsXmrStorage.BurnRequest memory burnReq = BurnFacet(address(hub)).getBurnRequest(burnId);
+        assertEq(uint8(burnReq.status), uint8(wsXmrStorage.BurnStatus.REQUESTED), "full-debt burn must be accepted");
+
+        bytes memory vaultResult = _hubView(abi.encodeWithSelector(VaultFacet.getVault.selector, lp));
+        wsXmrStorage.Vault memory vault = abi.decode(vaultResult, (wsXmrStorage.Vault));
+        assertLe(vault.lockedCollateral, vault.collateralShares, "burn lock must remain within vault collateral");
+    }
+
+    /// @notice Regression: aggregate pending burns cannot exceed issuer debt.
+    function test_AuditFix_ConcurrentBurns_CannotExceedIssuerDebt() public {
+        _createVaultAndDeposit(lp, 100 ether);
+        _configureVault(lp);
+
+        bytes32 mintId = _completeMint(user, lp, 100_000_000_000, uint256(0x1111));
+        uint256 grossDebt = MintFacet(address(hub)).getMintRequest(mintId).wsxmrAmount;
+        uint256 amount = (grossDebt * 60) / 100;
+
+        uint256 balance = wsxmr.balanceOf(user);
+        if (balance < amount) {
+            vm.prank(attacker);
+            wsxmr.transfer(user, amount - balance);
+        }
+        vm.startPrank(user);
+        wsxmr.approve(address(hub), amount);
+        (uint256 px1, uint256 py1) = Ed25519.scalarMultBase(uint256(0x2222));
+        IBurnFacet(address(hub)).requestBurn(
+            amount, lp, user, keccak256(abi.encodePacked(px1, py1)), bytes32(uint256(2)), bytes32(uint256(3))
+        );
+
+        (uint256 px2, uint256 py2) = Ed25519.scalarMultBase(uint256(0x3333));
+        vm.expectRevert(IErrors.BurnExceedsVaultDebt.selector);
+        IBurnFacet(address(hub)).requestBurn(
+            amount, lp, user, keccak256(abi.encodePacked(px2, py2)), bytes32(uint256(2)), bytes32(uint256(3))
+        );
+        vm.stopPrank();
+    }
+
+    /// @notice Regression: auction mintNonce bumps must not release a keyed mint bond back to the LP.
+    function test_AuditFix_KeyBondSlashing_SurvivesAuctionNonceBump() public {
+        _createVaultAndDeposit(lp, 100 ether);
+        _configureVault(lp);
+
+        // Existing debt makes the vault kickable in fallback mode.
+        _completeMint(user, lp, 100_000_000_000, uint256(0x1111));
+
+        // A second mint is keyed by the LP but never becomes ready.
+        bytes32 userSecret = bytes32(uint256(0x2222));
+        (uint256 px, uint256 py) = Ed25519.scalarMultBase(uint256(userSecret));
+        bytes32 commitment = keccak256(abi.encodePacked(px, py));
+        vm.prank(user);
+        bytes32 keyedMint = MintFacet(address(hub)).initiateMint{value: 0.001 ether}(
+            lp, user, 100_000_000_000, commitment, bytes32(uint256(0xdeadbeef))
+        );
+        vm.prank(lp);
+        MintFacet(address(hub)).provideLPKey(keyedMint, bytes32(uint256(0xABCD)), bytes32(uint256(0xABCD)), bytes32(uint256(0xdeadbeef)));
+
+        wsXmrStorage.Vault memory beforeKick = abi.decode(
+            _hubView(abi.encodeWithSelector(VaultFacet.getVault.selector, lp)), (wsXmrStorage.Vault)
+        );
+        assertGt(beforeKick.lockedCollateral, 0, "keyed mint must lock collateral");
+
+        _kickVault(keeper, lp);
+        _advanceBlocks(hub.KICK_GRACE_BLOCKS() + 1);
+        LiquidationAuctionFacet(address(hub)).openAuction(lp);
+
+        wsXmrStorage.MintRequest memory request = MintFacet(address(hub)).getMintRequest(keyedMint);
+        vm.warp(request.timeout + 1);
+        MintFacet(address(hub)).cancelMint(keyedMint, userSecret);
+
+        request = MintFacet(address(hub)).getMintRequest(keyedMint);
+        assertEq(uint8(request.status), uint8(wsXmrStorage.MintStatus.KEY_CANCELLED), "mint must enter KEY_CANCELLED");
+
+        vm.warp(request.timeout + 1);
+        MintFacet(address(hub)).reclaimParkedDeposit(keyedMint);
+
+        uint256 collateralCompensation = _getPendingReturns(user, USDE);
+        assertGt(collateralCompensation, 0, "user must receive slashed key bond after liquidation nonce bump");
+    }
+
+    /// @notice Regression: view functions routed through the hub must work under staticcall.
+    /// @dev Privileged hub functions use msg.sender provenance rather than TSTORE,
+    ///      so off-chain eth_call/multicall reads do not revert.
+    function test_AuditFix_HubViews_WorkUnderStaticcall() public {
+        _createVaultAndDeposit(lp, 100 ether);
+
+        (bool ok, bytes memory result) = address(hub).staticcall(abi.encodeWithSelector(VaultFacet.getVault.selector, lp));
+        assertTrue(ok, "getVault staticcall through hub must succeed");
+        wsXmrStorage.Vault memory vault = abi.decode(result, (wsXmrStorage.Vault));
+        assertEq(vault.lpAddress, lp, "decoded vault owner mismatch");
+    }
+
+    /// @notice Regression: arbitrary users cannot deploy an LP vault's collateral into co-LP without a one-shot LP signature.
+    function test_AuditFix_UserOpenCoLP_RejectsUnsignedNonLP() public {
+        _createVaultAndDeposit(lp, 100 ether);
+        _configureVault(lp);
+
+        vm.prank(attacker);
+        vm.expectRevert(IErrors.Unauthorized.selector);
+        CoLPFacet(address(hub)).userOpenCoLP(lp, 1e6, 1 ether, block.timestamp + 1);
+    }
+
     // ========== Helpers ==========
+
+    function _completeMint(address mintUser, address lpVault, uint256 xmrAmount, uint256 secretScalar)
+        internal
+        returns (bytes32 requestId)
+    {
+        bytes32 secret = bytes32(secretScalar);
+        (uint256 px, uint256 py) = Ed25519.scalarMultBase(secretScalar);
+        bytes32 commitment = keccak256(abi.encodePacked(px, py));
+        vm.prank(mintUser);
+        requestId = MintFacet(address(hub)).initiateMint{value: 0.001 ether}(
+            lpVault, mintUser, xmrAmount, commitment, bytes32(uint256(0xdeadbeef))
+        );
+        vm.prank(lpVault);
+        MintFacet(address(hub)).provideLPKey(requestId, bytes32(uint256(0xABCD)), bytes32(uint256(0xABCD)), bytes32(uint256(0xdeadbeef)));
+        vm.prank(lpVault);
+        MintFacet(address(hub)).setMintReady(requestId);
+        vm.prank(mintUser);
+        MintFacet(address(hub)).revealSecret(requestId, secret);
+        MintFacet(address(hub)).finalizeMint(requestId);
+    }
 
     function _updatePrices() internal {
         

@@ -116,11 +116,10 @@ export function createKickWatcher(ctx) {
   // sized cure or the kick runs into the auction.
   //
   // Mirrors VaultFacet._coverageOk: backing = freeCollateral + deployedCollateral;
-  // effective = (debt + pendingDebt) - deployedWsxmr; covered iff
-  // backing >= effective * threshold / 1e8. Collateral values normalized
-  // 18-dec; debt passed in as actual wsXMR units (normalizedDebt × index).
-  // When endogenous pricing is active the caller passes risk.mintThreshold as
-  // the effective threshold if it exceeds the vault's self-quote.
+  // obligations = actualDebt + pendingDebt + interLPPayableTotal; covered iff
+  // backing >= obligations * threshold / 1e8. Deployed wsXMR is NOT netted —
+  // it is user-owned circulating supply. Collateral values normalized 18-dec;
+  // debt passed in as actual wsXMR units (normalizedDebt × index).
   const WSXMR_UNIT = 100000000n;
   const WEI = 1000000000000000000n;
   function coverageState(v, debtActual, thresholdOverride = null) {
@@ -128,21 +127,18 @@ export function createKickWatcher(ctx) {
       ? v.collateralShares - v.lockedCollateral : 0n;
     const backing = free + (v.deployedCollateral || 0n);
     const obligations = debtActual + (v.pendingDebt || 0n) + (v.interLPPayableTotal || 0n);
-    const deployedWsxmr = v.deployedWsxmr || 0n;
-    const effective = obligations > deployedWsxmr ? obligations - deployedWsxmr : 0n;
     const threshold = thresholdOverride || (v.thresholdSharesPerWsxmr || 0n);
-    const required = effective * threshold / WSXMR_UNIT;
-    return { backing, required, shortfall: required > backing ? required - backing : 0n, obligations, deployedWsxmr };
+    const required = obligations * threshold / WSXMR_UNIT;
+    return { backing, required, shortfall: required > backing ? required - backing : 0n, obligations };
   }
 
   // wsXMR repay needed so post-repay coverage holds. Solves
-  // backing >= (obligations - repay - deployedWsxmr) * threshold / 1e8.
+  // backing >= (obligations - repay) * threshold / 1e8.
   function repayNeededForCoverage(v, cov, thresholdOverride = null) {
     const threshold = thresholdOverride || (v.thresholdSharesPerWsxmr || 0n);
     if (threshold === 0n) return null;
     // Max effective obligations the backing can support.
-    const effMax = (cov.backing * WSXMR_UNIT) / threshold;
-    const obligationsMax = effMax + cov.deployedWsxmr;
+    const obligationsMax = (cov.backing * WSXMR_UNIT) / threshold;
     const needed = cov.obligations > obligationsMax ? cov.obligations - obligationsMax : 0n;
     return needed;
   }

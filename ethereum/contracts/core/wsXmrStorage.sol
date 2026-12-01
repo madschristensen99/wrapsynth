@@ -68,11 +68,13 @@ contract wsXmrStorage {
     uint256 public constant WSXMR_DECIMALS = 1e8;
 
     uint256 public constant MIN_COLP_RANGE_BPS = 1000;
-    uint256 public constant COLP_VAULT_SHARE_CAP_BPS = 5000; // no vault's co-LP may exceed 50% of the activation liquidity floor
+    uint256 internal constant COLP_VAULT_SHARE_CAP_BPS = 5000; // no vault's co-LP may exceed 50% of the activation liquidity floor
     uint256 public constant MAX_COLP_RANGE_BPS = 10000;
     uint256 public constant DEFAULT_COLP_RANGE_BPS = 2500;
     uint256 public constant DEFAULT_COLP_SLIPPAGE_BPS = 50; // 0.5%
     uint256 public constant COLP_REBALANCE_FEE_BPS = 10;
+    uint256 public constant COLP_SPOT_TWAP_MAX_DEVIATION_BPS = 200; // 2% max spot-vs-TWAP spread for co-LP open
+    uint256 public constant MIN_IDLE_REDEMPTION_BPS = 2000; // 20% of required backing kept idle when co-LP is open
     uint16 public constant UNISWAP_V3_FEE_TIER = 3000;
 
     // ========== KICK / AUCTION CONSTANTS ==========
@@ -99,7 +101,27 @@ contract wsXmrStorage {
     uint32 public constant TWAP_LONG_WINDOW = 86400; // 24 hours
     uint256 public constant ENDOGENOUS_MINT_RATIO = 150; // target coverage
     uint256 public constant ENDOGENOUS_LIQUIDATION_RATIO = 120; // liquidation trigger
-    uint16 public constant MIN_TWAP_CARDINALITY = 64;
+    uint16 public constant MIN_TWAP_CARDINALITY = 256;
+    uint256 public constant COLP_BACKING_CREDIT_BPS = 8000; // conservative forced-unwind backing credit
+    uint256 public constant MAX_COLP_POSITIONS_PER_VAULT = 24;
+    uint256 public constant ORACLE_LP_UNBONDING_SECONDS = 259200; // 72h
+    uint256 public constant ASSUMED_HONEST_DIRECT_BPS = 4000;
+    uint256 public constant DOL_WSXMR_WEIGHT_BPS = 6000;
+    uint256 public constant COLP_COLLATERAL_WEIGHT_BPS = 2000;
+    uint256 public constant COLP_WSXMR_WEIGHT_BPS = 3500;
+    uint256 public constant COLP_MAX_SECURITY_SHARE_BPS = 4000; // co-LP may supply at most 40% of a directional security leg
+    uint256 public constant ORACLE_STRESS_RATIO_BPS = 15000; // 1.5x directional stress move
+    uint256 public constant ORACLE_STRESS_SQRT_MINUS_ONE_BPS = 2247; // sqrt(1.5)-1, rounded down
+    uint256 public constant ORACLE_MAX_DIVERGENCE_BPS = 1200;
+    uint256 public constant ORACLE_SPOT_MAX_DEVIATION_BPS = 750;
+    uint256 public constant MINT_SECURITY_MULTIPLE_BPS = 15000;
+    uint256 public constant FULL_SECURITY_MULTIPLE_BPS = 25000;
+    uint256 public constant VAULT_SECURITY_MULTIPLE_BPS = 15000;
+    uint256 public constant EXCESS_SECURITY_MULTIPLE_BPS = 15000;
+    uint256 public constant FULL_MATURITY_SECONDS = 129600; // 36h
+    uint256 public constant MINT_RECOVERY_SECONDS = 7200; // 2h sustained mint-strength security
+    uint256 public constant FULL_RECOVERY_SECONDS = 43200; // 12h sustained full-strength security
+    uint256 public constant LAST_GOOD_TTL_SECONDS = 129600; // 36h
 
     // ========== EVENTS ==========
 
@@ -112,6 +134,14 @@ contract wsXmrStorage {
     /// @notice Emitted when an active kick is cancelled (LP rescue during grace,
     ///         or repayDebt-in-full during the auction). bondToLP = true.
     event KickCancelled(address indexed vault, address indexed kicker, uint256 bond, bool bondToLP);
+
+    event InterLPClaimCreated(
+        bytes32 indexed claimId,
+        address indexed issuerVault,
+        address indexed claimantVault,
+        uint256 wsxmrAmount,
+        bytes32 burnRequestId
+    );
 
     // ========== ERRORS ==========
 
@@ -127,8 +157,21 @@ contract wsXmrStorage {
     error NoReauctionAvailable(); // Vault has already consumed its one reauction
     error NotLiquidatable(); // Endogenous market price does not show the vault below liquidation coverage
     error CoLPConcentrationCap(); // Vault co-LP would exceed the per-vault share of the activation liquidity floor
+    error SpotPriceDeviation(); // Pool spot price deviates too far from endogenous multi-window TWAP
+    error TooManyCoLPPositions(); // Vault exceeds the bounded forced-unwind valuation position limit
+    error OracleDegraded(); // Divergence/stress breaker active — no new risk creation
+    error BootstrapDebtCapExceeded(); // Static/bootstrap mode debt cap reached
+    error OracleSecurityInsufficient(); // Projected debt would exceed measured directional manipulation cost
 
     // ========== ENUMS ==========
+
+    enum OracleConfidence {
+        DISABLED,
+        BOOTSTRAP,
+        MINT_ACTIVE,
+        FULL_ACTIVE,
+        DEGRADED
+    }
 
     enum MintStatus {
         INVALID,
@@ -160,6 +203,13 @@ contract wsXmrStorage {
         OPEN_DELAY, // bid-locked rescue window — bids revert, LP may repayDebt in full
         ACTIVE, // Dutch ascending-offer — first bid wins; clearing X* is the discovered execution price
         ENDED // auctionEnd reached with no bid — awaiting resolveKick → FROZEN
+    }
+
+    enum CoLPRequestStatus {
+        INVALID,
+        REQUESTED,
+        COMPLETED,
+        CANCELLED
     }
 
     // ========== STRUCTS ==========
@@ -243,6 +293,33 @@ contract wsXmrStorage {
         int24 tickUpper;
         uint128 liquidity;
         uint256 createdAt;
+        bool oracleEligible;
+        uint256 unbondingStart;
+    }
+
+    struct CoLPRequest {
+        bytes32 requestId;
+        address lpVault;
+        address user;
+        uint256 wsxmrAmount;
+        uint256 deadline;
+        uint256 tokenId;
+        CoLPRequestStatus status;
+        bool oracleEligible;
+    }
+
+    /// @notice Direct oracle-liquidity position. Both legs are user-owned external
+    ///         capital (never vault collateral), full-range, protocol-mediated, and
+    ///         subject to a time-delayed exit before receiving oracle-security credit.
+    struct OracleLPPosition {
+        address owner;
+        uint128 liquidity;
+        uint256 collateralOriginal; // raw collateral units originally supplied
+        uint256 wsxmrOriginal;
+        int24 tickLower;
+        int24 tickUpper;
+        uint256 createdAt;
+        uint256 unbondingStart;
     }
 
     /// @notice A bonded kick on a vault. Lifecycle: GRACE → OPEN_DELAY → ACTIVE → ENDED.
@@ -255,6 +332,12 @@ contract wsXmrStorage {
         uint256 offeredCollateral; // free collateral snapshotted at auction open (post in-flight settlement)
         bool auctionOpened; // grace→auction transition ran (in-flight settled, nonces bumped)
         bool active;
+        OracleConfidence oracleConfidenceAtKick;
+        uint256 liquidationThresholdAtKick;
+        uint256 oracleSecurityForVaultAtKick;
+        uint256 backingAtKick;
+        uint256 obligationsAtKick;
+        uint256 filledDebt; // cumulative wsXMR debt repaid by auction bids
     }
 
     /// @notice Inter-LP settlement obligation created when a servicing LP redeems
@@ -277,13 +360,21 @@ contract wsXmrStorage {
     ///      uses the highest multi-window price; the liquidation threshold uses the
     ///      lowest, creating a conservative asymmetry against manipulation.
     struct EndogenousRisk {
-        bool active;
+        bool active; // true only in MINT_ACTIVE/FULL_ACTIVE — market-priced minting may use the endogenous threshold
+        bool liquidationActive; // true only in FULL_ACTIVE — endogenous liquidation triggering is permitted
+        OracleConfidence confidence;
         uint256 shortPrice;
         uint256 mediumPrice;
         uint256 longPrice;
         uint256 mintThreshold;
         uint256 liquidationThreshold;
         uint256 harmonicLiquidity; // effective activation liquidity: min(window harmonic liquidities, current active liquidity)
+        uint256 oracleSecuritySystem; // weaker-direction manipulation-cost proxy in normalized collateral units
+        uint256 upwardOracleSecuritySystem; // cost proxy for pumping wsXMR — relevant to wrongful liquidation
+        uint256 downwardOracleSecuritySystem; // cost proxy for dumping wsXMR — relevant to mint/risk suppression
+        uint256 mintSecurityRequirement;
+        uint256 fullSecurityRequirement;
+        uint256 divergenceBps;
     }
 
     // ========== IMMUTABLES ==========
@@ -445,21 +536,66 @@ contract wsXmrStorage {
     ///         its circularity rather than pretending it is independent liquidity.
     uint256 public protocolCoLPLiquidity;
 
-    /// @notice Minimum pool depth VALUE (normalized collateral units) required for
-    ///         endogenous activation, alongside the liquidity-unit floor. Raw
-    ///         Uniswap L is not dollar depth — narrow positions spoof it cheaply —
-    ///         so activation additionally requires pool balances worth at least
-    ///         this much, valuing the wsXMR side at the weakest multi-window price.
-    ///         Combined with the time-persistent harmonic-L windows this resists
-    ///         both L-spoofing (needs real dollars sustained) and flash inflation
-    ///         (a flash-inflated balance cannot fake the multi-window L floor).
-    ///         0 disables the value floor (L floor alone governs).
+    /// @notice Minimum directional oracle-security VALUE (normalized collateral units)
+    ///         required for endogenous activation, alongside the raw liquidity-unit
+    ///         readability floor. This is not a pool-balance depth floor: only
+    ///         protocol-mediated direct oracle liquidity and discounted oracle-eligible
+    ///         co-LP count, weighted by manipulation direction and circularity.
+    ///         0 means there is no static security floor; debt-proportional
+    ///         requirements still apply once debt exists.
     uint256 public endogenousMinDepthValue;
 
-    /// @notice Per-vault total co-LP liquidity, for the concentration cap.
+    /// @notice Per-vault total co-LP liquidity, tracked for transparency.
     mapping(address => uint256) public vaultCoLPLiquidity;
 
-    uint256[25] private __gap;
+    /// @notice On-chain co-LP open requests escrowed by users for LP event-driven fulfillment.
+    mapping(bytes32 => CoLPRequest) public coLPRequests;
+
+    /// @notice Oracle-eligible direct full-range liquidity positions by NFT token id.
+    mapping(uint256 => OracleLPPosition) public oracleLPPositions;
+
+    /// @notice Aggregate liquidity of direct oracle positions not currently exiting.
+    ///         Liquidity is conservatively removed from oracle credit as soon as
+    ///         unbonding starts, even though it remains in the pool during the delay.
+    uint256 public directOracleLiquidityTotal;
+
+    /// @notice Oracle-eligible co-LP liquidity. Only full-range positions whose exit
+    ///         is unbonding-delayed are counted, and only at heavily discounted weights.
+    uint256 public coLPOracleLiquidityTotal;
+    mapping(address => uint256) public coLPOracleLiquidityByVault;
+
+    /// @notice wsXMR-denominated hard caps for static/bootstrap mode. Zero means
+    ///         fallback minting is paused; configured pre-lock because stale static
+    ///         thresholds must not become the production security model.
+    uint256 public bootstrapGlobalDebtCap;
+    uint256 public bootstrapVaultDebtCap;
+
+    /// @notice Most recent healthy endogenous coverage evidence observed by a
+    ///         state-changing operation. Used only as a conservative coverage floor
+    ///         while fresh; it never enables new objective liquidation by itself.
+    uint256 public lastGoodMintThreshold;
+    uint256 public lastGoodLiquidationThreshold;
+    uint256 public lastGoodObservedAt;
+
+    /// @notice Oracle-security recovery checkpoints. Written only by mutating paths
+    ///         or pokeOracleSecurity; the risk view consumes them read-only so a
+    ///         momentary healthy read cannot immediately reactivate the oracle.
+    uint256 public mintRecoveryStartedAt;
+    uint256 public fullRecoveryStartedAt;
+    uint256 public oracleSecuritySince;
+
+    /// @notice wsXMR-denominated in-flight burns against each issuer-of-record.
+    /// @dev Burns escrow wsXMR without reducing debt until settlement, so this
+    ///      aggregate prevents multiple concurrent burns (including clearing
+    ///      burns across different servicing LPs) from exceeding issuer debt.
+    mapping(address => uint256) public issuerPendingBurnWsxmr;
+
+    /// @notice Aggregate wsXMR reserved by LP-engaged pending mints. Counted as
+    ///         system obligations for bootstrap caps and oracle-security scaling
+    ///         before the minted debt becomes part of globalTotalDebt.
+    uint256 public globalPendingMintWsxmr;
+
+    uint256[19] private __gap;
 
     // ========== CONSTRUCTOR ==========
 
@@ -548,10 +684,12 @@ contract wsXmrStorage {
         if (collateralToken == address(0)) return r;
 
         uint16 cardinality;
+        int24 spotTick;
         try IUniswapV3Pool(endogenousRiskPool).slot0() returns (
-            uint160, int24, uint16, uint16 observationCardinality, uint16, uint32, bool
+            uint160, int24 tick, uint16, uint16 observationCardinality, uint16, uint32, bool
         ) {
             cardinality = observationCardinality;
+            spotTick = tick;
         } catch {
             return r;
         }
@@ -574,33 +712,14 @@ contract wsXmrStorage {
         uint256 minLiquidity = shortLiq < mediumLiq ? shortLiq : mediumLiq;
         if (longLiq < minLiquidity) minLiquidity = longLiq;
         if (currentLiquidity < minLiquidity) minLiquidity = currentLiquidity;
-
-        // Co-LP is the primary source of pool liquidity, so it is intentionally
-        // counted here. That is a deliberate trust/circularity tradeoff: excluding
-        // it would keep the oracle inactive in the exact market structure the
-        // protocol is designed to create. Current active liquidity caps the
-        // time-weighted samples so liquidity withdrawn before the read cannot
-        // continue activating the engine solely through stale history. Sustained
-        // multi-window depth is still required before activation.
         if (minLiquidity < endogenousMinLiquidity) return r;
 
         uint256 maxPrice = shortPrice > mediumPrice ? shortPrice : mediumPrice;
         if (longPrice > maxPrice) maxPrice = longPrice;
         uint256 minPrice = shortPrice < mediumPrice ? shortPrice : mediumPrice;
         if (longPrice < minPrice) minPrice = longPrice;
+        uint256 medianPrice = _median3(shortPrice, mediumPrice, longPrice);
 
-        // Dollar-denominated depth floor: raw L is width-dependent and cheap to
-        // spoof with narrow positions, so activation also requires real balanced
-        // depth. The wsXMR side is valued at the WEAKEST multi-window price
-        // (conservative — an attacker pumping the price cannot inflate counted depth).
-        if (endogenousMinDepthValue > 0) {
-            uint256 collBalNorm = _normFromRaw(IERC20(collateralToken).balanceOf(endogenousRiskPool));
-            uint256 wsxmrBal = IERC20(wsxmrToken).balanceOf(endogenousRiskPool);
-            uint256 depthValue = collBalNorm + (wsxmrBal * minPrice) / 1e8;
-            if (depthValue < endogenousMinDepthValue) return r;
-        }
-
-        r.active = true;
         r.shortPrice = shortPrice;
         r.mediumPrice = mediumPrice;
         r.longPrice = longPrice;
@@ -608,7 +727,248 @@ contract wsXmrStorage {
         r.mintThreshold = (maxPrice * ENDOGENOUS_MINT_RATIO + RATIO_PRECISION - 1) / RATIO_PRECISION;
         r.liquidationThreshold = (minPrice * ENDOGENOUS_LIQUIDATION_RATIO) / RATIO_PRECISION;
         if (r.mintThreshold < minThreshold) r.mintThreshold = minThreshold;
-        if (r.liquidationThreshold < minThreshold) r.liquidationThreshold = minThreshold;
+        if (r.liquidationThreshold == 0) r.liquidationThreshold = 1;
+
+        // Price-integrity breaker. A geometric long-window TWAP can be moved by
+        // extreme short-lived ticks, so window disagreement or spot/TWAP stress is
+        // itself evidence that new irreversible risk decisions must fail closed.
+        r.divergenceBps = ((maxPrice - minPrice) * BPS_DENOMINATOR) / medianPrice;
+        uint256 spotPrice = _quoteAtTick(spotTick, uint128(WSXMR_DECIMALS), wsxmrToken, collateralToken)
+            * _collateralScale();
+        uint256 spotDeviationBps = spotPrice > medianPrice
+            ? ((spotPrice - medianPrice) * BPS_DENOMINATOR) / medianPrice
+            : ((medianPrice - spotPrice) * BPS_DENOMINATOR) / medianPrice;
+        if (r.divergenceBps > ORACLE_MAX_DIVERGENCE_BPS || spotDeviationBps > ORACLE_SPOT_MAX_DEVIATION_BPS) {
+            r.confidence = OracleConfidence.DEGRADED;
+            return r;
+        }
+
+        // Directional manipulation-cost proxy. Ordinary anonymous pool liquidity and
+        // instant-exit/concentrated co-LP receive zero activation credit: their range,
+        // persistence, and capital provenance are not independently provable. Direct
+        // oracle liquidity is protocol-mediated, full-range, externally funded, and
+        // time-delayed on exit. Co-LP backing remains economically useful, but it is
+        // not treated as independent oracle security here.
+        (uint256 effectiveCollateral, uint256 effectiveWsxmr) = _effectiveOracleSides(minPrice);
+        uint256 upwardSecurity = (effectiveCollateral * ORACLE_STRESS_SQRT_MINUS_ONE_BPS) / BPS_DENOMINATOR;
+        uint256 downwardSecurity = (effectiveWsxmr * ORACLE_STRESS_SQRT_MINUS_ONE_BPS) / BPS_DENOMINATOR;
+        r.upwardOracleSecuritySystem = upwardSecurity;
+        r.downwardOracleSecuritySystem = downwardSecurity;
+        r.oracleSecuritySystem = upwardSecurity < downwardSecurity ? upwardSecurity : downwardSecurity;
+
+        uint256 systemDebtValue = ((globalTotalDebt + globalPendingMintWsxmr) * medianPrice) / WSXMR_DECIMALS;
+        uint256 debtMintRequirement = (systemDebtValue * MINT_SECURITY_MULTIPLE_BPS) / BPS_DENOMINATOR;
+        uint256 debtFullRequirement = (systemDebtValue * FULL_SECURITY_MULTIPLE_BPS) / BPS_DENOMINATOR;
+        r.mintSecurityRequirement = endogenousMinDepthValue > debtMintRequirement
+            ? endogenousMinDepthValue
+            : debtMintRequirement;
+        r.fullSecurityRequirement = endogenousMinDepthValue > debtFullRequirement
+            ? endogenousMinDepthValue
+            : debtFullRequirement;
+
+        bool mintSecurityPass = r.oracleSecuritySystem > 0 && r.oracleSecuritySystem >= r.mintSecurityRequirement;
+        bool fullSecurityPass = r.oracleSecuritySystem > 0 && r.oracleSecuritySystem >= r.fullSecurityRequirement;
+        bool mintRecoveryOld = mintRecoveryStartedAt != 0
+            && block.timestamp >= mintRecoveryStartedAt + MINT_RECOVERY_SECONDS;
+        bool fullRecoveryOld = fullRecoveryStartedAt != 0
+            && block.timestamp >= fullRecoveryStartedAt + FULL_RECOVERY_SECONDS;
+        bool securityMature = oracleSecuritySince != 0
+            && block.timestamp >= oracleSecuritySince + FULL_MATURITY_SECONDS;
+        // Security continuity alone is not enough: the pool itself must have
+        // observations spanning beyond the longest TWAP window. This prevents a
+        // freshly bootstrapped pool with manufactured security from reaching the
+        // liquidation-enabled state merely because checkpoints were poked.
+        bool poolMature = _poolObservationAge() >= FULL_MATURITY_SECONDS;
+
+        if (fullSecurityPass && fullRecoveryOld && securityMature && poolMature) {
+            r.confidence = OracleConfidence.FULL_ACTIVE;
+            r.active = true;
+            r.liquidationActive = true;
+        } else if (mintSecurityPass && mintRecoveryOld) {
+            r.confidence = OracleConfidence.MINT_ACTIVE;
+            r.active = true;
+        } else {
+            r.confidence = OracleConfidence.BOOTSTRAP;
+        }
+    }
+
+    /// @dev Median of three nonzero prices.
+    function _median3(uint256 a, uint256 b, uint256 c) internal pure returns (uint256) {
+        if (a > b) (a, b) = (b, a);
+        if (b > c) (b, c) = (c, b);
+        if (a > b) (a, b) = (b, a);
+        return b;
+    }
+
+    /// @dev Age of the oldest currently referenced oracle observation. Used as a
+    ///      conservative maturity proxy for FULL_ACTIVE; MINT_ACTIVE can occur once
+    ///      all three TWAP reads are available, but liquidation triggering requires
+    ///      additional pool age beyond the 24h window.
+    function _poolObservationAge() internal view returns (uint256) {
+        try IUniswapV3Pool(endogenousRiskPool).slot0() returns (
+            uint160, int24, uint16 observationIndex, uint16 observationCardinality, uint16, uint32, bool
+        ) {
+            if (observationCardinality == 0) return 0;
+            uint256 oldestIndex = (uint256(observationIndex) + 1) % uint256(observationCardinality);
+            try IUniswapV3Pool(endogenousRiskPool).observations(oldestIndex) returns (
+                uint32 blockTimestamp, int56, uint160, bool initialized
+            ) {
+                if (!initialized || blockTimestamp == 0) {
+                    try IUniswapV3Pool(endogenousRiskPool).observations(0) returns (
+                        uint32 firstTimestamp, int56, uint160, bool firstInitialized
+                    ) {
+                        if (!firstInitialized || firstTimestamp == 0 || firstTimestamp > block.timestamp) return 0;
+                        return block.timestamp - uint256(firstTimestamp);
+                    } catch {
+                        return 0;
+                    }
+                }
+                if (blockTimestamp > block.timestamp) return 0;
+                return block.timestamp - uint256(blockTimestamp);
+            } catch {
+                return 0;
+            }
+        } catch {
+            return 0;
+        }
+    }
+
+    /// @dev Leg-specific effective oracle capital using total oracle-eligible co-LP.
+    function _effectiveOracleSides(uint256 weakestPrice)
+        internal
+        view
+        returns (uint256 effectiveCollateral, uint256 effectiveWsxmr)
+    {
+        return _effectiveOracleSidesWithCoLP(weakestPrice, coLPOracleLiquidityTotal);
+    }
+
+    /// @dev Leg-specific effective oracle capital for judging a particular vault.
+    ///      The vault's own oracle-eligible co-LP is excluded: collateral already
+    ///      backing that vault cannot independently validate the market judgment
+    ///      against the same vault.
+    function _effectiveOracleSidesForVault(uint256 weakestPrice, address lpVault)
+        internal
+        view
+        returns (uint256 effectiveCollateral, uint256 effectiveWsxmr)
+    {
+        uint256 excluded = coLPOracleLiquidityByVault[lpVault];
+        uint256 included = coLPOracleLiquidityTotal > excluded ? coLPOracleLiquidityTotal - excluded : 0;
+        return _effectiveOracleSidesWithCoLP(weakestPrice, included);
+    }
+
+    /// @dev Weight direct and co-LP full-range liquidity legs separately. The direct
+    ///      collateral leg is the least circular capital; direct wsXMR may be self-minted;
+    ///      co-LP collateral is explicitly reused vault collateral and receives the
+    ///      strongest discount; co-LP wsXMR is user/sybil controlled and also discounted.
+    function _effectiveOracleSidesWithCoLP(uint256 weakestPrice, uint256 coLPLiquidity)
+        internal
+        view
+        returns (uint256 effectiveCollateral, uint256 effectiveWsxmr)
+    {
+        if (weakestPrice == 0) return (0, 0);
+
+        uint256 directEffectiveCollateral;
+        uint256 directEffectiveWsxmr;
+        if (directOracleLiquidityTotal != 0) {
+            (uint256 collateralRaw, uint256 wsxmrAmount) =
+                _fullRangeAmountsAtSpot(directOracleLiquidityTotal);
+            uint256 directCollateral = _normFromRaw(collateralRaw);
+            uint256 directWsxmr = (wsxmrAmount * weakestPrice) / WSXMR_DECIMALS;
+            directEffectiveCollateral = (directCollateral * ASSUMED_HONEST_DIRECT_BPS) / BPS_DENOMINATOR;
+            directEffectiveWsxmr = (directWsxmr * ASSUMED_HONEST_DIRECT_BPS * DOL_WSXMR_WEIGHT_BPS)
+                / (BPS_DENOMINATOR * BPS_DENOMINATOR);
+        }
+
+        uint256 coLPEffectiveCollateral;
+        uint256 coLPEffectiveWsxmr;
+        if (coLPLiquidity != 0) {
+            (uint256 collateralRaw, uint256 wsxmrAmount) = _fullRangeAmountsAtSpot(coLPLiquidity);
+            uint256 coLPCollateral = _normFromRaw(collateralRaw);
+            uint256 coLPWsxmr = (wsxmrAmount * weakestPrice) / WSXMR_DECIMALS;
+            coLPEffectiveCollateral = (coLPCollateral * ASSUMED_HONEST_DIRECT_BPS * COLP_COLLATERAL_WEIGHT_BPS)
+                / (BPS_DENOMINATOR * BPS_DENOMINATOR);
+            coLPEffectiveWsxmr = (coLPWsxmr * ASSUMED_HONEST_DIRECT_BPS * COLP_WSXMR_WEIGHT_BPS)
+                / (BPS_DENOMINATOR * BPS_DENOMINATOR);
+        }
+
+        // Co-LP is useful market-making capital but is not independent oracle security.
+        // Cap it at COLP_MAX_SECURITY_SHARE_BPS of each total directional leg:
+        //   coLP / (direct + coLP) <= share  =>  coLP <= direct * share/(1-share).
+        // In particular, circular co-LP alone cannot activate the endogenous oracle.
+        uint256 complementary = BPS_DENOMINATOR - COLP_MAX_SECURITY_SHARE_BPS;
+        uint256 maxCoLPCollateral = (directEffectiveCollateral * COLP_MAX_SECURITY_SHARE_BPS) / complementary;
+        uint256 maxCoLPWsxmr = (directEffectiveWsxmr * COLP_MAX_SECURITY_SHARE_BPS) / complementary;
+        if (coLPEffectiveCollateral > maxCoLPCollateral) coLPEffectiveCollateral = maxCoLPCollateral;
+        if (coLPEffectiveWsxmr > maxCoLPWsxmr) coLPEffectiveWsxmr = maxCoLPWsxmr;
+
+        effectiveCollateral = directEffectiveCollateral + coLPEffectiveCollateral;
+        effectiveWsxmr = directEffectiveWsxmr + coLPEffectiveWsxmr;
+    }
+
+    /// @dev Track oracle-eligible co-LP liquidity.
+    function _addCoLPOracleLiquidity(address lpVault, uint128 liquidity) internal {
+        coLPOracleLiquidityTotal += uint256(liquidity);
+        coLPOracleLiquidityByVault[lpVault] += uint256(liquidity);
+    }
+
+    /// @dev Remove oracle credit for a co-LP position. Called when unbonding starts
+    ///      (conservatively before exit) and when a still-counted position is drained.
+    function _removeCoLPOracleLiquidity(address lpVault, uint128 liquidity) internal {
+        uint256 amount = uint256(liquidity);
+        coLPOracleLiquidityTotal = coLPOracleLiquidityTotal > amount ? coLPOracleLiquidityTotal - amount : 0;
+        uint256 tracked = coLPOracleLiquidityByVault[lpVault];
+        coLPOracleLiquidityByVault[lpVault] = tracked > amount ? tracked - amount : 0;
+    }
+
+    /// @dev Token amounts represented by aggregate full-range liquidity at current spot.
+    function _fullRangeAmountsAtSpot(uint256 liquidityAmount)
+        internal
+        view
+        returns (uint256 collateralAmount, uint256 wsxmrAmount)
+    {
+        try IUniswapV3Pool(endogenousRiskPool).slot0() returns (
+            uint160 sqrtPriceX96, int24, uint16, uint16, uint16, uint32, bool
+        ) {
+            int24 spacing;
+            try IUniswapV3Pool(endogenousRiskPool).tickSpacing() returns (int24 ts) {
+                spacing = ts;
+            } catch {
+                return (0, 0);
+            }
+            if (spacing == 0) return (0, 0);
+            int24 tickLower = (int24(-887272) / spacing) * spacing;
+            int24 tickUpper = (int24(887272) / spacing) * spacing;
+            return _amountsForLiquidityRange(liquidityAmount, tickLower, tickUpper, sqrtPriceX96);
+        } catch {
+            return (0, 0);
+        }
+    }
+
+    /// @dev Standard V3 amount math for aggregate liquidity in a fixed tick range.
+    function _amountsForLiquidityRange(
+        uint256 liquidityAmount,
+        int24 tickLower,
+        int24 tickUpper,
+        uint160 sqrtPriceX96
+    ) internal view returns (uint256 collateralAmount, uint256 wsxmrAmount) {
+        uint160 sqrtLower = TickMath.getSqrtRatioAtTick(tickLower);
+        uint160 sqrtUpper = TickMath.getSqrtRatioAtTick(tickUpper);
+        uint160 sqrtPrice = sqrtPriceX96;
+        if (sqrtPrice < sqrtLower) sqrtPrice = sqrtLower;
+        if (sqrtPrice > sqrtUpper) sqrtPrice = sqrtUpper;
+
+        uint256 diff0 = sqrtUpper > sqrtPrice ? sqrtUpper - sqrtPrice : 0;
+        uint256 diff1 = sqrtPrice > sqrtLower ? sqrtPrice - sqrtLower : 0;
+        uint256 amount0;
+        uint256 amount1;
+        if (diff0 > 0) {
+            uint256 upperShare = FullMath.mulDiv(liquidityAmount, diff0, sqrtUpper);
+            amount0 = FullMath.mulDiv(upperShare, uint256(1) << 96, sqrtPrice);
+        }
+        if (diff1 > 0) {
+            amount1 = FullMath.mulDiv(liquidityAmount, diff1, uint256(1) << 96);
+        }
+        (collateralAmount, wsxmrAmount) = collateralToken < wsxmrToken ? (amount0, amount1) : (amount1, amount0);
     }
 
     /// @dev Arithmetic-mean-tick TWAP sample plus harmonic mean liquidity over `window`.
@@ -660,11 +1020,18 @@ contract wsXmrStorage {
         }
     }
 
-    /// @dev Track a newly opened co-LP position for oracle-risk transparency.
-    ///      The measured pool liquidity already includes this liquidity; this
-    ///      counter only exposes how much of the trusted endogenous depth comes
-    ///      from protocol-mediated co-LP positions.
-    function _addProtocolCoLPLiquidity(address lpVault, uint128 liquidity) internal {
+    /// @dev Track a newly opened co-LP position for oracle-risk transparency and
+    ///      enforce the per-vault concentration cap. A single vault's co-LP liquidity
+    ///      may not exceed COLP_VAULT_SHARE_CAP_BPS of the activation floor, so the
+    ///      depth the oracle trusts must come from multiple collateralized vaults.
+    ///      Sybil-able across vaults, but each additional vault costs real collateral
+    ///      at coverage ratios — the cap converts depth manipulation into a
+    ///      capital-requirement problem.
+    function _addProtocolCoLPLiquidity(address lpVault, uint128 liquidity, bool oracleEligible) internal {
+        if (oracleEligible && endogenousMinLiquidity != 0) {
+            uint256 cap = (endogenousMinLiquidity * COLP_VAULT_SHARE_CAP_BPS) / BPS_DENOMINATOR;
+            if (coLPOracleLiquidityByVault[lpVault] + uint256(liquidity) > cap) revert CoLPConcentrationCap();
+        }
         protocolCoLPLiquidity += uint256(liquidity);
         vaultCoLPLiquidity[lpVault] += uint256(liquidity);
     }
@@ -677,18 +1044,6 @@ contract wsXmrStorage {
         vaultCoLPLiquidity[lpVault] = tracked > amount ? tracked - amount : 0;
     }
 
-    /// @dev Enforcement half of the concentration cap: a single vault's co-LP
-    ///      liquidity may not exceed COLP_VAULT_SHARE_CAP_BPS of the activation
-    ///      floor, so the depth the oracle trusts must come from multiple
-    ///      mutually independent vaults. Sybil-able across vaults, but each
-    ///      additional vault costs real collateral at coverage ratios — the cap
-    ///      converts depth manipulation into a capital-requirement problem.
-    function _checkCoLPConcentration(address lpVault, uint128 additionalLiquidity) internal view {
-        if (endogenousMinLiquidity == 0) return;
-        uint256 cap = (endogenousMinLiquidity * COLP_VAULT_SHARE_CAP_BPS) / BPS_DENOMINATOR;
-        if (vaultCoLPLiquidity[lpVault] + uint256(additionalLiquidity) > cap) revert CoLPConcentrationCap();
-    }
-
     /// @dev Collateral coverage threshold used for new risk and ongoing coverage.
     ///      LP quotes remain a floor for their own terms, but when the endogenous
     ///      market engine is active they cannot quote below the market-priced
@@ -697,21 +1052,237 @@ contract wsXmrStorage {
         uint256 threshold = v.thresholdSharesPerWsxmr;
         EndogenousRisk memory risk = _endogenousRisk();
         if (risk.active && risk.mintThreshold > threshold) return risk.mintThreshold;
+        if (
+            !risk.active && lastGoodObservedAt != 0 && block.timestamp <= lastGoodObservedAt + LAST_GOOD_TTL_SECONDS
+                && lastGoodMintThreshold > threshold
+        ) {
+            // Oracle griefing/divergence must not erase recent solvency evidence and
+            // resurrect a stale static floor. This is a conservative coverage floor
+            // only — it does not make fallback liquidation objective.
+            return lastGoodMintThreshold;
+        }
         return threshold;
     }
 
-    /// @dev Market-priced liquidation coverage test. Backing counts the collateral
-    ///      leg at face value; the user's wsXMR leg is NOT netted against debt —
-    ///      it belongs to the user, remains circulating supply for coverage
-    ///      purposes, and only reduces vault debt if/when the vault's 50% share
-    ///      of unwind proceeds is actually burned against the debt.
-    function _marketLiquidationCoverageOk(Vault memory v, uint256 wsxmrObligations, uint256 liquidationThreshold)
+    /// @dev Current oracle-security candidate tests, independent of stored recovery
+    ///      checkpoints. A nonzero long price proves the readability/integrity path
+    ///      reached security measurement; divergence early-returns before that point.
+    function _oracleSecurityCandidates(EndogenousRisk memory r)
         internal
         pure
+        returns (bool mintCandidate, bool fullCandidate)
+    {
+        bool readable = r.shortPrice != 0 && r.mediumPrice != 0 && r.longPrice != 0;
+        mintCandidate = readable && r.oracleSecuritySystem > 0 && r.oracleSecuritySystem >= r.mintSecurityRequirement;
+        fullCandidate = readable && r.oracleSecuritySystem > 0 && r.oracleSecuritySystem >= r.fullSecurityRequirement;
+    }
+
+    /// @dev Update oracle-security continuity/recovery checkpoints. Called by
+    ///      mutating liquidity/debt/configuration paths and by the permissionless
+    ///      poke. If a candidate condition is lost, its recovery clock resets;
+    ///      while it remains true the original start timestamp is preserved.
+    function _updateOracleSecurityCheckpoints() internal {
+        EndogenousRisk memory risk = _endogenousRisk();
+        (bool mintCandidate, bool fullCandidate) = _oracleSecurityCandidates(risk);
+
+        if (mintCandidate) {
+            if (mintRecoveryStartedAt == 0) mintRecoveryStartedAt = block.timestamp;
+        } else {
+            mintRecoveryStartedAt = 0;
+        }
+
+        if (fullCandidate) {
+            if (fullRecoveryStartedAt == 0) fullRecoveryStartedAt = block.timestamp;
+        } else {
+            fullRecoveryStartedAt = 0;
+        }
+
+        // Maturity tracks continuity of the static minimum security base even if
+        // debt-dependent FULL strength is temporarily insufficient. With a zero
+        // configured static floor, any positive measured security is the base.
+        bool securityContinuous = risk.oracleSecuritySystem > 0 && risk.oracleSecuritySystem >= endogenousMinDepthValue;
+        if (securityContinuous) {
+            if (oracleSecuritySince == 0) oracleSecuritySince = block.timestamp;
+        } else {
+            oracleSecuritySince = 0;
+        }
+    }
+
+    /// @dev Snapshot healthy endogenous thresholds from mutating operation entry points.
+    ///      View functions cannot update this evidence because diamond-routed views must
+    ///      remain usable under staticcall. Any active mint/co-LP/liquidation operation
+    ///      refreshes it; absence of a snapshot simply means no last-good credit.
+    function _snapshotLastGoodRisk() internal {
+        _updateOracleSecurityCheckpoints();
+        EndogenousRisk memory risk = _endogenousRisk();
+        if (!risk.active) return;
+        lastGoodMintThreshold = risk.mintThreshold;
+        lastGoodLiquidationThreshold = risk.liquidationThreshold;
+        lastGoodObservedAt = block.timestamp;
+    }
+
+    /// @dev Market-priced liquidation coverage test using conservative forced-unwind
+    ///      co-LP backing. Original `deployedCollateral` face value is deliberately
+    ///      not counted: unwind proceeds are split 50/50 in both assets and their
+    ///      composition changes with price. Only a bounded lower bound on collateral
+    ///      recovered plus exact debt cancellation from the vault's wsXMR share counts.
+    function _marketLiquidationCoverageOk(Vault memory v, uint256 wsxmrObligations, uint256 liquidationThreshold)
+        internal
+        view
         returns (bool)
     {
-        uint256 backing = _freeCollateral(v) + v.deployedCollateral;
+        uint256 backing = _freeCollateral(v) + _conservativeCoLPBackingCredit(v, wsxmrObligations, liquidationThreshold);
         return backing >= _requiredCollateral(wsxmrObligations, liquidationThreshold);
+    }
+
+    /// @notice Conservative lower bound on coverage recoverable from a vault's co-LP positions.
+    /// @dev Evaluates aggregate forced-unwind coverage at spot, weakest/strongest TWAP,
+    ///      ±50%/±100% spot stress prices, and the coverage-threshold price. The debt-burn
+    ///      cap is applied to aggregate scenario output rather than independently minimizing
+    ///      token legs (which would be excessively zero-biased). Positions beyond
+    ///      MAX_COLP_POSITIONS_PER_VAULT contribute zero credit, bounding gas.
+    function _conservativeCoLPBackingCredit(Vault memory v, uint256, uint256 threshold)
+        internal
+        view
+        returns (uint256)
+    {
+        uint256[] storage tokenIds = _vaultPositions[v.lpAddress];
+        if (tokenIds.length == 0) return 0;
+        if (tokenIds.length > MAX_COLP_POSITIONS_PER_VAULT) return 0;
+
+        uint160 spotSqrt = _poolSpotSqrtPriceX96();
+        if (spotSqrt == 0) return 0;
+
+        uint160[6] memory scenarios;
+        scenarios[0] = spotSqrt;
+        scenarios[1] = uint160((uint256(spotSqrt) * 70710678) / 100000000); // sqrt(0.5): half price
+        uint256 doubleSqrt = FullMath.mulDiv(uint256(spotSqrt), 141421356, 100000000); // sqrt(2): double price
+        scenarios[2] = doubleSqrt > type(uint160).max ? type(uint160).max : uint160(doubleSqrt);
+        scenarios[3] = _priceToSqrtRatioX96(threshold); // interior minimum candidate at q = T
+
+        EndogenousRisk memory risk = _endogenousRisk();
+        if (risk.active || risk.confidence == OracleConfidence.DEGRADED) {
+            scenarios[4] = _priceToSqrtRatioX96(risk.shortPrice < risk.mediumPrice
+                ? (risk.shortPrice < risk.longPrice ? risk.shortPrice : risk.longPrice)
+                : (risk.mediumPrice < risk.longPrice ? risk.mediumPrice : risk.longPrice));
+            scenarios[5] = _priceToSqrtRatioX96(risk.shortPrice > risk.mediumPrice
+                ? (risk.shortPrice > risk.longPrice ? risk.shortPrice : risk.longPrice)
+                : (risk.mediumPrice > risk.longPrice ? risk.mediumPrice : risk.longPrice));
+        }
+
+        // Evaluate aggregate position composition per scenario, then apply the aggregate
+        // debt-burn cap. This is economically important: independent per-token minima
+        // would often collapse to zero for positions that fully convert at opposite
+        // extremes, even though every actual unwind price yields value in one asset.
+        // For a constant-product position, coverage is monotone on either side of the
+        // debt-saturation point and has its interior minimum candidate at q = T; the
+        // endpoint stress scenarios plus q = T therefore bound the relevant cases.
+        uint256 minCredit = type(uint256).max;
+        bool initialized;
+        for (uint256 j = 0; j < scenarios.length; j++) {
+            if (scenarios[j] == 0) continue;
+            uint256 collateralRaw;
+            uint256 wsxmrTotal;
+            for (uint256 i = 0; i < tokenIds.length; i++) {
+                PositionMetadata storage meta = _positionMetadata[tokenIds[i]];
+                if (meta.vaultOwner == address(0) || meta.liquidity == 0) continue;
+                (uint256 collOut, uint256 wsxmrOut) = _positionAmountsAtSqrtPrice(meta, scenarios[j]);
+                collateralRaw += collOut;
+                wsxmrTotal += wsxmrOut;
+            }
+
+            uint256 vaultCollateral = _normFromRaw(collateralRaw) / 2;
+            uint256 vaultWsxmr = wsxmrTotal / 2;
+            uint256 actualDebt = _denormalizeDebt(v.normalizedDebt);
+            uint256 burnableDebt = vaultWsxmr > actualDebt ? actualDebt : vaultWsxmr;
+            uint256 scenarioCredit = vaultCollateral + (threshold * burnableDebt) / 1e8;
+            if (scenarioCredit < minCredit) minCredit = scenarioCredit;
+            initialized = true;
+        }
+        if (!initialized) return 0;
+
+        uint256 credit = minCredit;
+        // The vault owns half of BOTH output assets. Its wsXMR half can cancel debt exactly
+        // 1:1, reducing collateral requirement by `threshold` per 1e8 wsXMR burned.
+        return (credit * COLP_BACKING_CREDIT_BPS) / BPS_DENOMINATOR;
+    }
+
+    /// @dev Current pool sqrt price for backing simulation. Prefer the configured risk pool;
+    ///      fall back to the router pool when the endogenous oracle has not been configured.
+    function _poolSpotSqrtPriceX96() internal view returns (uint160 sqrtPriceX96) {
+        address pool = endogenousRiskPool;
+        if (pool == address(0) && liquidityRouter != address(0)) {
+            (bool ok, bytes memory data) = liquidityRouter.staticcall(abi.encodeWithSignature("pool()"));
+            if (ok && data.length >= 32) pool = abi.decode(data, (address));
+        }
+        if (pool == address(0)) return 0;
+        try IUniswapV3Pool(pool).slot0() returns (
+            uint160 sqrtPrice, int24, uint16, uint16, uint16, uint32, bool
+        ) {
+            return sqrtPrice;
+        } catch {
+            return 0;
+        }
+    }
+
+    /// @dev Convert the oracle quote price (normalized collateral units per 1e8 wsXMR)
+    ///      back into pool sqrtPriceX96 while respecting token ordering and decimals.
+    function _priceToSqrtRatioX96(uint256 normalizedPrice) internal view returns (uint160) {
+        if (normalizedPrice == 0) return 0;
+        uint256 rawQuote = normalizedPrice / _collateralScale();
+        if (rawQuote == 0) return 0;
+        uint256 ratioX192;
+        if (wsxmrToken < collateralToken) {
+            ratioX192 = FullMath.mulDiv(rawQuote, uint256(1) << 192, WSXMR_DECIMALS);
+        } else {
+            ratioX192 = FullMath.mulDiv(uint256(WSXMR_DECIMALS), uint256(1) << 192, rawQuote);
+        }
+        uint256 sqrtRatio = _sqrt(ratioX192);
+        if (sqrtRatio > type(uint160).max) return type(uint160).max;
+        return uint160(sqrtRatio);
+    }
+
+    /// @dev Exact V3 token amounts for stored position metadata at an arbitrary sqrt price.
+    function _positionAmountsAtSqrtPrice(PositionMetadata storage meta, uint160 sqrtPriceX96)
+        internal
+        view
+        returns (uint256 collateralAmount, uint256 wsxmrAmount)
+    {
+        if (meta.liquidity == 0) return (0, 0);
+        uint160 sqrtLower = TickMath.getSqrtRatioAtTick(meta.tickLower);
+        uint160 sqrtUpper = TickMath.getSqrtRatioAtTick(meta.tickUpper);
+        uint160 sqrtPrice = sqrtPriceX96;
+        if (sqrtPrice < sqrtLower) sqrtPrice = sqrtLower;
+        if (sqrtPrice > sqrtUpper) sqrtPrice = sqrtUpper;
+
+        uint256 diff0 = sqrtUpper > sqrtPrice ? sqrtUpper - sqrtPrice : 0;
+        uint256 diff1 = sqrtPrice > sqrtLower ? sqrtPrice - sqrtLower : 0;
+        uint256 upperShare = FullMath.mulDiv(uint256(meta.liquidity), diff0, sqrtUpper);
+        uint256 amount0 = FullMath.mulDiv(upperShare, uint256(1) << 96, sqrtPrice);
+        uint256 amount1 = FullMath.mulDiv(uint256(meta.liquidity), diff1, uint256(1) << 96);
+        (collateralAmount, wsxmrAmount) = collateralToken < wsxmrToken ? (amount0, amount1) : (amount1, amount0);
+    }
+
+    /// @dev Integer square root, rounding down.
+    function _sqrt(uint256 x) internal pure returns (uint256) {
+        if (x == 0) return 0;
+        uint256 z = (x + 1) / 2;
+        uint256 y = x;
+        while (z < y) {
+            y = z;
+            z = (x / z + z) / 2;
+        }
+        return y;
+    }
+
+    /// @dev Reserve/release aggregate pending-mint obligations. Saturating release
+    ///      keeps legacy/liquidation-inconsistent states from bricking terminal paths.
+    function _reservePendingMintWsxmr(uint256 amount) internal {
+        globalPendingMintWsxmr += amount;
+    }
+
+    function _releasePendingMintWsxmr(uint256 amount) internal {
+        globalPendingMintWsxmr = globalPendingMintWsxmr > amount ? globalPendingMintWsxmr - amount : 0;
     }
 
     /// @dev Burns wsXMR held by the hub against a vault's debt, capped at the
@@ -782,11 +1353,54 @@ contract wsXmrStorage {
         }
     }
 
-    /// @dev Removes a burn request from its vault's vaultBurnRequests array via swap-and-pop.
-    ///      Uses burnRequestIndexPlusOne for O(1) lookup; falls back to a linear scan for
-    ///      entries created before the index existed. No-ops if the entry is not present
-    ///      (e.g. already removed by abandonProposedBurn before a late claim).
-    ///      Keeps the array holding only active burns so liquidation loops stay bounded.
+    /// @dev Clear the global and per-issuer in-flight burn totals for a terminal
+    ///      burn transition. Saturating guards keep legacy/inconsistent states from
+    ///      bricking settlement, while new requests are strictly bounded at creation.
+    function _clearPendingBurnAccounting(BurnRequest storage request) internal {
+        if (globalPendingBurnDebt < request.wsxmrAmount) globalPendingBurnDebt = 0;
+        else globalPendingBurnDebt -= request.wsxmrAmount;
+
+        address issuerAddr = request.issuerVault == address(0) ? request.lpVault : request.issuerVault;
+        uint256 pending = issuerPendingBurnWsxmr[issuerAddr];
+        issuerPendingBurnWsxmr[issuerAddr] = pending < request.wsxmrAmount ? 0 : pending - request.wsxmrAmount;
+    }
+
+    /// @dev Reduce the issuer-of-record's debt after a burn settles and, for a
+    ///      clearing burn, preserve the obligation as an inter-LP claim.
+    function _recordIssuerDebtReduction(BurnRequest storage request) internal {
+        address issuerAddr = request.issuerVault == address(0) ? request.lpVault : request.issuerVault;
+        Vault storage issuer = _vaults[issuerAddr];
+        uint256 normalizedBurnAmount = (request.wsxmrAmount * 1e18 + globalDebtIndex - 1) / globalDebtIndex;
+        if (normalizedBurnAmount > issuer.normalizedDebt) {
+            normalizedBurnAmount = issuer.normalizedDebt;
+        }
+        issuer.normalizedDebt -= normalizedBurnAmount;
+        uint256 reducedDebt = _denormalizeDebt(normalizedBurnAmount);
+        globalTotalDebt = globalTotalDebt >= reducedDebt ? globalTotalDebt - reducedDebt : 0;
+
+        if (issuerAddr == request.lpVault || reducedDebt == 0) return;
+
+        issuer.interLPPayableTotal += reducedDebt;
+        Vault storage claimant = _vaults[request.lpVault];
+        claimant.interLPReceivableTotal += reducedDebt;
+
+        bytes32 claimId =
+            keccak256(abi.encodePacked(request.requestId, issuerAddr, request.lpVault, ++_requestNonce));
+        interLPClaims[claimId] = InterLPClaim({
+            claimId: claimId,
+            issuerVault: issuerAddr,
+            claimantVault: request.lpVault,
+            wsxmrAmount: reducedDebt,
+            insuranceCollateral: _parCollateral(reducedDebt, issuer.thresholdSharesPerWsxmr),
+            deadline: block.timestamp + INTER_LP_SETTLEMENT_BLOCKS,
+            settled: false,
+            collateralClaimed: false
+        });
+        issuerInterLPClaims[issuerAddr].push(claimId);
+        claimantInterLPClaims[request.lpVault].push(claimId);
+        emit InterLPClaimCreated(claimId, issuerAddr, request.lpVault, reducedDebt, request.requestId);
+    }
+
     function _removeVaultBurnRequest(address lpVault, bytes32 requestId) internal {
         bytes32[] storage vaultBurns = vaultBurnRequests[lpVault];
         uint256 idxPlusOne = burnRequestIndexPlusOne[requestId];

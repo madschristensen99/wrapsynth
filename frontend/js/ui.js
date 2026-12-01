@@ -439,17 +439,17 @@ export function showResumeCountdown(requestId, deadlineBlock, currentBlock, onRe
 
     item.appendChild(container);
 
-    // Update countdown every 1s, estimating wall time from chain block time
+    // Contract deadlines are Unix timestamps; countdown is already in seconds.
     let cachedDeadline = deadlineBlock;
     let cachedCurrent = currentBlock;
-    const secPerBlock = getActiveChain()?.deadlineBlockTimeSec || getActiveChain()?.blockTimeSec || 1;
+    const secPerBlock = 1;
     function updateMsg() {
         const blocksRemaining = Math.max(0, cachedDeadline - cachedCurrent);
         const estSeconds = Math.round(blocksRemaining * secPerBlock);
         const mins = Math.floor(estSeconds / 60);
         const secs = estSeconds % 60;
         if (blocksRemaining > 0) {
-            msgSpan.textContent = `Deadline has not expired. ~${mins}m ${secs}s remaining (${blocksRemaining} blocks) before you can resolve.`;
+            msgSpan.textContent = `Deadline has not expired. ~${mins}m ${secs}s remaining (${blocksRemaining}s) before you can resolve.`;
         } else {
             msgSpan.textContent = 'Deadline has expired. Click Resolve to cancel this burn and recover your wsXMR.';
             resumeBtn.remove();
@@ -457,7 +457,7 @@ export function showResumeCountdown(requestId, deadlineBlock, currentBlock, onRe
     }
     updateMsg();
 
-    // Poll block number every 5s to update countdown
+    // Poll the contract timestamp clock every 5s to update countdown
     const intervalId = setInterval(async () => {
         try {
             const { getContractBlockNumber } = await import('./viemClient.js?v=3.66');
@@ -557,15 +557,15 @@ function vaultSummary(v) {
     const collateral = v.collateralAmount || 0;
     const debt = v.actualDebt ? Number(v.actualDebt) / 1e8 : 0;
     // Threshold-relative coverage: collateral vs the vault's own declared
-    // par obligations (debt × threshold). This is the LP's self-declared
-    // solvency line — NOT a market collateralization ratio.
+    // par obligations (debt × threshold). This is the LP's collateral-unit
+    // quote/floor — NOT a protocol-verified solvency line or market CR.
     const thresholdHuman = v.thresholdSharesPerWsxmr ? Number(v.thresholdSharesPerWsxmr) / 1e18 : 0;
     const required = debt * thresholdHuman;
     const cr = required > 0 ? Math.round((collateral / required) * 100) : 200;
     const crColor = cr === null ? 'var(--muted)' : (cr >= 200 ? 'var(--teal)' : cr >= 150 ? 'var(--amber)' : 'var(--red)');
-    // Market CR: real collateralization at display prices (computed in
+    // Market CR: display-price collateralization estimate (computed in
     // loadVaults). null when prices/debt unavailable — fall back to the
-    // threshold figure, labeled "TC" so it isn't mistaken for market CR.
+    // threshold figure, labeled "TC" so it isn't mistaken for the estimate.
     const marketCr = typeof v.marketCR === 'number' ? Math.round(v.marketCR) : null;
     const marketCrColor = marketCr === null ? 'var(--muted)' : (marketCr >= 150 ? 'var(--teal)' : marketCr >= 120 ? 'var(--amber)' : 'var(--red)');
     const healthCr = marketCr ?? cr;
@@ -604,9 +604,9 @@ export function renderVaultPicker(prefix, vaults) {
         const capNearZero = s.cap > 0 && s.cap < 0.001;
         const capColor = capNearZero ? '#facc15' : s.dotColor;
         const lockIcon = v.lockedCollateral && Number(v.lockedCollateral) > 0n ? ' 🔒' : '';
-        // Market CR is the real collateralization signal; "TC" (threshold
-        // coverage) is shown only when market prices are unavailable so it
-        // can't be mistaken for a market ratio.
+        // Market CR is a display-price collateralization estimate; "TC"
+        // (threshold coverage) is shown only when display prices are unavailable
+        // so it can't be mistaken for that estimate.
         const crVal = s.marketCr ?? s.cr;
         const crTag = s.marketCr !== null ? 'CR' : 'TC';
         const crTitle = s.marketCr !== null

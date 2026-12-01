@@ -3,7 +3,7 @@
 // Each chain demands different assets depending on what the user is doing:
 //   mint  → native gas token (covers gas + the vault's griefing deposit) + XMR
 //   burn  → wsXMR + native gas
-//   lp    → the chain's collateral token (QQQB / cbBTC / SPY) + native gas
+//   lp    → the chain's collateral token (QQQB / USDC / SPY / DAI) + native gas
 //   swap  → nothing special — any DEX swap routes into the wsXMR/<collateral> pool
 //
 // renderFundingPanel(el, mode) renders a compact checklist into a container.

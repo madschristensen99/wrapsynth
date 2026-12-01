@@ -1,19 +1,23 @@
 use anchor_lang::prelude::*;
-use anchor_lang::solana_program::program::invoke_signed;
-use anchor_lang::solana_program::system_instruction;
+use anchor_spl::token::{
+    self as collateral_token, Mint as CollateralMint, Token, TokenAccount as CollateralTokenAccount,
+};
 use anchor_spl::token_2022::{burn as burn_tokens, Burn as BurnCpi, Token2022};
 use anchor_spl::token_interface::{Mint, TokenAccount};
 
 use crate::constants::*;
 use crate::errors::WrapSynthError;
 use crate::state::{Auction, GlobalState, KickPhase, Vault};
-use crate::utils::math::{
-    get_actual_debt, required_lamports,
-};
+use crate::utils::market::coverage_threshold;
+use crate::utils::math::{free_collateral, get_actual_debt, required_collateral, total_backing};
 
 // ─── create_vault ────────────────────────────────────────────────────────────
 
 pub fn create_vault(ctx: Context<CreateVault>) -> Result<()> {
+    require!(
+        ctx.accounts.collateral_mint.key() == ctx.accounts.global_state.load()?.collateral_mint,
+        WrapSynthError::InvalidCollateralAccount
+    );
     let vault = &mut ctx.accounts.vault;
     require!(!vault.active, WrapSynthError::VaultAlreadyExists);
 
@@ -22,9 +26,7 @@ pub fn create_vault(ctx: Context<CreateVault>) -> Result<()> {
     vault.locked_collateral = 0;
     vault.normalized_debt = 0;
     vault.pending_debt = 0;
-    // New vaults start at the minimum threshold — mintable capacity is zero
-    // until the LP declares a real threshold via set_threshold.
-    vault.threshold_lamports_per_wsxmr = MIN_THRESHOLD_LAMPORTS;
+    vault.threshold_lamports_per_wsxmr = MIN_THRESHOLD_COLLATERAL;
     vault.max_mint_wsxmr = 0;
     vault.mint_griefing_deposit = 0;
     vault.mint_fee_bps = 0;
@@ -39,6 +41,8 @@ pub fn create_vault(ctx: Context<CreateVault>) -> Result<()> {
     vault.whitelisted_minters = [Pubkey::default(); MAX_WHITELISTED_MINTERS];
     vault.whitelisted_minter_count = 0;
     vault.deployed_collateral = 0;
+    vault.deployed_wsxmr = 0;
+    vault.co_lp_shares = 0;
     vault.max_co_lp_range_bps = DEFAULT_CO_LP_RANGE_BPS;
     vault.kick_active = false;
     vault.frozen = false;
@@ -51,42 +55,94 @@ pub fn create_vault(ctx: Context<CreateVault>) -> Result<()> {
     Ok(())
 }
 
-// ─── deposit_collateral ──────────────────────────────────────────────────────
-// Native SOL deposit (equivalent to depositSDAI in VaultManager.sol). No yield
-// wrapper: the lamports transferred are tracked 1:1 in collateral_amount.
-//
-// Kick interaction (EVM depositCollateral parity): if the vault is in kick
-// GRACE, acting proves liveness — the kick cancels and the kicker's bond is
-// paid to the vault. Deposits during OPEN_DELAY/ACTIVE are allowed but do not
-// cancel; deposits while FROZEN are allowed but do not unfreeze. To trigger
-// the grace cancel, pass the vault's auction + bond-escrow accounts.
+// ─── SPL collateral transfer helpers ─────────────────────────────────────────
 
+#[allow(clippy::too_many_arguments)]
+pub fn transfer_collateral_signed<'info>(
+    token_program: &Program<'info, Token>,
+    from: &AccountInfo<'info>,
+    mint: &AccountInfo<'info>,
+    to: &AccountInfo<'info>,
+    authority: &AccountInfo<'info>,
+    signer_seeds: &[&[u8]],
+    amount: u64,
+    decimals: u8,
+) -> Result<()> {
+    if amount == 0 {
+        return Ok(());
+    }
+    collateral_token::transfer_checked(
+        CpiContext::new_with_signer(
+            token_program.to_account_info(),
+            collateral_token::TransferChecked {
+                from: from.clone(),
+                mint: mint.clone(),
+                to: to.clone(),
+                authority: authority.clone(),
+            },
+            &[signer_seeds],
+        ),
+        amount,
+        decimals,
+    )
+}
+
+/// Move slashed collateral from a vault escrow token account into the program
+/// pending-returns pool. The per-vault PDA signs; no global collateral authority exists.
+// The helper above cannot use the escrow as authority. Rust type erasure makes a
+// separate authority parameter easy to omit accidentally, so the actual helper is
+// this explicit version used by all production paths.
+#[allow(clippy::too_many_arguments)]
+pub fn slash_to_pool<'info>(
+    vault: &Vault,
+    vault_account: &AccountInfo<'info>,
+    vault_collateral_escrow: &AccountInfo<'info>,
+    collateral_mint: &AccountInfo<'info>,
+    collateral_escrow: &AccountInfo<'info>,
+    collateral_token_program: &Program<'info, Token>,
+    amount: u64,
+    decimals: u8,
+) -> Result<()> {
+    if amount == 0 {
+        return Ok(());
+    }
+    let seeds: &[&[u8]] = &[VAULT_SEED, vault.lp_address.as_ref(), &[vault.bump]];
+    transfer_collateral_signed(
+        collateral_token_program,
+        vault_collateral_escrow,
+        collateral_mint,
+        collateral_escrow,
+        vault_account,
+        seeds,
+        amount,
+        decimals,
+    )
+}
+
+// ─── deposit_collateral ──────────────────────────────────────────────────────
+/// SPL collateral deposit. If the vault is in kick GRACE, acting proves liveness:
+/// the kick is cancelled and the bond is paid into vault equity.
 pub fn deposit_collateral(ctx: Context<DepositCollateral>, amount: u64) -> Result<()> {
     require!(amount > 0, WrapSynthError::ZeroAmount);
-
+    require!(
+        ctx.accounts.collateral_mint.key() == ctx.accounts.global_state.load()?.collateral_mint,
+        WrapSynthError::InvalidCollateralAccount
+    );
     let vault = &mut ctx.accounts.vault;
     require!(vault.active, WrapSynthError::VaultNotActive);
 
-    // GRACE cancel — liveness proven by the deposit itself.
-    cancel_kick_in_grace(
-        vault,
-        ctx.accounts.auction.as_mut(),
-        ctx.accounts.bond_escrow.as_ref(),
-        &ctx.accounts.vault_collateral_escrow,
-        &ctx.accounts.system_program,
-    )?;
-
-    // Transfer SOL from LP wallet to the vault collateral escrow PDA
-    // (auto-creates the account on first deposit).
-    anchor_lang::system_program::transfer(
+    collateral_token::transfer_checked(
         CpiContext::new(
-            ctx.accounts.system_program.to_account_info(),
-            anchor_lang::system_program::Transfer {
-                from: ctx.accounts.lp.to_account_info(),
+            ctx.accounts.collateral_token_program.to_account_info(),
+            collateral_token::TransferChecked {
+                from: ctx.accounts.lp_collateral_ata.to_account_info(),
+                mint: ctx.accounts.collateral_mint.to_account_info(),
                 to: ctx.accounts.vault_collateral_escrow.to_account_info(),
+                authority: ctx.accounts.lp.to_account_info(),
             },
         ),
         amount,
+        ctx.accounts.collateral_mint.decimals,
     )?;
 
     vault.collateral_amount = vault
@@ -94,25 +150,48 @@ pub fn deposit_collateral(ctx: Context<DepositCollateral>, amount: u64) -> Resul
         .checked_add(amount)
         .ok_or(WrapSynthError::MathOverflow)?;
 
+    // A deposit cancels GRACE only when the post-deposit vault is covered at
+    // the effective market/static threshold. Under-covered deposits still
+    // credit collateral but do not stop the bonded challenge.
+    if vault.kick_active {
+        if let Some(auction) = ctx.accounts.auction.as_mut() {
+            if auction.active && kick_phase(auction) == KickPhase::Grace {
+                let threshold = coverage_threshold(&mut ctx.accounts.market_pool, vault)?;
+                let obligations = get_actual_debt(
+                    vault.normalized_debt,
+                    ctx.accounts.global_state.load()?.global_debt_index,
+                )
+                .saturating_add(vault.pending_debt);
+                if total_backing(vault) >= required_collateral(obligations, threshold) {
+                    cancel_kick_bond_to_lp(
+                        vault,
+                        auction,
+                        ctx.accounts.bond_escrow.as_ref(),
+                        &ctx.accounts.collateral_mint.to_account_info(),
+                        &ctx.accounts.vault_collateral_escrow.to_account_info(),
+                        &ctx.accounts.collateral_token_program,
+                    )?;
+                }
+            }
+        }
+    }
     msg!(
         "Deposited {} collateral into vault {}",
         amount,
-        ctx.accounts.lp.key()
+        vault.lp_address
     );
     Ok(())
 }
 
-/// Shared GRACE-cancel: if the vault has an active auction still in GRACE,
-/// cancel it and pay the kicker's bond into vault equity. The auction account
-/// and bond escrow are optional — when absent and a kick is in grace, the
-/// deposit/repay proceeds without cancelling (caller loses the cancel, not
-/// the deposit). Mirrors EVM _cancelKickBondToLP.
-pub fn cancel_kick_in_grace<'a>(
+/// Shared GRACE-cancel. If the vault has an active auction still in GRACE,
+/// cancel it and transfer the kicker's collateral bond into vault equity.
+pub fn cancel_kick_in_grace<'info>(
     vault: &mut Vault,
-    auction: Option<&mut Box<Account<'a, Auction>>>,
-    bond_escrow: Option<&AccountInfo<'a>>,
-    vault_collateral_escrow: &AccountInfo<'a>,
-    system_program: &Program<'a, System>,
+    auction: Option<&mut Box<Account<'info, Auction>>>,
+    bond_escrow: Option<&AccountInfo<'info>>,
+    collateral_mint: &AccountInfo<'info>,
+    vault_collateral_escrow: &AccountInfo<'info>,
+    collateral_token_program: &Program<'info, Token>,
 ) -> Result<()> {
     if !vault.kick_active {
         return Ok(());
@@ -128,43 +207,42 @@ pub fn cancel_kick_in_grace<'a>(
     if !auction.active || kick_phase(auction) != KickPhase::Grace {
         return Ok(());
     }
-    cancel_kick_bond_to_lp(vault, auction, bond_escrow, vault_collateral_escrow, system_program)
+    cancel_kick_bond_to_lp(
+        vault,
+        auction,
+        bond_escrow,
+        collateral_mint,
+        vault_collateral_escrow,
+        collateral_token_program,
+    )
 }
 
-/// Cancel an active auction and pay the kicker's bond into vault equity —
-/// phase-agnostic (callers enforce their own phase rules). EVM
-/// _cancelKickBondToLP parity.
-pub fn cancel_kick_bond_to_lp<'a>(
+/// Phase-agnostic kick cancellation; callers enforce phase rules. The auction
+/// PDA is the bond token account authority and signs the transfer.
+pub fn cancel_kick_bond_to_lp<'info>(
     vault: &mut Vault,
-    auction: &mut Box<Account<'a, Auction>>,
-    bond_escrow: Option<&AccountInfo<'a>>,
-    vault_collateral_escrow: &AccountInfo<'a>,
-    system_program: &Program<'a, System>,
+    auction: &mut Box<Account<'info, Auction>>,
+    bond_escrow: Option<&AccountInfo<'info>>,
+    collateral_mint: &AccountInfo<'info>,
+    vault_collateral_escrow: &AccountInfo<'info>,
+    collateral_token_program: &Program<'info, Token>,
 ) -> Result<()> {
     let bond_escrow = bond_escrow.ok_or(WrapSynthError::InvalidValue)?;
-
-    // Bond → LP: move the lamports into the vault escrow and credit equity.
     let bond = auction.bond;
     if bond > 0 {
         let vault_key = auction.vault;
-        let (escrow_pda, bump) = Pubkey::find_program_address(
-            &[AUCTION_BOND_SEED, vault_key.as_ref()],
-            &crate::ID,
-        );
-        require!(bond_escrow.key() == escrow_pda, WrapSynthError::InvalidValue);
-        let seeds: &[&[u8]] = &[AUCTION_BOND_SEED, vault_key.as_ref(), &[bump]];
-        invoke_signed(
-            &system_instruction::transfer(
-                &bond_escrow.key(),
-                &vault_collateral_escrow.key(),
-                bond,
-            ),
-            &[
-                bond_escrow.clone(),
-                vault_collateral_escrow.clone(),
-                system_program.to_account_info(),
-            ],
-            &[seeds],
+        let seeds: &[&[u8]] = &[AUCTION_SEED, vault_key.as_ref(), &[auction.bump]];
+        // The authority account is the auction account itself; callers include it
+        // as the same object behind this mutable borrow, so use its AccountInfo.
+        transfer_collateral_signed(
+            collateral_token_program,
+            bond_escrow,
+            collateral_mint,
+            vault_collateral_escrow,
+            &auction.to_account_info(),
+            seeds,
+            bond,
+            COLLATERAL_TOKEN_DECIMALS,
         )?;
         vault.collateral_amount = vault
             .collateral_amount
@@ -172,21 +250,21 @@ pub fn cancel_kick_bond_to_lp<'a>(
             .ok_or(WrapSynthError::MathOverflow)?;
     }
 
-    // Close out the auction record in place (the account persists; a fresh
-    // kick re-arms it via init_if_needed).
     auction.active = false;
     auction.kicker = Pubkey::default();
     auction.bond = 0;
     auction.offered_collateral = 0;
     auction.auction_opened = false;
-
     vault.last_kick_resolved = Clock::get()?.unix_timestamp;
     vault.kick_active = false;
-    msg!("Kick cancelled by LP action (bond -> LP): {}", vault.lp_address);
+    msg!(
+        "Kick cancelled by LP action (bond -> LP): {}",
+        vault.lp_address
+    );
     Ok(())
 }
 
-/// Current kick phase from wall-clock (EVM _kickPhase parity, slots → seconds).
+/// Current kick phase from wall-clock.
 pub fn kick_phase(auction: &Auction) -> KickPhase {
     let now = Clock::get().map(|c| c.unix_timestamp).unwrap_or(0);
     if now < auction.kick_time + KICK_GRACE_SECONDS {
@@ -201,7 +279,7 @@ pub fn kick_phase(auction: &Auction) -> KickPhase {
     KickPhase::Ended
 }
 
-/// The vault PDA key for a Vault account (seeds = [VAULT_SEED, lp_address]).
+/// Canonical vault PDA key.
 pub fn vault_key_for(vault: &Vault) -> Pubkey {
     Pubkey::find_program_address(&[VAULT_SEED, vault.lp_address.as_ref()], &crate::ID).0
 }
@@ -210,78 +288,67 @@ pub fn vault_key_for(vault: &Vault) -> Pubkey {
 
 pub fn withdraw_collateral(ctx: Context<WithdrawCollateral>, amount: u64) -> Result<()> {
     require!(amount > 0, WrapSynthError::ZeroAmount);
-
+    let vault_authority_info = ctx.accounts.vault.to_account_info();
     let vault = &mut ctx.accounts.vault;
     require!(vault.active, WrapSynthError::VaultNotActive);
-    // Blocked while a kick is active or the vault is frozen (EVM vaultNotBlocked).
     require!(!vault.kick_active, WrapSynthError::KickActive);
     require!(!vault.frozen, WrapSynthError::VaultFrozen);
-    // Block withdrawals while READY mints are pending — the par lock must stay
-    // reserved until the mint is finalized or cancelled (EVM parity).
     require!(
         vault.pending_mint_count == 0,
         WrapSynthError::PendingMintLock
     );
+    require!(
+        free_collateral(vault) >= amount,
+        WrapSynthError::InsufficientCollateral
+    );
 
-    // Cannot withdraw locked collateral
-    let available = vault
-        .collateral_amount
-        .checked_sub(vault.locked_collateral)
-        .ok_or(WrapSynthError::InsufficientCollateral)?;
-    require!(available >= amount, WrapSynthError::InsufficientCollateral);
-
-    // Post-withdrawal the vault must still cover debt+pendingDebt at its own
-    // declared threshold (EVM _coverageOk parity — no price read).
     let global = &ctx.accounts.global_state.load()?;
-    let actual_debt =
-        get_actual_debt(vault.normalized_debt, global.global_debt_index);
-    let total_obligations = actual_debt.saturating_add(vault.pending_debt);
-
+    let obligations = get_actual_debt(vault.normalized_debt, global.global_debt_index)
+        .saturating_add(vault.pending_debt);
+    let threshold = coverage_threshold(&mut ctx.accounts.market_pool, vault)?;
     let new_collateral = vault.collateral_amount - amount;
-    if total_obligations > 0 {
+    if obligations > 0 {
         let free_after = new_collateral.saturating_sub(vault.locked_collateral);
+        let backing_after = free_after.saturating_add(vault.deployed_collateral);
+        let required = required_collateral(obligations, threshold);
         require!(
-            free_after >= required_lamports(total_obligations, vault.threshold_lamports_per_wsxmr),
+            backing_after >= required,
             WrapSynthError::InsufficientCollateral
         );
+        if vault.deployed_collateral > 0 {
+            let min_idle = (required as u128).saturating_mul(MIN_IDLE_REDEMPTION_BPS as u128)
+                / BPS_DENOMINATOR as u128;
+            require!(
+                free_after as u128 >= min_idle,
+                WrapSynthError::InsufficientLPBuffer
+            );
+        }
     }
 
     vault.collateral_amount = new_collateral;
-
-    // Transfer SOL from the vault collateral escrow PDA to the LP
-    let lp_key = vault.lp_address;
-    let vault_key = ctx.accounts.vault.key();
-    let escrow_bump = ctx.bumps.vault_collateral_escrow;
-    let seeds: &[&[u8]] = &[VAULT_COLLATERAL_SEED, vault_key.as_ref(), &[escrow_bump]];
-    invoke_signed(
-        &system_instruction::transfer(
-            &ctx.accounts.vault_collateral_escrow.key(),
-            &ctx.accounts.lp.key(),
-            amount,
-        ),
-        &[
-            ctx.accounts.vault_collateral_escrow.to_account_info(),
-            ctx.accounts.lp.to_account_info(),
-            ctx.accounts.system_program.to_account_info(),
-        ],
-        &[seeds],
+    let seeds: &[&[u8]] = &[VAULT_SEED, vault.lp_address.as_ref(), &[vault.bump]];
+    transfer_collateral_signed(
+        &ctx.accounts.collateral_token_program,
+        &ctx.accounts.vault_collateral_escrow.to_account_info(),
+        &ctx.accounts.collateral_mint.to_account_info(),
+        &ctx.accounts.lp_collateral_ata.to_account_info(),
+        &vault_authority_info,
+        seeds,
+        amount,
+        ctx.accounts.collateral_mint.decimals,
     )?;
-
-    msg!("Withdrew {} lamports from vault {}", amount, lp_key);
+    msg!(
+        "Withdrew {} collateral from vault {}",
+        amount,
+        vault.lp_address
+    );
     Ok(())
 }
 
 // ─── repay_debt ──────────────────────────────────────────────────────────────
-// LP burns wsXMR to retire vault debt. Kick interaction (EVM repayDebt parity):
-//   - GRACE: any repay cancels the kick (liveness proven); bond → LP.
-//   - OPEN_DELAY / ACTIVE / ENDED-unresolved: only a repay covering the FULL
-//     actual debt cancels; partial repays revert.
-//   - FROZEN (no active kick): repays allowed; reaching zero debt unfreezes.
-// Pass the vault's auction + bond-escrow accounts when a kick is active.
 
 pub fn repay_debt(ctx: Context<RepayDebt>, wsxmr_amount: u64) -> Result<()> {
     require!(wsxmr_amount > 0, WrapSynthError::ZeroAmount);
-
     let vault = &mut ctx.accounts.vault;
     require!(vault.active, WrapSynthError::VaultNotActive);
 
@@ -289,12 +356,10 @@ pub fn repay_debt(ctx: Context<RepayDebt>, wsxmr_amount: u64) -> Result<()> {
     let debt = get_actual_debt(vault.normalized_debt, global_debt_index);
     require!(debt > 0, WrapSynthError::InsufficientDebt);
 
-    if vault.kick_active {
-        require!(
-            ctx.accounts.auction.is_some(),
-            WrapSynthError::InvalidValue
-        );
-        let auction = ctx.accounts.auction.as_mut().unwrap();
+    let had_active_kick = vault.kick_active;
+    if had_active_kick {
+        require!(ctx.accounts.auction.is_some(), WrapSynthError::InvalidValue);
+        let auction = ctx.accounts.auction.as_ref().unwrap();
         require!(auction.active, WrapSynthError::NoActiveKick);
         require!(
             auction.vault == vault_key_for(vault),
@@ -304,18 +369,13 @@ pub fn repay_debt(ctx: Context<RepayDebt>, wsxmr_amount: u64) -> Result<()> {
             ctx.accounts.vault_collateral_escrow.is_some(),
             WrapSynthError::InvalidValue
         );
+        require!(
+            ctx.accounts.collateral_mint.is_some(),
+            WrapSynthError::InvalidValue
+        );
         if kick_phase(auction) != KickPhase::Grace {
-            // Post-grace rescue: full debt only, cancels the auction outright.
             require!(wsxmr_amount == debt, WrapSynthError::InsufficientDebt);
         }
-        let escrow = ctx.accounts.vault_collateral_escrow.as_ref().unwrap();
-        cancel_kick_bond_to_lp(
-            vault,
-            auction,
-            ctx.accounts.bond_escrow.as_ref(),
-            escrow,
-            &ctx.accounts.system_program,
-        )?;
     }
 
     let repay_amount = wsxmr_amount.min(debt);
@@ -343,26 +403,53 @@ pub fn repay_debt(ctx: Context<RepayDebt>, wsxmr_amount: u64) -> Result<()> {
     let global = &mut ctx.accounts.global_state.load_mut()?;
     global.global_total_debt = global.global_total_debt.saturating_sub(repay_amount);
 
-    // A debt-free frozen vault is trivially solvent — unfreeze.
+    // Repay cancels a kick only when the post-repay vault is objectively
+    // covered. Full repayment trivially satisfies this; partial GRACE repayment
+    // can still cancel if enough collateral backing remains.
+    if had_active_kick {
+        let threshold = coverage_threshold(&mut ctx.accounts.market_pool, vault)?;
+        let post_debt = get_actual_debt(vault.normalized_debt, global_debt_index);
+        let obligations = post_debt.saturating_add(vault.pending_debt);
+        if total_backing(vault) >= required_collateral(obligations, threshold) {
+            let auction = ctx.accounts.auction.as_mut().unwrap();
+            cancel_kick_bond_to_lp(
+                vault,
+                auction,
+                ctx.accounts.bond_escrow.as_ref(),
+                &ctx.accounts
+                    .collateral_mint
+                    .as_ref()
+                    .unwrap()
+                    .to_account_info(),
+                &ctx.accounts
+                    .vault_collateral_escrow
+                    .as_ref()
+                    .unwrap()
+                    .to_account_info(),
+                &ctx.accounts.collateral_token_program.as_ref().unwrap(),
+            )?;
+        }
+    }
+
     if vault.frozen && vault.normalized_debt == 0 {
         vault.frozen = false;
     }
-
-    msg!("Debt repaid on vault {}: {}", vault.lp_address, repay_amount);
+    msg!(
+        "Debt repaid on vault {}: {}",
+        vault.lp_address,
+        repay_amount
+    );
     Ok(())
 }
 
-// ─── Threshold setters ───────────────────────────────────────────────────────
-// Blocked while a kick is active or the vault is frozen — the threshold is
-// the par-settlement rate in-flight requests snapshot, so it must be stable
-// through a dispute (EVM vaultNotBlocked parity).
+// ─── configuration ───────────────────────────────────────────────────────────
 
 pub fn set_threshold(ctx: Context<UpdateVaultConfig>, threshold: u128) -> Result<()> {
     let vault = &mut ctx.accounts.vault;
     require!(!vault.kick_active, WrapSynthError::KickActive);
     require!(!vault.frozen, WrapSynthError::VaultFrozen);
     require!(
-        threshold >= MIN_THRESHOLD_LAMPORTS,
+        threshold >= MIN_THRESHOLD_COLLATERAL,
         WrapSynthError::BelowMinThreshold
     );
     vault.threshold_lamports_per_wsxmr = threshold;
@@ -376,8 +463,6 @@ pub fn set_max_mint_wsxmr(ctx: Context<UpdateVaultConfig>, max_wsxmr: u64) -> Re
     vault.max_mint_wsxmr = max_wsxmr;
     Ok(())
 }
-
-// ─── LP configuration setters ────────────────────────────────────────────────
 
 pub fn set_mint_griefing_deposit(ctx: Context<UpdateVaultConfig>, deposit: u64) -> Result<()> {
     ctx.accounts.vault.mint_griefing_deposit = deposit;
@@ -421,17 +506,6 @@ pub fn set_burn_timeout(ctx: Context<UpdateVaultConfig>, seconds: i64) -> Result
     Ok(())
 }
 
-pub fn set_minter_whitelist(
-    ctx: Context<UpdateVaultConfig>,
-    minter: Pubkey,
-    whitelisted: bool,
-) -> Result<()> {
-    require!(minter != Pubkey::default(), WrapSynthError::ZeroAddress);
-    set_minter_whitelist_internal(&mut ctx.accounts.vault, minter, whitelisted)?;
-    msg!("Minter whitelist updated: {} → {}", minter, whitelisted);
-    Ok(())
-}
-
 fn set_minter_whitelist_internal(
     vault: &mut Vault,
     minter: Pubkey,
@@ -445,7 +519,6 @@ fn set_minter_whitelist_internal(
             break;
         }
     }
-
     if whitelisted {
         if idx.is_none() {
             require!(
@@ -456,7 +529,6 @@ fn set_minter_whitelist_internal(
             vault.whitelisted_minter_count = (count + 1) as u32;
         }
     } else if let Some(i) = idx {
-        // Swap-remove
         let last = count - 1;
         if i != last {
             vault.whitelisted_minters[i] = vault.whitelisted_minters[last];
@@ -465,6 +537,15 @@ fn set_minter_whitelist_internal(
         vault.whitelisted_minter_count = last as u32;
     }
     Ok(())
+}
+
+pub fn set_minter_whitelist(
+    ctx: Context<UpdateVaultConfig>,
+    minter: Pubkey,
+    whitelisted: bool,
+) -> Result<()> {
+    require!(minter != Pubkey::default(), WrapSynthError::ZeroAddress);
+    set_minter_whitelist_internal(&mut ctx.accounts.vault, minter, whitelisted)
 }
 
 pub fn batch_set_minter_whitelist(
@@ -485,7 +566,7 @@ pub fn deactivate_vault(ctx: Context<DeactivateVault>) -> Result<()> {
     require!(!vault.kick_active, WrapSynthError::KickActive);
     require!(vault.normalized_debt == 0, WrapSynthError::InsufficientDebt);
     require!(
-        vault.collateral_amount == 0,
+        vault.collateral_amount == 0 && vault.deployed_collateral == 0,
         WrapSynthError::InsufficientCollateral
     );
     require!(
@@ -493,48 +574,6 @@ pub fn deactivate_vault(ctx: Context<DeactivateVault>) -> Result<()> {
         WrapSynthError::UnresolvedBurns
     );
     vault.active = false;
-    msg!("Vault deactivated: {}", ctx.accounts.lp.key());
-    Ok(())
-}
-
-// ─── Internal: slash collateral to the program pool ─────────────────────────
-
-/// Physically move slashed collateral (lamports) from a vault escrow to the
-/// program collateral pool escrow. Called at credit time whenever collateral
-/// is owed to a PendingReturns account so the pool is always fully backed.
-/// The vault escrow PDA signs the system transfer with its own seeds.
-pub fn slash_to_pool<'a>(
-    vault: &Vault,
-    vault_collateral_escrow: &AccountInfo<'a>,
-    collateral_escrow: &AccountInfo<'a>,
-    system_program: &AccountInfo<'a>,
-    amount: u64,
-) -> Result<()> {
-    if amount == 0 {
-        return Ok(());
-    }
-    let (vault_pda, _) = Pubkey::find_program_address(
-        &[VAULT_SEED, vault.lp_address.as_ref()],
-        &crate::ID,
-    );
-    let (_, escrow_bump) = Pubkey::find_program_address(
-        &[VAULT_COLLATERAL_SEED, vault_pda.as_ref()],
-        &crate::ID,
-    );
-    let seeds: &[&[u8]] = &[VAULT_COLLATERAL_SEED, vault_pda.as_ref(), &[escrow_bump]];
-    invoke_signed(
-        &system_instruction::transfer(
-            &vault_collateral_escrow.key(),
-            &collateral_escrow.key(),
-            amount,
-        ),
-        &[
-            vault_collateral_escrow.clone(),
-            collateral_escrow.clone(),
-            system_program.clone(),
-        ],
-        &[seeds],
-    )?;
     Ok(())
 }
 
@@ -544,23 +583,22 @@ pub fn slash_to_pool<'a>(
 pub struct CreateVault<'info> {
     #[account(mut)]
     pub lp: Signer<'info>,
-
+    #[account(init, payer = lp, space = Vault::LEN, seeds = [VAULT_SEED, lp.key().as_ref()], bump)]
+    pub vault: Box<Account<'info, Vault>>,
+    #[account(seeds = [GLOBAL_STATE_SEED], bump)]
+    pub global_state: AccountLoader<'info, GlobalState>,
+    pub collateral_mint: Box<Account<'info, CollateralMint>>,
     #[account(
         init,
         payer = lp,
-        space = Vault::LEN,
-        seeds = [VAULT_SEED, lp.key().as_ref()],
+        seeds = [VAULT_COLLATERAL_SEED, vault.key().as_ref()],
         bump,
+        token::mint = collateral_mint,
+        token::authority = vault,
+        token::token_program = collateral_token_program,
     )]
-    pub vault: Box<Account<'info, Vault>>,
-
-    #[account(
-        mut,
-        seeds = [GLOBAL_STATE_SEED],
-        bump,
-    )]
-    pub global_state: AccountLoader<'info, GlobalState>,
-
+    pub vault_collateral_escrow: Box<Account<'info, CollateralTokenAccount>>,
+    pub collateral_token_program: Program<'info, Token>,
     pub system_program: Program<'info, System>,
 }
 
@@ -568,147 +606,77 @@ pub struct CreateVault<'info> {
 pub struct DepositCollateral<'info> {
     #[account(mut)]
     pub lp: Signer<'info>,
-
-    #[account(
-        mut,
-        seeds = [VAULT_SEED, lp.key().as_ref()],
-        bump = vault.bump,
-        constraint = vault.lp_address == lp.key() @ WrapSynthError::Unauthorized,
-    )]
+    #[account(mut, seeds = [VAULT_SEED, lp.key().as_ref()], bump = vault.bump, constraint = vault.lp_address == lp.key() @ WrapSynthError::Unauthorized)]
     pub vault: Box<Account<'info, Vault>>,
-
-    #[account(
-        mut,
-        seeds = [GLOBAL_STATE_SEED],
-        bump,
-    )]
+    #[account(seeds = [GLOBAL_STATE_SEED], bump)]
     pub global_state: AccountLoader<'info, GlobalState>,
 
-    /// CHECK: lamport-only vault collateral escrow PDA — validated by seeds
-    #[account(
-        mut,
-        seeds = [VAULT_COLLATERAL_SEED, vault.key().as_ref()],
-        bump,
-    )]
-    pub vault_collateral_escrow: AccountInfo<'info>,
-
-    /// Optional auction record — pass the vault's auction PDA when a kick is
-    /// active so a GRACE-phase kick is cancelled by this deposit.
-    #[account(
-        mut,
-        seeds = [AUCTION_SEED, vault.key().as_ref()],
-        bump = auction.bump,
-    )]
+    #[account(mut, seeds = [MARKET_POOL_SEED], bump = market_pool.bump)]
+    pub market_pool: Box<Account<'info, crate::state::MarketPool>>,
+    pub collateral_mint: Box<Account<'info, CollateralMint>>,
+    #[account(mut, constraint = lp_collateral_ata.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount, constraint = lp_collateral_ata.owner == lp.key() @ WrapSynthError::Unauthorized)]
+    pub lp_collateral_ata: Box<Account<'info, CollateralTokenAccount>>,
+    #[account(mut, seeds = [VAULT_COLLATERAL_SEED, vault.key().as_ref()], bump, constraint = vault_collateral_escrow.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount, constraint = vault_collateral_escrow.owner == vault.key() @ WrapSynthError::InvalidCollateralAccount)]
+    pub vault_collateral_escrow: Box<Account<'info, CollateralTokenAccount>>,
+    #[account(mut, seeds = [AUCTION_SEED, vault.key().as_ref()], bump = auction.bump)]
     pub auction: Option<Box<Account<'info, Auction>>>,
-
-    /// CHECK: optional lamport bond-escrow PDA — required when auction is passed
-    #[account(
-        mut,
-        seeds = [AUCTION_BOND_SEED, vault.key().as_ref()],
-        bump,
-    )]
+    /// CHECK: optional auction bond token account — validated by seeds and by token constraints when passed
+    #[account(mut, seeds = [AUCTION_BOND_SEED, vault.key().as_ref()], bump)]
     pub bond_escrow: Option<AccountInfo<'info>>,
-
-    pub system_program: Program<'info, System>,
+    pub collateral_token_program: Program<'info, Token>,
 }
 
 #[derive(Accounts)]
 pub struct WithdrawCollateral<'info> {
     #[account(mut)]
     pub lp: Signer<'info>,
-
-    #[account(
-        mut,
-        seeds = [VAULT_SEED, lp.key().as_ref()],
-        bump = vault.bump,
-        constraint = vault.lp_address == lp.key() @ WrapSynthError::Unauthorized,
-    )]
+    #[account(mut, seeds = [VAULT_SEED, lp.key().as_ref()], bump = vault.bump, constraint = vault.lp_address == lp.key() @ WrapSynthError::Unauthorized)]
     pub vault: Box<Account<'info, Vault>>,
-
-    #[account(
-        mut,
-        seeds = [GLOBAL_STATE_SEED],
-        bump,
-    )]
+    #[account(seeds = [GLOBAL_STATE_SEED], bump)]
     pub global_state: AccountLoader<'info, GlobalState>,
 
-    /// CHECK: lamport-only vault collateral escrow PDA — validated by seeds
-    #[account(
-        mut,
-        seeds = [VAULT_COLLATERAL_SEED, vault.key().as_ref()],
-        bump,
-    )]
-    pub vault_collateral_escrow: AccountInfo<'info>,
-
-    pub system_program: Program<'info, System>,
+    #[account(mut, seeds = [MARKET_POOL_SEED], bump = market_pool.bump)]
+    pub market_pool: Box<Account<'info, crate::state::MarketPool>>,
+    pub collateral_mint: Box<Account<'info, CollateralMint>>,
+    #[account(mut, constraint = lp_collateral_ata.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount, constraint = lp_collateral_ata.owner == lp.key() @ WrapSynthError::Unauthorized)]
+    pub lp_collateral_ata: Box<Account<'info, CollateralTokenAccount>>,
+    #[account(mut, seeds = [VAULT_COLLATERAL_SEED, vault.key().as_ref()], bump, constraint = vault_collateral_escrow.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount, constraint = vault_collateral_escrow.owner == vault.key() @ WrapSynthError::InvalidCollateralAccount)]
+    pub vault_collateral_escrow: Box<Account<'info, CollateralTokenAccount>>,
+    pub collateral_token_program: Program<'info, Token>,
 }
 
 #[derive(Accounts)]
 pub struct RepayDebt<'info> {
     #[account(mut)]
     pub lp: Signer<'info>,
-
-    #[account(
-        mut,
-        seeds = [VAULT_SEED, lp.key().as_ref()],
-        bump = vault.bump,
-        constraint = vault.lp_address == lp.key() @ WrapSynthError::Unauthorized,
-    )]
+    #[account(mut, seeds = [VAULT_SEED, lp.key().as_ref()], bump = vault.bump, constraint = vault.lp_address == lp.key() @ WrapSynthError::Unauthorized)]
     pub vault: Box<Account<'info, Vault>>,
-
-    #[account(
-        mut,
-        seeds = [GLOBAL_STATE_SEED],
-        bump,
-    )]
+    #[account(mut, seeds = [GLOBAL_STATE_SEED], bump)]
     pub global_state: AccountLoader<'info, GlobalState>,
 
+    #[account(mut, seeds = [MARKET_POOL_SEED], bump = market_pool.bump)]
+    pub market_pool: Box<Account<'info, crate::state::MarketPool>>,
     #[account(mut)]
-    pub wsxmr_mint: InterfaceAccount<'info, Mint>,
-
-    #[account(mut)]
-    pub lp_wsxmr_ata: InterfaceAccount<'info, TokenAccount>,
-
-    /// Optional auction record — pass when a kick is active (GRACE cancel or
-    /// full-debt post-grace rescue).
-    #[account(
-        mut,
-        seeds = [AUCTION_SEED, vault.key().as_ref()],
-        bump = auction.bump,
-    )]
+    pub wsxmr_mint: Box<InterfaceAccount<'info, Mint>>,
+    #[account(mut, constraint = lp_wsxmr_ata.owner == lp.key() @ WrapSynthError::Unauthorized)]
+    pub lp_wsxmr_ata: Box<InterfaceAccount<'info, TokenAccount>>,
+    #[account(mut, seeds = [AUCTION_SEED, vault.key().as_ref()], bump = auction.bump)]
     pub auction: Option<Box<Account<'info, Auction>>>,
-
-    /// CHECK: optional lamport bond-escrow PDA — required when auction is passed
-    #[account(
-        mut,
-        seeds = [AUCTION_BOND_SEED, vault.key().as_ref()],
-        bump,
-    )]
+    /// CHECK: optional bond token escrow validated by seeds when passed
+    #[account(mut, seeds = [AUCTION_BOND_SEED, vault.key().as_ref()], bump)]
     pub bond_escrow: Option<AccountInfo<'info>>,
-
-    /// CHECK: lamport-only vault collateral escrow PDA — required when auction is passed
-    #[account(
-        mut,
-        seeds = [VAULT_COLLATERAL_SEED, vault.key().as_ref()],
-        bump,
-    )]
+    /// CHECK: optional vault collateral token account validated by seeds when passed
+    #[account(mut, seeds = [VAULT_COLLATERAL_SEED, vault.key().as_ref()], bump)]
     pub vault_collateral_escrow: Option<AccountInfo<'info>>,
-
+    pub collateral_mint: Option<Box<Account<'info, CollateralMint>>>,
+    pub collateral_token_program: Option<Program<'info, Token>>,
     pub token_program: Program<'info, Token2022>,
-    pub system_program: Program<'info, System>,
 }
 
 #[derive(Accounts)]
 pub struct UpdateVaultConfig<'info> {
     pub lp: Signer<'info>,
-
-    #[account(
-        mut,
-        seeds = [VAULT_SEED, lp.key().as_ref()],
-        bump = vault.bump,
-        constraint = vault.lp_address == lp.key() @ WrapSynthError::Unauthorized,
-        constraint = vault.active @ WrapSynthError::VaultNotActive,
-    )]
+    #[account(mut, seeds = [VAULT_SEED, lp.key().as_ref()], bump = vault.bump, constraint = vault.lp_address == lp.key() @ WrapSynthError::Unauthorized, constraint = vault.active @ WrapSynthError::VaultNotActive)]
     pub vault: Box<Account<'info, Vault>>,
 }
 
@@ -716,19 +684,8 @@ pub struct UpdateVaultConfig<'info> {
 pub struct DeactivateVault<'info> {
     #[account(mut)]
     pub lp: Signer<'info>,
-
-    #[account(
-        mut,
-        seeds = [VAULT_SEED, lp.key().as_ref()],
-        bump = vault.bump,
-        constraint = vault.lp_address == lp.key() @ WrapSynthError::Unauthorized,
-    )]
+    #[account(mut, seeds = [VAULT_SEED, lp.key().as_ref()], bump = vault.bump, constraint = vault.lp_address == lp.key() @ WrapSynthError::Unauthorized)]
     pub vault: Box<Account<'info, Vault>>,
-
-    #[account(
-        mut,
-        seeds = [GLOBAL_STATE_SEED],
-        bump,
-    )]
+    #[account(seeds = [GLOBAL_STATE_SEED], bump)]
     pub global_state: AccountLoader<'info, GlobalState>,
 }

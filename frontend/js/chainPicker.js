@@ -8,7 +8,7 @@
 // it resolves the active chain and populates CONTRACTS from the chain's
 // deployment manifest.
 
-import { CHAINS, setActiveChain, getActiveChain, getActiveChainKey, loadDeployment } from './config.js?v=3.66';
+import { CHAINS, setActiveChain, getActiveChain, getActiveChainKey, loadDeployment, experimentalChainsEnabled } from './config.js?v=3.66';
 import { switchToActiveChain, getUserAddress } from './viemClient.js?v=3.66';
 
 const STORAGE_KEY = 'wrapsynth-active-chain';
@@ -16,7 +16,9 @@ const STORAGE_KEY = 'wrapsynth-active-chain';
 /** Keys of chains that have a deployment manifest served. */
 export async function deployedChains() {
     const out = [];
+    const includeExperimental = experimentalChainsEnabled();
     for (const key of Object.keys(CHAINS)) {
+        if (CHAINS[key].experimental && !includeExperimental) continue;
         if (await loadDeployment(key)) out.push(key);
     }
     return out;

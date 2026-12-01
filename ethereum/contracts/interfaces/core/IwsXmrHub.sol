@@ -65,6 +65,8 @@ interface IwsXmrHub {
     /// @notice Set the liquidity router address (one-time setup)
     /// @param router Address of wsXmrLiquidityRouter
     function setLiquidityRouter(address router) external;
+    function setBootstrapDebtCaps(uint256 globalDebtCap, uint256 vaultDebtCap) external;
+    function pokeOracleSecurity() external;
     
     // ========== FACET OPERATIONS ==========
     

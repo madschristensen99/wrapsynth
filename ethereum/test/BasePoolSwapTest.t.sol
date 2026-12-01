@@ -6,10 +6,13 @@ import {BaseMockTestBase} from "./BaseTestBase.sol";
 import {VaultFacet} from "../contracts/facets/VaultFacet.sol";
 import {CoLPFacet} from "../contracts/facets/CoLPFacet.sol";
 import {MintFacet} from "../contracts/facets/MintFacet.sol";
+import {BurnFacet} from "../contracts/facets/BurnFacet.sol";
+import {wsXmrStorage} from "../contracts/core/wsXmrStorage.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IUniswapV3Pool} from "../contracts/interfaces/external/IUniswapV3Pool.sol";
 import {INonfungiblePositionManager} from "../contracts/interfaces/external/INonfungiblePositionManager.sol";
 import {Ed25519} from "../contracts/Ed25519.sol";
+import {IErrors} from "../contracts/interfaces/IErrors.sol";
 
 /**
  * @title PoolSwapTestBase
@@ -26,14 +29,14 @@ contract PoolSwapTestBase is BaseMockTestBase, IUniswapV3SwapCallbackBase {
     address public swapper;
     address public poolAddr;
 
-    uint256 constant XMR_PRICE = 420 * 1e18;      // ~$420 XMR
+    uint256 constant XMR_PRICE = 420 * 1e18; // ~$420 XMR
     uint256 constant TEST_XMR_PRICE_8DEC = 420_00000000; // $420
 
     // The known-buggy tick from the inverted-price deploy.
     // If the pool is initialized at this tick, the price formula is wrong.
     int24 constant BUGGY_TICK = 170_605;
 
-    uint24 constant POOL_FEE = 500; // PCS V3 0.05% tier — matches the wsXMR/QQQB pool
+    uint24 constant POOL_FEE = 3000; // UniV3 0.3% tier — matches the Base wsXMR/collateral pool
 
     function setUp() public override {
         super.setUp();
@@ -71,7 +74,7 @@ contract PoolSwapTestBase is BaseMockTestBase, IUniswapV3SwapCallbackBase {
 
         // Anti-regression: the buggy inverted-price formula always produces tick ~170,605
         assertTrue(tick != BUGGY_TICK, "Pool has the known-buggy tick (170605) from inverted price formula");
-        
+
         // Validate price is reasonable for the $420 pool-init convention
         // USDe has 18 decimals, wsXMR has 8 decimals
         // When USDe is token0: price = wsXMR/USDe = 1e8 / (xmrPrice * 1e18 / 1e18) = 1/(xmrPrice*1e10)
@@ -79,7 +82,7 @@ contract PoolSwapTestBase is BaseMockTestBase, IUniswapV3SwapCallbackBase {
         // When wsXMR is token0: price = USDe/wsXMR = (xmrPrice * 1e18 / 1e18) / 1e8 = xmrPrice*1e10
         //   tick = log_1.0001(xmrPrice*1e10) ≈ +290676 for $420 XMR
         bool usdeIsToken0 = USDE < address(wsxmr);
-        
+
         if (usdeIsToken0) {
             // USDe is token0, wsXMR is token1
             // Pool price = token1/token0 = wsXMR/USDe
@@ -95,7 +98,7 @@ contract PoolSwapTestBase is BaseMockTestBase, IUniswapV3SwapCallbackBase {
             assertGt(tick, 288000, "Tick too low for $420 XMR (wsXMR is token0)");
             assertLt(tick, 293000, "Tick too high for $420 XMR (wsXMR is token0)");
         }
-        
+
         console.log("Price validation passed - tick is in expected range for $420 XMR");
     }
 
@@ -103,17 +106,15 @@ contract PoolSwapTestBase is BaseMockTestBase, IUniswapV3SwapCallbackBase {
         console.log("Pool address in test:", poolAddr);
         (uint160 sqrtPriceX96, int24 tick,,,,,) = IUniswapV3Pool(poolAddr).slot0();
 
-        (address token0, address token1) = USDE < address(wsxmr)
-            ? (USDE, address(wsxmr))
-            : (address(wsxmr), USDE);
+        (address token0, address token1) = USDE < address(wsxmr) ? (USDE, address(wsxmr)) : (address(wsxmr), USDE);
 
         // Add a wide in-range liquidity position as swapper
-        int24 tickSpacing = 10; // PCS V3 fee-500 uses tick spacing of 10
+        int24 tickSpacing = 60; // UniV3 fee-3000 uses tick spacing of 60
         int24 tickLower = ((tick - 300) / tickSpacing) * tickSpacing;
         int24 tickUpper = ((tick + 300) / tickSpacing) * tickSpacing;
 
         uint256 daiAmount = 50_000 * 1e18; // 50,000 USDe
-        uint256 wsxmrAmount = 100 * 1e8;   // 100 wsXMR
+        uint256 wsxmrAmount = 100 * 1e8; // 100 wsXMR
 
         deal(USDE, swapper, daiAmount);
         deal(address(wsxmr), swapper, wsxmrAmount);
@@ -158,13 +159,14 @@ contract PoolSwapTestBase is BaseMockTestBase, IUniswapV3SwapCallbackBase {
         wsxmr.approve(poolAddr, type(uint256).max);
         IERC20(USDE).approve(poolAddr, type(uint256).max);
 
-        (int256 amount0_1, int256 amount1_1) = IUniswapV3Pool(poolAddr).swap(
-            address(this),
-            wsxmrIsToken0, // zeroForOne = true means token0 -> token1
-            amountSpecified1,
-            wsxmrIsToken0 ? minSqrt : maxSqrt,
-            ""
-        );
+        (int256 amount0_1, int256 amount1_1) = IUniswapV3Pool(poolAddr)
+            .swap(
+                address(this),
+                wsxmrIsToken0, // zeroForOne = true means token0 -> token1
+                amountSpecified1,
+                wsxmrIsToken0 ? minSqrt : maxSqrt,
+                ""
+            );
 
         uint256 sdaiReceived1 = wsxmrIsToken0 ? uint256(-amount1_1) : uint256(-amount0_1);
         assertGt(sdaiReceived1, 0, "Swap 1 received zero USDe");
@@ -173,13 +175,14 @@ contract PoolSwapTestBase is BaseMockTestBase, IUniswapV3SwapCallbackBase {
         // ---- Swap 2: USDe -> wsXMR (direct via test contract callback) ----
         int256 amountSpecified2 = 20 * 1e18; // exact input of 20 USDe
 
-        (int256 amount0_2, int256 amount1_2) = IUniswapV3Pool(poolAddr).swap(
-            address(this),
-            !wsxmrIsToken0, // zeroForOne = false means token1 -> token0
-            amountSpecified2,
-            wsxmrIsToken0 ? maxSqrt : minSqrt,
-            ""
-        );
+        (int256 amount0_2, int256 amount1_2) = IUniswapV3Pool(poolAddr)
+            .swap(
+                address(this),
+                !wsxmrIsToken0, // zeroForOne = false means token1 -> token0
+                amountSpecified2,
+                wsxmrIsToken0 ? maxSqrt : minSqrt,
+                ""
+            );
 
         uint256 wsxmrReceived = wsxmrIsToken0 ? uint256(-amount0_2) : uint256(-amount1_2);
         assertGt(wsxmrReceived, 0, "Swap 2 received zero wsXMR");
@@ -210,7 +213,9 @@ contract PoolSwapTestBase is BaseMockTestBase, IUniswapV3SwapCallbackBase {
         bytes32 testSecret = bytes32(uint256(0xabcdef));
         (uint256 px, uint256 py) = Ed25519.scalarMultBase(uint256(testSecret));
         bytes32 commitment = keccak256(abi.encodePacked(px, py));
-        MintFacet(address(hub)).initiateMint{value: 0.001 ether}(lp, user, 20000000000, commitment, bytes32(uint256(0xdeadbeef)));
+        MintFacet(address(hub)).initiateMint{value: 0.001 ether}(
+            lp, user, 20000000000, commitment, bytes32(uint256(0xdeadbeef))
+        );
         vm.stopPrank();
 
         // Get the actual mint request ID from hub
@@ -231,22 +236,19 @@ contract PoolSwapTestBase is BaseMockTestBase, IUniswapV3SwapCallbackBase {
         // 3. User opens Co-LP position
         uint256 wsxmrBalance = wsxmr.balanceOf(user);
         uint256 wsxmrToDeposit = wsxmrBalance / 2;
-
         vm.prank(user);
         wsxmr.approve(address(hub), type(uint256).max);
-
-        vm.prank(user);
-        uint256 tokenId = CoLPFacet(address(hub)).userOpenCoLP(lp, wsxmrToDeposit, 1e18, block.timestamp + 1 hours);
+        uint256 tokenId = _openUserCoLP(wsxmrToDeposit, 1e18, block.timestamp + 1 hours);
         assertTrue(tokenId > 0, "Co-LP should return valid tokenId");
 
         console.log("Co-LP created, tokenId:", tokenId);
         console.log("Pool liquidity after Co-LP:", IUniswapV3Pool(poolAddr).liquidity());
 
         // CRITICAL: Verify position is in-range (catches inverted price formula bug)
-        (, , , , , int24 tickLower, int24 tickUpper, uint128 liquidity, , , , ) =
+        (,,,,, int24 tickLower, int24 tickUpper, uint128 liquidity,,,,) =
             INonfungiblePositionManager(HYPERSWAP_NFPM).positions(tokenId);
-        (, int24 currentTick, , , , , ) = IUniswapV3Pool(poolAddr).slot0();
-        
+        (, int24 currentTick,,,,,) = IUniswapV3Pool(poolAddr).slot0();
+
         assertTrue(tickLower < currentTick, "Position tickLower must be below current tick");
         assertTrue(currentTick < tickUpper, "Position tickUpper must be above current tick");
         assertGt(liquidity, 0, "Position must have liquidity");
@@ -266,25 +268,15 @@ contract PoolSwapTestBase is BaseMockTestBase, IUniswapV3SwapCallbackBase {
         IERC20(USDE).approve(poolAddr, type(uint256).max);
 
         // Swap 1: wsXMR -> USDe
-        (int256 amount0_1, int256 amount1_1) = IUniswapV3Pool(poolAddr).swap(
-            address(this),
-            wsxmrIsToken0,
-            0.1 * 1e8,
-            wsxmrIsToken0 ? minSqrt : maxSqrt,
-            ""
-        );
+        (int256 amount0_1, int256 amount1_1) = IUniswapV3Pool(poolAddr)
+            .swap(address(this), wsxmrIsToken0, 0.1 * 1e8, wsxmrIsToken0 ? minSqrt : maxSqrt, "");
         uint256 sdaiReceived = wsxmrIsToken0 ? uint256(-amount1_1) : uint256(-amount0_1);
         console.log("Swap 1: 0.1 wsXMR ->", sdaiReceived / 1e18, "USDe");
         assertGt(sdaiReceived, 0, "Swap 1 received zero USDe");
 
         // Swap 2: USDe -> wsXMR
-        (int256 amount0_2, int256 amount1_2) = IUniswapV3Pool(poolAddr).swap(
-            address(this),
-            !wsxmrIsToken0,
-            20 * 1e18,
-            wsxmrIsToken0 ? maxSqrt : minSqrt,
-            ""
-        );
+        (int256 amount0_2, int256 amount1_2) = IUniswapV3Pool(poolAddr)
+            .swap(address(this), !wsxmrIsToken0, 20 * 1e18, wsxmrIsToken0 ? maxSqrt : minSqrt, "");
         uint256 wsxmrReceived = wsxmrIsToken0 ? uint256(-amount0_2) : uint256(-amount1_2);
         console.log("Swap 2: 20 USDe ->", wsxmrReceived / 1e8, "wsXMR");
         assertGt(wsxmrReceived, 0, "Swap 2 received zero wsXMR");
@@ -316,8 +308,7 @@ contract PoolSwapTestBase is BaseMockTestBase, IUniswapV3SwapCallbackBase {
         uint256 wsxmrToDeposit = 1 * 1e8;
         vm.prank(user);
         wsxmr.approve(address(hub), type(uint256).max);
-        vm.prank(user);
-        uint256 tokenId = CoLPFacet(address(hub)).userOpenCoLP(lp, wsxmrToDeposit, 1e18, block.timestamp + 1 hours);
+        uint256 tokenId = _openUserCoLP(wsxmrToDeposit, 1e18, block.timestamp + 1 hours);
         assertTrue(tokenId > 0, "Co-LP should return valid tokenId");
 
         // 4. Trade against the position to generate fees
@@ -359,9 +350,9 @@ contract PoolSwapTestBase is BaseMockTestBase, IUniswapV3SwapCallbackBase {
         VaultFacet(address(hub)).setMinBurnAmount(0);
         VaultFacet(address(hub)).setMintGriefingDeposit(0.001 ether);
 
-        deal(USDE, lp, 2000 ether);
-        IERC20(USDE).approve(address(hub), 2000 ether);
-        VaultFacet(address(hub)).depositCollateral(2000 ether); // covers 5 wsXMR (~$1500) co-LP + buffer
+        deal(USDE, lp, 3000 ether);
+        IERC20(USDE).approve(address(hub), 3000 ether);
+        VaultFacet(address(hub)).depositCollateral(2500 ether); // covers 5 wsXMR (~$2100) value-matched leg + buffer
         vm.stopPrank();
 
         // 2. Give user wsXMR directly (skip mint cycle)
@@ -371,8 +362,7 @@ contract PoolSwapTestBase is BaseMockTestBase, IUniswapV3SwapCallbackBase {
         uint256 wsxmrToDeposit = 5 * 1e8; // 5 wsXMR
         vm.prank(user);
         wsxmr.approve(address(hub), type(uint256).max);
-        vm.prank(user);
-        uint256 tokenId = CoLPFacet(address(hub)).userOpenCoLP(lp, wsxmrToDeposit, 1e18, block.timestamp + 1 hours);
+        uint256 tokenId = _openUserCoLP(wsxmrToDeposit, 1e18, block.timestamp + 1 hours);
         assertTrue(tokenId > 0, "Co-LP should return valid tokenId");
 
         console.log("Co-LP tokenId:", tokenId);
@@ -397,17 +387,265 @@ contract PoolSwapTestBase is BaseMockTestBase, IUniswapV3SwapCallbackBase {
         console.log("Small collateral withdrawal succeeded after Co-LP");
     }
 
+    // ========== TEST 6: On-chain co-LP request/fulfill/cancel invariants ==========
+
+    function test_CoLPRequest_OnChainFulfillmentAndCancel() public {
+        vm.startPrank(lp);
+        VaultFacet(address(hub)).createVault();
+        VaultFacet(address(hub)).setMaxMintWsxmr(0);
+        VaultFacet(address(hub)).setMinBurnAmount(0);
+        VaultFacet(address(hub)).setMintGriefingDeposit(0.001 ether);
+        deal(USDE, lp, 1000 ether);
+        IERC20(USDE).approve(address(hub), 1000 ether);
+        VaultFacet(address(hub)).depositCollateral(500 ether);
+        vm.stopPrank();
+
+        deal(address(wsxmr), user, 3 * 1e8);
+        vm.prank(user);
+        wsxmr.approve(address(hub), type(uint256).max);
+
+        uint256 wsxmrAmount = 1 * 1e8;
+        uint256 deadline = block.timestamp + 1 hours;
+        (, int24 referenceTick,,,,,) = IUniswapV3Pool(poolAddr).slot0();
+        uint256 collateralAmount = CoLPFacet(address(hub)).getCoLPQuoteCollateralAmount(wsxmrAmount, referenceTick);
+
+        vm.prank(user);
+        bytes32 reqId = CoLPFacet(address(hub)).requestCoLP(lp, wsxmrAmount, deadline);
+        assertEq(wsxmr.balanceOf(user), 2 * 1e8, "requestCoLP must escrow user wsXMR");
+
+        // Only the target LP vault may fulfill.
+        vm.prank(user);
+        vm.expectRevert(IErrors.Unauthorized.selector);
+        CoLPFacet(address(hub)).fulfillCoLP(reqId, collateralAmount, referenceTick);
+
+        // Even the LP cannot fulfill with mismatched legs.
+        vm.prank(lp);
+        vm.expectRevert(bytes4(keccak256("InvalidQuoteAmount()")));
+        CoLPFacet(address(hub)).fulfillCoLP(reqId, collateralAmount * 2, referenceTick);
+
+        // Execution spot must remain within ±100 ticks of referenceTick.
+        vm.prank(lp);
+        vm.expectRevert(bytes4(keccak256("SpotPriceDeviation()")));
+        CoLPFacet(address(hub)).fulfillCoLP(reqId, collateralAmount, referenceTick + 201);
+
+        // Valid LP fulfillment opens the position once and cannot be replayed.
+        vm.prank(lp);
+        uint256 tokenId = CoLPFacet(address(hub)).fulfillCoLP(reqId, collateralAmount, referenceTick);
+        assertTrue(tokenId > 0, "valid LP fulfillment should open a position");
+        assertEq(CoLPFacet(address(hub)).getCoLPRequest(reqId).tokenId, tokenId, "request must store tokenId");
+
+        vm.prank(lp);
+        vm.expectRevert(IErrors.InvalidStatus.selector);
+        CoLPFacet(address(hub)).fulfillCoLP(reqId, collateralAmount, referenceTick);
+
+        // User can cancel an unfulfilled request and reclaim escrowed wsXMR immediately.
+        vm.prank(user);
+        bytes32 reqId2 = CoLPFacet(address(hub)).requestCoLP(lp, wsxmrAmount, deadline);
+        assertEq(wsxmr.balanceOf(user), 1 * 1e8, "second requestCoLP escrows wsXMR");
+        vm.prank(user);
+        CoLPFacet(address(hub)).cancelCoLPRequest(reqId2);
+        assertEq(wsxmr.balanceOf(user), 2 * 1e8, "cancelCoLPRequest refunds escrowed wsXMR");
+    }
+
+    // ========== H-1 regression: co-LP collateral cannot back under-par burn insurance ==========
+    function test_BurnLockRequiresSlashableParCollateral_AfterCoLP() public {
+        vm.startPrank(lp);
+        VaultFacet(address(hub)).createVault();
+        VaultFacet(address(hub)).setMaxMintWsxmr(0);
+        VaultFacet(address(hub)).setMinBurnAmount(0);
+        VaultFacet(address(hub)).setMintGriefingDeposit(0.001 ether);
+        VaultFacet(address(hub)).setVaultMarketMetrics(0, 0);
+        VaultFacet(address(hub)).setThreshold(630e18);
+        deal(USDE, lp, 1200 ether);
+        IERC20(USDE).approve(address(hub), 1200 ether);
+        VaultFacet(address(hub)).depositCollateral(1200 ether);
+        vm.stopPrank();
+
+        // Create 1 wsXMR of real vault debt with valid compressed Ed25519 key fixtures.
+        bytes32 mintSecret = bytes32(uint256(0x123456));
+        (uint256 upx, uint256 upy) = Ed25519.scalarMultBase(uint256(mintSecret));
+        bytes32 mintCommitment = keccak256(abi.encodePacked(upx, upy));
+        bytes32 mintUserPub = bytes32(Ed25519.compressPoint(upx, upy));
+        vm.prank(user);
+        bytes32 mintReq = MintFacet(address(hub)).initiateMint{value: 0.001 ether}(
+            lp, user, 1_000_000_000_000, mintCommitment, mintUserPub
+        );
+
+        bytes32 lpSecret = bytes32(uint256(0xcafe01));
+        (uint256 lpx, uint256 lpy) = Ed25519.scalarMultBase(uint256(lpSecret));
+        bytes32 lpPub = bytes32(Ed25519.compressPoint(lpx, lpy));
+        bytes32 lpCommitment = keccak256(abi.encodePacked(lpx, lpy));
+        vm.prank(lp);
+        MintFacet(address(hub)).provideLPKey(mintReq, lpPub, lpPub, lpCommitment);
+        vm.prank(lp);
+        MintFacet(address(hub)).setMintReady(mintReq);
+        vm.prank(user);
+        MintFacet(address(hub)).revealSecret(mintReq, mintSecret);
+        MintFacet(address(hub)).finalizeMint(mintReq);
+        assertEq(wsxmr.balanceOf(user), 1e8, "zero-fee mint should issue 1 wsXMR");
+
+        // A separate co-LP user deploys a large collateral leg while the original
+        // minter retains the full 1 wsXMR debt claim. At the test pool price the
+        // 1.4 wsXMR user leg pairs with ~588 collateral units, so only ~612 of
+        // the vault's 1200 units remain hub-idle after deployment.
+        address colpUser = makeAddr("colpUser");
+        uint256 colpWsxmr = 14e7; // 1.4 wsXMR
+        deal(address(wsxmr), colpUser, colpWsxmr);
+        vm.prank(colpUser);
+        wsxmr.approve(address(hub), type(uint256).max);
+        uint256 deadline = block.timestamp + 1 hours;
+        (, int24 referenceTick,,,,,) = IUniswapV3Pool(poolAddr).slot0();
+        uint256 colpCollateral = CoLPFacet(address(hub)).getCoLPQuoteCollateralAmount(colpWsxmr, referenceTick);
+        vm.prank(colpUser);
+        bytes32 colpReq = CoLPFacet(address(hub)).requestCoLP(lp, colpWsxmr, deadline);
+        vm.prank(lp);
+        uint256 tokenId = CoLPFacet(address(hub)).fulfillCoLP(colpReq, colpCollateral, referenceTick);
+        assertTrue(tokenId > 0, "co-LP should open");
+
+        wsXmrStorage.Vault memory vault = VaultFacet(address(hub)).getVault(lp);
+        uint256 idleCollateral = vault.collateralShares - vault.lockedCollateral;
+        assertGt(vault.deployedCollateral, 0, "test requires deployed co-LP collateral");
+
+        // The co-LP/withdrawal path must preserve both coverage and the 20% idle
+        // redemption floor. With 1 wsXMR debt at threshold 630, required backing is
+        // 630 units and the absolute idle floor is 126 normalized collateral units.
+        uint256 minIdle = (1e8 * 630e18 / 1e8) * 2000 / 10000;
+        assertGt(idleCollateral, minIdle, "test setup should start above the idle floor");
+        vm.prank(lp);
+        vm.expectRevert(IErrors.InsufficientCollateral.selector);
+        VaultFacet(address(hub)).withdrawCollateral(idleCollateral - minIdle + 1);
+
+        // Withdraw only to a level still covered with conservative co-LP credit but
+        // below par redemption value. This isolates the burn-lock rule: hub-idle
+        // collateral is under par even though the vault is not insolvent.
+        uint256 targetIdle = 300e18;
+        assertGt(idleCollateral, targetIdle, "test setup should start above target idle collateral");
+        vm.prank(lp);
+        VaultFacet(address(hub)).withdrawCollateral(idleCollateral - targetIdle);
+
+        vault = VaultFacet(address(hub)).getVault(lp);
+        idleCollateral = vault.collateralShares - vault.lockedCollateral;
+        assertEq(idleCollateral, targetIdle, "withdrawal should stop at the target idle collateral");
+
+        // Burning the full debt is NOT allowed while hub-idle collateral cannot
+        // cover at least par. Deployed co-LP collateral backs solvency but is not
+        // atomically slashable; permitting a partial-par reservation would let the
+        // LP erase its debt while compensating the user only partially.
+        uint256 burnAmount = wsxmr.balanceOf(user);
+        assertEq(burnAmount, 1e8, "minter should still hold the full debt claim");
+        vm.expectRevert(IErrors.InsufficientCollateral.selector);
+        BurnFacet(address(hub)).calculateBurnCollateral(lp, burnAmount);
+
+        bytes32 burnSecret = bytes32(uint256(0xbeef01));
+        (uint256 bpx, uint256 bpy) = Ed25519.scalarMultBase(uint256(burnSecret));
+        bytes32 burnCommitment = keccak256(abi.encodePacked(bpx, bpy));
+        bytes32 burnPub = bytes32(Ed25519.compressPoint(bpx, bpy));
+        vm.prank(user);
+        vm.expectRevert(IErrors.InsufficientCollateral.selector);
+        BurnFacet(address(hub)).requestBurn(burnAmount, lp, user, burnCommitment, burnPub, burnPub);
+
+        // Once the LP adds enough hub-idle collateral to cover par, the same
+        // burn opens and the stored reservation is fully slashable.
+        vm.startPrank(lp);
+        deal(USDE, lp, 600 ether);
+        IERC20(USDE).approve(address(hub), 600 ether);
+        VaultFacet(address(hub)).depositCollateral(600 ether);
+        vm.stopPrank();
+
+        vault = VaultFacet(address(hub)).getVault(lp);
+        idleCollateral = vault.collateralShares - vault.lockedCollateral;
+        (uint256 baseLock, uint256 rewardLock) = BurnFacet(address(hub)).calculateBurnCollateral(lp, burnAmount);
+        uint256 par = (burnAmount * vault.thresholdSharesPerWsxmr) / 1e8;
+        assertGe(baseLock, par, "burn insurance must cover par redemption");
+        assertLe(baseLock + rewardLock, idleCollateral, "burn lock must fit slashable idle collateral");
+
+        vm.prank(user);
+        bytes32 burnId = BurnFacet(address(hub)).requestBurn(burnAmount, lp, user, burnCommitment, burnPub, burnPub);
+        wsXmrStorage.BurnRequest memory burnReq = BurnFacet(address(hub)).getBurnRequest(burnId);
+        assertEq(uint256(burnReq.status), uint256(wsXmrStorage.BurnStatus.REQUESTED), "burn request should open");
+        assertGe(burnReq.lockedCollateral, par, "stored burn reservation must cover par");
+        assertLe(
+            burnReq.lockedCollateral + burnReq.rewardCollateral,
+            idleCollateral,
+            "stored burn reservation must be covered by hub-idle collateral"
+        );
+    }
+
+    // ========== Co-LP concentration cap: per-vault, multi-vault activation path ==========
+    function test_CoLPConcentrationCap_PerVaultAndIndependentVaults() public {
+        vm.startPrank(lp);
+        VaultFacet(address(hub)).createVault();
+        deal(USDE, lp, 500 ether);
+        IERC20(USDE).approve(address(hub), 500 ether);
+        VaultFacet(address(hub)).depositCollateral(500 ether);
+        vm.stopPrank();
+
+        address lp2 = makeAddr("lp2");
+        vm.startPrank(lp2);
+        VaultFacet(address(hub)).createVault();
+        deal(USDE, lp2, 500 ether);
+        IERC20(USDE).approve(address(hub), 500 ether);
+        VaultFacet(address(hub)).depositCollateral(500 ether);
+        vm.stopPrank();
+
+        deal(address(wsxmr), user, 3 * 1e8);
+        vm.prank(user);
+        wsxmr.approve(address(hub), type(uint256).max);
+
+        uint256 wsxmrAmount = 1e7; // 0.1 wsXMR
+        uint256 deadline = block.timestamp + 1 hours;
+        uint256 firstTokenId = _openUserOracleCoLPFor(lp, wsxmrAmount, deadline);
+        assertTrue(firstTokenId > 0, "initial uncapped oracle co-LP should open");
+
+        uint256 tracked = hub.coLPOracleLiquidityByVault(lp);
+        assertGt(tracked, 0, "vault oracle co-LP liquidity must be tracked");
+
+        // Make the first vault's existing liquidity exactly 50% of the activation floor.
+        // Equality is allowed; any additional protocol-mediated co-LP for that vault is not.
+        hub.setEndogenousRiskConfig(address(0), tracked * 2);
+
+        (, int24 referenceTick,,,,,) = IUniswapV3Pool(poolAddr).slot0();
+        uint256 collateralAmount = CoLPFacet(address(hub)).getCoLPQuoteCollateralAmount(wsxmrAmount, referenceTick);
+
+        vm.prank(user);
+        bytes32 cappedReq = CoLPFacet(address(hub)).requestOracleCoLP(lp, wsxmrAmount, deadline);
+        vm.prank(lp);
+        vm.expectRevert(bytes4(keccak256("CoLPConcentrationCap()")));
+        CoLPFacet(address(hub)).fulfillCoLP(cappedReq, collateralAmount, referenceTick);
+        vm.prank(user);
+        CoLPFacet(address(hub)).cancelCoLPRequest(cappedReq);
+
+        // The cap is per vault, not global: a second independently collateralized
+        // vault can supply the other 50% needed for activation.
+        vm.prank(user);
+        bytes32 secondReq = CoLPFacet(address(hub)).requestOracleCoLP(lp2, wsxmrAmount, deadline);
+        vm.prank(lp2);
+        uint256 secondTokenId = CoLPFacet(address(hub)).fulfillCoLP(secondReq, collateralAmount, referenceTick);
+        assertTrue(secondTokenId > 0, "independent vault should be able to supply the other half");
+        assertEq(hub.coLPOracleLiquidityByVault(lp), tracked, "first vault oracle tracking unchanged");
+        assertGt(hub.coLPOracleLiquidityByVault(lp2), 0, "second vault oracle liquidity tracked");
+    }
+
+    function _openUserOracleCoLPFor(address lpVault, uint256 wsxmrAmount, uint256 deadline) internal returns (uint256) {
+        (, int24 referenceTick,,,,,) = IUniswapV3Pool(pool).slot0();
+        uint256 collateralAmount = CoLPFacet(address(hub)).getCoLPQuoteCollateralAmount(wsxmrAmount, referenceTick);
+        vm.prank(user);
+        bytes32 reqId = CoLPFacet(address(hub)).requestOracleCoLP(lpVault, wsxmrAmount, deadline);
+        vm.prank(lpVault);
+        return CoLPFacet(address(hub)).fulfillCoLP(reqId, collateralAmount, referenceTick);
+    }
+
     // Helper to get user's mint requests
     function _getUserMintRequests(address u) internal returns (bytes32[] memory) {
-        (bool success, bytes memory result) = address(hub).call(abi.encodeWithSignature("getUserMintRequests(address)", u));
+        (bool success, bytes memory result) =
+            address(hub).call(abi.encodeWithSignature("getUserMintRequests(address)", u));
         require(success, "hub view call failed");
         return abi.decode(result, (bytes32[]));
     }
 
     function _getPendingReturns(address who, address token) internal returns (uint256) {
-        (bool success, bytes memory result) = address(hub).call(
-            abi.encodeWithSignature("getPendingReturns(address,address)", who, token)
-        );
+        (bool success, bytes memory result) =
+            address(hub).call(abi.encodeWithSignature("getPendingReturns(address,address)", who, token));
         require(success, "hub view call failed");
         return abi.decode(result, (uint256));
     }

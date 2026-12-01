@@ -10,7 +10,6 @@ export const cfg = {
   // derived from this pubkey: [b"vault", lp_pubkey].
   lpKeypairPath: process.env.LP_KEYPAIR || null,
 
-  port: Number(process.env.PORT || 3001),
 
   // devnet-config.json — defaults to the anchor-program deployment config
   devnetConfigPath: process.env.DEVNET_CONFIG || undefined,

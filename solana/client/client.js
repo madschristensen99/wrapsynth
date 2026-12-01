@@ -3,7 +3,7 @@
 // frontend (injected deps) use this surface.
 
 import { PublicKey, SystemProgram } from '@solana/web3.js';
-import { TOKEN_2022_PROGRAM_ID } from '@solana/spl-token';
+import { TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID } from '@solana/spl-token';
 import * as conn_ from './connection.js';
 import * as pdas from './pdas.js';
 import * as accounts from './accounts.js';
@@ -11,7 +11,7 @@ import * as secrets from './secrets.js';
 import { loadConfig, loadIdl, loadKeypair } from './config.js';
 
 export { conn_, pdas, accounts, secrets };
-export { TOKEN_2022_PROGRAM_ID, SystemProgram, PublicKey };
+export { TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID, SystemProgram, PublicKey };
 
 export class WrapSynthClient {
   /**
@@ -45,10 +45,17 @@ export class WrapSynthClient {
   pendingReturns = (owner) => pdas.pendingReturnsPda(owner, this.programId);
   mintRequestPda = (id) => pdas.mintRequestPda(id, this.programId);
   burnRequestPda = (id) => pdas.burnRequestPda(id, this.programId);
+  coLpRequestPda = (id) => pdas.coLpRequestPda(id, this.programId);
+  coLpPositionPda = (vault, user, nonce) => pdas.coLpPositionPda(vault, user, nonce, this.programId);
   get globalState() { return this.cfg.globalState; }
   get wsxmrMint() { return this.cfg.wsxmrMint; }
   get collateralMint() { return this.cfg.collateralMint; }
-  get programCollateralAta() { return this.cfg.programCollateralAta; }
+  get programCollateralVault() { return this.cfg.programCollateralVault; }
+  get programCollateralAta() { return this.cfg.programCollateralVault; } // legacy alias
+  get marketPool() { return this.cfg.marketPool; }
+  get marketCollateralVault() { return new PublicKey(this.cfg.market.collateralVault); }
+  get marketWsxmrVault() { return new PublicKey(this.cfg.market.wsxmrVault); }
+  get coLpRequestEscrow() { return new PublicKey(this.cfg.market.coLpRequestEscrow); }
 
   nextNonce = () => pdas.nextRequestNonce(this.program, this.globalState);
 
@@ -63,14 +70,25 @@ export class WrapSynthClient {
     accounts.scanMintRequests(this.conn, this.program, vault, statuses);
   scanBurnRequests = (vault, statuses) =>
     accounts.scanBurnRequests(this.conn, this.program, vault, statuses);
+  scanCoLpRequests = async (vault, statuses = null) => {
+    const all = await this.fetchRetry(() => this.program.account.coLpRequest.all());
+    return all.filter(({ account: r }) => {
+      if (vault && !r.vault.equals(vault)) return false;
+      if (!statuses) return true;
+      const status = Object.keys(r.status || {})[0];
+      return statuses.has(status);
+    });
+  };
 
   // ── Common account sets ──────────────────────────────────────────────────
   auctionPda = (vault) => pdas.auctionPda(vault, this.programId);
   auctionBondEscrow = (vault) => pdas.auctionBondEscrowPda(vault, this.programId);
   collateralAccounts(vault) {
     return {
-      vaultCollateralEscrow: this.vaultCollateralAta(vault),
-      collateralEscrow: this.programCollateralAta,
+      collateralMint: this.collateralMint,
+      vaultCollateralEscrow: this.vaultCollateralEscrow(vault),
+      collateralEscrow: this.programCollateralVault,
+      collateralTokenProgram: TOKEN_PROGRAM_ID,
     };
   }
 }

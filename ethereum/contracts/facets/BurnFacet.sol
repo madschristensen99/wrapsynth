@@ -8,7 +8,8 @@ import {IwsXmrHub} from "../interfaces/core/IwsXmrHub.sol";
  * @title BurnFacet
  * @notice Handles wsXMR -> XMR burn request creation, negotiation, and inspection.
  * @dev Oracle-free: burn locks are proportional — (burn/debt) × freeCollateral ×
- *      BURN_LOCK_MULTIPLIER — and par settlement uses the vault's declared
+ *      BURN_LOCK_MULTIPLIER — but never below the request's par redemption amount;
+ *      par settlement uses the vault's declared
  *      threshold snapshotted into the request at request time
  *      (thresholdAtRequest). Settlement and recovery paths live in
  *      BurnSettlementFacet; the hub exposes them as one logical burn API.
@@ -155,17 +156,42 @@ contract BurnFacet is BurnFacetBase {
         bytes32[] storage vaultBurns = vaultBurnRequests[lpVault];
         uint256 activeCount = 0;
         for (uint256 i = 0; i < vaultBurns.length; i++) {
-            BurnStatus status = burnRequests[vaultBurns[i]].status;
+            BurnRequest storage existing = burnRequests[vaultBurns[i]];
+            BurnStatus status = existing.status;
             if (status == BurnStatus.REQUESTED || status == BurnStatus.PROPOSED || status == BurnStatus.COMMITTED) {
                 activeCount++;
             }
         }
         if (activeCount >= MAX_BURN_REQUESTS_PER_VAULT) revert MaxBurnRequestsReached();
 
+        uint256 issuerPending = issuerPendingBurnWsxmr[issuerVault];
+        if (issuerPending >= issuerActualDebt || wsxmrAmount > issuerActualDebt - issuerPending) {
+            revert BurnExceedsVaultDebt();
+        }
+
         uint256 collateralToLock;
         uint256 rewardCollateral;
         if (issuerVault == lpVault) {
-            (collateralToLock, rewardCollateral) = calculateBurnCollateral(lpVault, wsxmrAmount);
+            uint256 remainingDebt = issuerActualDebt - issuerPending;
+            uint256 freeCollateral = _freeCollateral(vault);
+            uint256 par = _parCollateral(wsxmrAmount, threshold);
+            rewardCollateral = (par * vault.burnRewardBps) / BPS_DENOMINATOR;
+            // Burn insurance must be collateral that is actually idle in the hub
+            // and can be locked/seized atomically. Deployed co-LP collateral backs
+            // vault solvency but is not slashable until unwound, so it must not be
+            // counted in the burn reservation numerator or cap.
+            collateralToLock = remainingDebt == 0
+                ? 0
+                : (freeCollateral * wsxmrAmount * BURN_LOCK_MULTIPLIER_BPS) / (remainingDebt * BPS_DENOMINATOR);
+            uint256 maxBase = freeCollateral > rewardCollateral ? freeCollateral - rewardCollateral : 0;
+            if (collateralToLock > maxBase) collateralToLock = maxBase;
+            // A burn whose slash/force-settle payout is below par is not a safe
+            // redemption: settlement still erases the LP's debt even when the
+            // user receives only a fraction of par. Deployed co-LP collateral
+            // backs solvency but is not atomically slashable, so if capping to
+            // hub-idle collateral would under-collateralize the payout, the
+            // burn must not open at all.
+            if (collateralToLock < par) revert InsufficientCollateral();
         } else {
             // Clearing burns cannot use the servicing vault's proportional share of its
             // own debt — that debt may be zero. Use the servicing LP's explicit collateral-unit
@@ -210,6 +236,7 @@ contract BurnFacet is BurnFacetBase {
         // This eliminates the need to restore debt on cancel/abort, removing the
         // entire class of index-shift debt inflation bugs.
         globalPendingBurnDebt += wsxmrAmount;
+        issuerPendingBurnWsxmr[issuerVault] += wsxmrAmount;
 
         bytes32 requestId = keccak256(abi.encodePacked(user, lpVault, wsxmrAmount, ++_requestNonce));
         if (burnRequests[requestId].status != BurnStatus.INVALID) revert BurnAlreadyExists();
@@ -348,8 +375,8 @@ contract BurnFacet is BurnFacetBase {
     ///      of the vault's free collateral times BURN_LOCK_MULTIPLIER (1.3×):
     ///          baseLock = freeCollateral × (wsxmr/debt) × 1.3
     ///      Reward = par × burnRewardBps where par = wsxmr × threshold (declared rate).
-    ///      This protects slash payouts when the vault sits below its own threshold —
-    ///      the user gets a proportional share of what actually backs their debt slice.
+    ///      The quote reverts when the proportional/capped lock would be below par;
+    ///      partial-par burns are unsafe because settlement still erases LP debt.
     /// @param lpVault The LP vault address
     /// @param wsxmrAmount Amount of wsXMR to burn (8 decimals)
     /// @return baseLock Normalized collateral locked for the burn
@@ -361,12 +388,23 @@ contract BurnFacet is BurnFacetBase {
     {
         Vault memory vault = _vaults[lpVault];
         uint256 debt = _denormalizeDebt(vault.normalizedDebt);
+        uint256 pending = issuerPendingBurnWsxmr[lpVault];
+        uint256 remainingDebt = debt > pending ? debt - pending : 0;
         uint256 freeCollateral = _freeCollateral(vault);
-
-        baseLock = debt == 0 ? 0 : (freeCollateral * wsxmrAmount * BURN_LOCK_MULTIPLIER_BPS) / (debt * BPS_DENOMINATOR);
 
         uint256 par = _parCollateral(wsxmrAmount, _coverageThreshold(vault));
         rewardLock = (par * vault.burnRewardBps) / BPS_DENOMINATOR;
+
+        baseLock = remainingDebt == 0
+            ? 0
+            : (freeCollateral * wsxmrAmount * BURN_LOCK_MULTIPLIER_BPS) / (remainingDebt * BPS_DENOMINATOR);
+        uint256 maxBase = freeCollateral > rewardLock ? freeCollateral - rewardLock : 0;
+        if (baseLock > maxBase) baseLock = maxBase;
+        // Match requestBurn's safety invariant: callers must not treat an
+        // under-par reservation as an available burn quote. Settlement erases
+        // debt regardless of payout size, so under-par lockups are unsafe and
+        // are rejected rather than merely displayed as partially backed.
+        if (baseLock < par) revert InsufficientCollateral();
     }
 
     /// @notice Check if a burn amount meets the vault's minimum burn requirement

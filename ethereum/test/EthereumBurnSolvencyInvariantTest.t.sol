@@ -46,7 +46,7 @@ contract BurnSolvencyInvariantTestEthereum is EthereumMockTestBase {
         bytes32 burnSecretHash = keccak256(abi.encodePacked(bpx, bpy));
 
         vm.prank(lp);
-        bytes32 lpPublicSpendKey = bytes32(uint256(0x1111111111111111111111111111111111111111111111111111111111111111));
+        bytes32 lpPublicSpendKey = bytes32(Ed25519.compressPoint(bpx, bpy));
         bytes32 lpPublicViewKey = bytes32(uint256(0x2222222222222222222222222222222222222222222222222222222222222222));
         IBurnFacet(address(hub)).proposeHash(burnId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
 
@@ -94,7 +94,7 @@ contract BurnSolvencyInvariantTestEthereum is EthereumMockTestBase {
         bytes32 burnSecretHash = keccak256(abi.encodePacked(bpx, bpy));
 
         vm.prank(lp);
-        bytes32 lpPublicSpendKey = bytes32(uint256(0x1111111111111111111111111111111111111111111111111111111111111111));
+        bytes32 lpPublicSpendKey = bytes32(Ed25519.compressPoint(bpx, bpy));
         bytes32 lpPublicViewKey = bytes32(uint256(0x2222222222222222222222222222222222222222222222222222222222222222));
         IBurnFacet(address(hub)).proposeHash(burnId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
 
@@ -216,7 +216,7 @@ contract BurnSolvencyInvariantTestEthereum is EthereumMockTestBase {
         bytes32 burnSecretHash = keccak256(abi.encodePacked(bpx, bpy));
 
         vm.prank(lp);
-        bytes32 lpPublicSpendKey = bytes32(uint256(0x1111111111111111111111111111111111111111111111111111111111111111));
+        bytes32 lpPublicSpendKey = bytes32(Ed25519.compressPoint(bpx, bpy));
         bytes32 lpPublicViewKey = bytes32(uint256(0x2222222222222222222222222222222222222222222222222222222222222222));
         IBurnFacet(address(hub)).proposeHash(burnId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
 
@@ -262,7 +262,7 @@ contract BurnSolvencyInvariantTestEthereum is EthereumMockTestBase {
         bytes32 burnSecretHash = keccak256(abi.encodePacked(bpx, bpy));
 
         vm.prank(lp);
-        bytes32 lpPublicSpendKey = bytes32(uint256(0x1111111111111111111111111111111111111111111111111111111111111111));
+        bytes32 lpPublicSpendKey = bytes32(Ed25519.compressPoint(bpx, bpy));
         bytes32 lpPublicViewKey = bytes32(uint256(0x2222222222222222222222222222222222222222222222222222222222222222));
         IBurnFacet(address(hub)).proposeHash(burnId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
 
@@ -336,7 +336,7 @@ contract BurnSolvencyInvariantTestEthereum is EthereumMockTestBase {
         bytes32 burnSecretHash = keccak256(abi.encodePacked(bpx, bpy));
 
         vm.prank(lp);
-        bytes32 lpPublicSpendKey = bytes32(uint256(0x1111111111111111111111111111111111111111111111111111111111111111));
+        bytes32 lpPublicSpendKey = bytes32(Ed25519.compressPoint(bpx, bpy));
         bytes32 lpPublicViewKey = bytes32(uint256(0x2222222222222222222222222222222222222222222222222222222222222222));
         IBurnFacet(address(hub)).proposeHash(burnId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
 
@@ -397,7 +397,7 @@ contract BurnSolvencyInvariantTestEthereum is EthereumMockTestBase {
         bytes32 burnSecretHash = keccak256(abi.encodePacked(bpx, bpy));
 
         vm.prank(lp);
-        bytes32 lpPublicSpendKey = bytes32(uint256(0x1111111111111111111111111111111111111111111111111111111111111111));
+        bytes32 lpPublicSpendKey = bytes32(Ed25519.compressPoint(bpx, bpy));
         bytes32 lpPublicViewKey = bytes32(uint256(0x2222222222222222222222222222222222222222222222222222222222222222));
         vm.expectRevert(IErrors.DeadlineExpired.selector);
         IBurnFacet(address(hub)).proposeHash(burnId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
@@ -415,8 +415,8 @@ contract BurnSolvencyInvariantTestEthereum is EthereumMockTestBase {
 
     // ========== FIX 2: LOCK RATIO ==========
 
-    /// @notice calculateBurnCollateral reserves freeCollateral × (wsxmr/debt) × 1.3
-    ///         for the base lock and par × burnRewardBps for the reward.
+    /// @notice calculateBurnCollateral reserves freeCollateral × (wsxmr/debt) × 1.3,
+    ///         capped at free collateral, plus par × burnRewardBps for the reward.
     function test_F2_BurnLockRatio_ProportionalToDebt() public {
         _createVaultAndDeposit(lp, 100 ether);
         _updatePrices();
@@ -426,16 +426,18 @@ contract BurnSolvencyInvariantTestEthereum is EthereumMockTestBase {
 
         (uint256 baseLock, uint256 rewardLock) = _calculateBurnCollateral(lp, minted);
 
-        // Proportional base lock: free × (burn/debt) × 1.3
+        // Proportional base lock: free × (burn/debt) × 1.3, capped so the
+        // reservation can never exceed free collateral after reserving the reward.
         uint256 debt = hub.getVaultDebt(lp);
         wsXmrStorage.Vault memory vault = _getVault(lp);
         uint256 free = vault.collateralShares - vault.lockedCollateral;
-        uint256 expectedBase = (free * minted * 130) / (debt * 100);
-        assertApproxEqRel(baseLock, expectedBase, 0.01e18, "baseLock should be proportional 1.3x");
-
-        // Reward = par × burnRewardBps; par = wsxmr × threshold / 1e8
         uint256 parNorm = (minted * vault.thresholdSharesPerWsxmr) / 1e8;
         uint256 expectedReward = (parNorm * 100) / 10000;
+        uint256 uncappedBase = (free * minted * 130) / (debt * 100);
+        uint256 maxBase = free > expectedReward ? free - expectedReward : 0;
+        uint256 expectedBase = uncappedBase > maxBase ? maxBase : uncappedBase;
+        assertApproxEqRel(baseLock, expectedBase, 0.01e18, "baseLock should be proportional 1.3x capped at free collateral");
+        assertLe(baseLock + rewardLock, free, "total lock must fit in free collateral");
         assertApproxEqRel(rewardLock, expectedReward, 0.01e18, "rewardLock should be burnRewardBps% of par");
     }
 
@@ -461,7 +463,7 @@ contract BurnSolvencyInvariantTestEthereum is EthereumMockTestBase {
         bytes32 burnSecretHash = keccak256(abi.encodePacked(bpx, bpy));
 
         vm.prank(lp);
-        bytes32 lpPublicSpendKey = bytes32(uint256(0x1111111111111111111111111111111111111111111111111111111111111111));
+        bytes32 lpPublicSpendKey = bytes32(Ed25519.compressPoint(bpx, bpy));
         bytes32 lpPublicViewKey = bytes32(uint256(0x2222222222222222222222222222222222222222222222222222222222222222));
         IBurnFacet(address(hub)).proposeHash(burnId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
 
@@ -514,7 +516,7 @@ contract BurnSolvencyInvariantTestEthereum is EthereumMockTestBase {
         (uint256 bpx, uint256 bpy) = Ed25519.scalarMultBase(uint256(burnSecret));
         bytes32 burnSecretHash = keccak256(abi.encodePacked(bpx, bpy));
         vm.prank(lp);
-        IBurnFacet(address(hub)).proposeHash(burnId, burnSecretHash, bytes32(uint256(0x1111)), bytes32(uint256(0x2222)));
+        IBurnFacet(address(hub)).proposeHash(burnId, burnSecretHash, bytes32(Ed25519.compressPoint(bpx, bpy)), bytes32(uint256(0x2222)));
         vm.prank(user);
         IBurnFacet(address(hub)).confirmMoneroLock(burnId);
 

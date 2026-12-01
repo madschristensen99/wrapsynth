@@ -1,8 +1,8 @@
 # WrapSynth Frontend
 
-The web application for trustless XMR ⇄ wsXMR atomic swaps across multiple chains — BNB Chain, Base, and Robinhood Chain. The user picks a chain; there is no default. Live at [wrapsynth.com](https://wrapsynth.com).
+The web application for trustless XMR ⇄ wsXMR atomic swaps across multiple chains. BNB Chain and Base are the active configured EVM chains; Ethereum appears only after its deployment manifest exists. Robinhood contract tooling exists but is not currently registered in this frontend. The experimental Solana devnet integration is hidden unless explicitly unlocked with `?experimental=1`. Live at [wrapsynth.com](https://wrapsynth.com).
 
-**The protocol is oracle-free.** No transaction the frontend sends pushes or depends on a price feed — there is no `updateOraclePrices` step anywhere in mint, burn, or co-LP flows. Off-chain market prices (CoinGecko/Yahoo) appear only as display-only USD context; every protocol number — capacity, coverage, par — is computed from the vault's declared threshold.
+**The protocol uses no trusted third-party oracle.** No transaction the frontend sends pushes or depends on an external price feed — there is no `updateOraclePrices` step anywhere in mint, burn, or co-LP flows. Off-chain market prices (CoinGecko/Yahoo) appear only as display-only USD context. Capacity, coverage, and par use the vault's collateral-unit quote and, once active, the pool's endogenous multi-window risk thresholds; co-LP fulfillment amounts are checked on-chain against pool state rather than a trusted oracle feed.
 
 ---
 
@@ -25,7 +25,7 @@ No build step is required. The app uses native ES modules with CDN imports for `
 
 - Node.js v18+ (for `npm install` of local dependencies)
 - A browser with EIP-1193 wallet support (MetaMask, Rabby, etc.)
-- Network: whichever chain you select — BNB Chain (56), Base (8453), and Robinhood Chain (4663)
+- Network: whichever deployed chain you select — currently BNB Chain (56) or Base (8453) in the normal picker; Ethereum appears when `deployment.ethereum.json` is present. Solana devnet is experimental-only.
 
 ---
 
@@ -50,16 +50,18 @@ frontend/
     ├── mintFlow.js         # Mint state machine (XMR → wsXMR, 4-step atomic swap)
     ├── burnFlow.js         # Burn state machine (wsXMR → XMR, 5-step atomic swap)
     ├── mintFlowTimers.js   # Deadline countdown + status polling for mints
-    ├── burnSweep.js        # Post-finalize XMR sweep from shared address (browser WASM)
+    ├── burnSweep.js        # Post-finalize burn key combiner; users import keys into a Monero wallet manually
     ├── prices.js           # Display-only market prices (CoinGecko/Yahoo) — never used for protocol calls
-    ├── phantomAgent.js     # Ephemeral Monero wallet — seed-based, EIP-7702 safe
+    ├── phantomAgent.js     # Seed-based per-swap Monero key/address derivation helpers
     ├── seedManager.js      # BIP-39 seed generation + Ed25519 key derivation
     ├── seedStorage.js      # Two-layer encrypted seed persistence (IndexedDB + signature)
     ├── seedUI.js           # Seed backup/restore UI modals
     ├── moneroCrypto.js     # Ed25519 point math + Monero address derivation
-    ├── moneroRpc.js        # Monero daemon RPC client (height, fee, broadcast)
-    ├── monero-ts.js        # Bundled monero-ts WASM wallet library
-    ├── coLPFlow.js         # Co-LP position manager (negotiated amounts via hub)
+    ├── moneroRpc.js        # Monero daemon RPC client (height, fee, verification)
+    ├── chainPicker.js      # Chain discovery/selection UI
+    ├── fundingGuide.js     # Per-chain funding checklist and acquire links
+    ├── mintRecovery.js     # Dead-mint Monero recovery-key helper
+    ├── coLPFlow.js         # Co-LP position manager (on-chain request/fulfill flow)
     ├── lpPanel.js          # LP vault panel UI (deposit, withdraw, setThreshold, setMaxMintWsxmr)
     ├── storage.js          # LocalStorage swap state persistence (multi-swap)
     ├── swapHistory.js      # Completed swap history
@@ -81,10 +83,10 @@ User Browser
   │                      ├── readHub()  → view calls (balances, vaults, requests, auctionState)
   │                      └── writeHub() → state-changing txs (mint, burn, co-LP)
   │
-  ├── phantomAgent.js ──→ Browser WASM Monero wallet (monero-ts)
-  │                      ├── Generates Ed25519 key pairs from BIP-39 seed
-  │                      ├── Computes shared deposit addresses (user + LP keys)
-  │                      └── Sweeps XMR from shared address after finalization
+  ├── phantomAgent.js/moneroCrypto.js ──→ Monero key/address derivation
+  │                      ├── Generates Ed25519 key material from BIP-39 seed
+  │                      ├── Computes shared deposit/claim addresses (user + LP keys)
+  │                      └── Produces combined keys for manual import into a Monero wallet
   │
   └── prices.js ──→ Off-chain quote APIs (CoinGecko, Yahoo Finance)
                      └── Display-only USD values. Never feeds a transaction.
@@ -94,44 +96,76 @@ User Browser
 
 **Phantom Agent** — A deterministic ephemeral Monero wallet generated per-swap from a BIP-39 seed phrase. The seed is encrypted with a non-extractable browser key (IndexedDB) plus a wallet signature, making it EIP-7702 safe. See [Seed Storage Design](../docs/SEED_STORAGE_IMPLEMENTATION.md) for details.
 
-**LP-declared threshold** — Every vault declares `thresholdSharesPerWsxmr`: normalized collateral per 1e8 wsXMR. The UI surfaces it at request time (implied par rate), and all capacity/coverage figures are computed against it — not against any market price. Par settlement is `wsxmr × threshold / 1e8`.
+**Effective collateral-unit threshold** — Every vault declares `thresholdSharesPerWsxmr`: normalized collateral per 1e8 wsXMR. This is an LP quote/floor, not a protocol-verified solvency proof. When endogenous risk is active, mint coverage uses the stricter of the quote and the market-priced 150% threshold; liquidation uses the 120% lowest-window threshold. Request snapshots (`thresholdAtReady`/`thresholdAtRequest`) record the effective collateral-unit rate used for par settlement.
 
 **Mint Flow** (XMR → wsXMR) — 4-step atomic swap:
-1. `initiateMint` — user posts Ed25519 commitment + griefing deposit; capacity check is `(debt + pending + mint) × threshold ≤ free collateral`
+1. `initiateMint` — user posts Ed25519 commitment + griefing deposit; capacity is checked at the effective coverage threshold, not merely the LP's static quote
 2. LP provides keys + locks key bond → user sends XMR to shared deposit address
 3. LP confirms receipt → `setMintReady` (bond locks `par × 110%` at `thresholdAtReady`)
 4. User reveals secret → `finalizeMint` → wsXMR minted
 
 **Burn Flow** (wsXMR → XMR) — 5-step atomic swap:
-1. `requestBurn` — user locks wsXMR, posts hash commitment + Monero destination; vault locks proportional par collateral at `thresholdAtRequest` + reward
+1. `requestBurn` — user escrows wsXMR, posts hash commitment + Monero destination; vault locks proportional par collateral at the effective rate snapshotted as `thresholdAtRequest` + reward
 2. LP proposes hash + sends XMR → `proposeHash`
 3. User confirms Monero lock → `confirmMoneroLock`
 4. LP reveals secret → `finalizeBurn` → wsXMR burned, collateral released
-5. User sweeps XMR from shared address using combined private keys
+5. User combines the private keys, imports them into a Monero wallet (GUI/Feather “Restore from keys”), and sweeps the XMR there
 
-**Auction liquidation** — Vault cards show `auctionState` (phase: GRACE / OPEN_DELAY / ACTIVE / ENDED, or FROZEN). Kicks are bonded; bids pay the full debt for X(t)% of the offered collateral as the Dutch haircut decays 100%→5%.
+**Auction liquidation** — Vault cards show `auctionState` (phase: GRACE / OPEN_DELAY / ACTIVE / ENDED, or FROZEN). Kicks are bonded; as the Dutch collateral offer ascends 5%→100%, `bid(vault)` pays the full remaining debt for X(t)% of the offered collateral. The contracts also expose partial-debt slices via `bid(vault, wsxmrAmount)` for objectively triggered `FULL_ACTIVE` endogenous auctions; fallback bonded challenges remain whole-debt. The current frontend/seeded-keeper path uses the whole-debt compatibility bid.
 
-**Co-LP** — Users pair wsXMR with LP vault collateral via `userOpenCoLP(vault, wsxmrAmount, collateralAmount, deadline)` — the collateral leg is negotiated (defaulted to the vault's threshold par), and range bounds come from the pool's own `slot0`. The `coLPFlow.js` module handles capacity checks, position opening, fee collection, and unwinding.
+**Co-LP** — Users pair wsXMR with LP vault collateral 100% on-chain: the user escrows wsXMR via `requestCoLP`, and the LP server watches `CoLPRequested` events and fulfills on-chain via `fulfillCoLP` using the pool reference tick/range rules, with `cancelCoLPRequest` refunding unfulfilled requests. Oracle-eligible full-range co-LP is a separate opt-in path with bounded oracle credit and unbonding-delay exit. The `coLPFlow.js` module handles capacity checks, on-chain requests, position opening, fee collection, and unwinding.
 
 ---
 
 ## Configuration
 
-The frontend is multi-chain: `config.js` holds a registry of supported chains, each lazily loading its own `deployment.<key>.json` manifest (e.g. `deployment.bnb.json`). A chain appears in the picker once its manifest file exists; the chain choice is persisted in localStorage and shareable via `?chain=` deep links.
+The frontend is multi-chain: `config.js` holds a registry of supported chains, each lazily loading its own `deployment.<key>.json` manifest (e.g. `deployment.bnb.json`). A chain appears in the picker only when its manifest exists and passes the current endogenous-CDP validation checks; the chain choice is persisted in localStorage and shareable via `?chain=` deep links. Robinhood is not currently registered here even though contract deployment tooling exists.
 
-Contract addresses and ABIs are injected as `window.DEPLOYMENT` by the HTML loaders and resolved per active chain. Per-chain swap state is namespaced so history doesn't bleed across deployments. The prior Gnosis manifest is preserved as `deployment.gnosis.json`; `deployment.json` is the legacy HyperEVM manifest kept for compatibility.
+Contract addresses and validation rules are loaded directly from `deployment.<chain>.json` manifests by `js/config.js` and copied into the mutable per-chain `CONTRACTS` object when the active chain changes. Per-chain swap state is namespaced so history doesn't bleed across deployments. The prior Gnosis manifest is preserved as `deployment.gnosis.json` for historical reference only.
 
 Manifest structure (per chain):
 
 ```json
 {
+  "network": "bnb",
   "chainId": 56,
-  "contracts": { "wsXmrHub": "0x...", "wsXMR": "0x...", "liquidityRouter": "0x..." },
-  "externalContracts": { "collateralToken": "0x..." },
-  "pool": { "uniswapV3Pool": "0x..." },
-  "lpConfig": { "defaultLpVault": "0x..." }
+  "riskModel": "endogenous-multi-window-twap-gated-cdp",
+  "endogenousRisk": {
+    "pool": "0x...",
+    "minLiquidity": "...",
+    "minDepthValue": "...",
+    "windowsSeconds": [7200, 21600, 86400]
+  },
+  "deploymentFloors": {
+    "minThreshold": "...",
+    "kickBondMin": "...",
+    "bootstrapGlobalDebtCap": "...",
+    "bootstrapVaultDebtCap": "..."
+  },
+  "collateralAddress": "0x...",
+  "wsXMR": "0x...",
+  "wsXmrHub": "0x...",
+  "liquidityRouter": "0x...",
+  "pool": "0x...",
+  "facets": {
+    "VaultFacet": "0x...",
+    "MintFacet": "0x...",
+    "BurnFacet": "0x...",
+    "BurnSettlementFacet": "0x...",
+    "LiquidationAuctionFacet": "0x...",
+    "CoLPFacet": "0x...",
+    "OracleLPFacet": "0x...",
+    "VaultViewFacet": "0x...",
+    "MintViewFacet": "0x...",
+    "CoLPPositionFacet": "0x...",
+    "CoLPRequestFacet": "0x...",
+    "LiquidationBackstopFacet": "0x...",
+    "LiquidationKickFacet": "0x..."
+  }
 }
 ```
+
+Validation requires the six core facets (`Vault`, `Mint`, `Burn`, `BurnSettlement`, `LiquidationAuction`, `CoLP`). Fresh hardened deployment manifests also record oracle-LP, co-LP request/position, split-view, kick, and backstop facet addresses for operators.
 
 ---
 
@@ -152,7 +186,7 @@ and deposit addresses on-chain. There is no `LP_SERVER_CONFIG` and no
 | Landing | `index.html` | Chain cards, protocol stats, sequence diagrams |
 | Swap | `app.html` | Main interface — mint, burn, co-LP tabs |
 | Account | `account.html` | Wallet balances, wsXMR transfer history, pending returns |
-| LP Vault | `lp-vault.html` | LP vault detail — threshold-relative coverage, auction state, configuration |
+| LP Vault | `lp-vault.html` | LP vault detail — effective coverage, auction state, configuration |
 
 ---
 
@@ -161,7 +195,7 @@ and deposit addresses on-chain. There is no `LP_SERVER_CONFIG` and no
 | Package | Purpose |
 |---------|---------|
 | `viem` (via CDN) | EVM client — contract reads/writes, ABI encoding |
-| `monero-ts` | Browser WASM Monero wallet — key management, address derivation, sweeping |
+| `monero-ts` | Legacy npm dependency entry — no longer the browser sweep mechanism; Monero key/address derivation is local and claim keys are imported into an external wallet |
 | `@noble/ed25519` (via CDN) | Ed25519 point arithmetic for shared address computation |
 | `qrcode` | QR code generation for deposit addresses |
 | `ethers` | Used by `lp-server-js`; frontend uses viem instead |
@@ -176,5 +210,5 @@ All imports are ES module `import` statements — no bundler needed. Viem and no
 - **Cache busting**: UI module imports use `?v=3.x` query params to bust browser cache on updates
 - **State persistence**: Active swaps are saved to `localStorage` (key: `wrapsynth_active_swaps_v2`) so users can resume after page refresh
 - **Wallet transport**: `viemClient.js` prefers MetaMask for RPC reads (bypasses CORS/rate limits), falls back to HTTP RPCs if wallet is locked
-- **Monero WASM**: `monero-ts.js` is a large bundled file (~2.5MB) loaded only when a Monero wallet operation is needed
+- **Manual XMR claim**: the browser derives/combined claim keys, but does not run an in-browser WASM Monero wallet sweep; users import the keys into GUI/Feather using “Restore from keys”
 - **Normalized collateral**: `collateralShares`, `lockedCollateral`, `deployedCollateral`, thresholds, and all hub-returned collateral figures are 18-decimal normalized units — `/1e18` gives human collateral on every chain, regardless of the token's native decimals

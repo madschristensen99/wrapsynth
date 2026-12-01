@@ -1,9 +1,10 @@
-# wsXMR Sequence Diagrams — Oracle-Free Protocol
+# wsXMR Sequence Diagrams — Endogenous-CDP Protocol
 
-All flows are oracle-free: no actor, message, or check reads an external price feed.
-Every "price-like" quantity below is the vault's LP-declared **threshold**
-(normalized collateral per 1e8 wsXMR), a negotiated counterparty term, or the
-pool's own `slot0`.
+No flow reads a trusted third-party oracle or requires a price-push transaction.
+Collateral-unit quantities below come from the vault's LP-declared threshold floor,
+the stricter endogenous coverage threshold when active, a negotiated counterparty
+term, or the pool's own `slot0`/TWAP state. "Threshold" in these diagrams means an
+accounting rate in collateral units, not a protocol-verified solvency line.
 
 ## Contents
 
@@ -51,9 +52,10 @@ sequenceDiagram
     LP->>H: setMintGriefingDeposit(amount)
 ```
 
-The threshold is the vault's solvency line: free collateral must cover
-`(debt + pending) × threshold / 1e8` for the vault to keep accepting mints
-and to stay economically solvent on its own declared terms.
+The declared threshold is the vault owner's collateral-unit quote/floor. Once the
+endogenous engine is active, new mint coverage uses the stricter of that quote and
+the highest-window 150% market-priced threshold. Liquidation uses the weakest-window
+120% market-priced threshold. A self-declared quote alone never proves solvency.
 
 ## 3. Mint Flow (XMR → wsXMR)
 
@@ -65,7 +67,7 @@ sequenceDiagram
     participant X as Shared XMR Address
 
     U->>H: initiateMint(lpVault, xmrAmount, wsxmrAmount, claimCommitment, userPubKey){griefingDeposit}
-    H->>H: capacity: (debt+pending+mint) × threshold ≤ free collateral
+    H->>H: capacity: (debt+pending+mint) × effectiveThreshold ≤ free collateral
     H-->>U: requestId
 
     LP->>H: provideLPKey(requestId, lpSpendPub, lpViewPub)
@@ -76,8 +78,8 @@ sequenceDiagram
     LP->>X: verify deposit (check_tx_key / view-only scan)
 
     LP->>H: setMintReady(requestId)
-    H->>H: thresholdAtReady = vault.threshold
-    H->>H: lock key bond = par × 110% (par = wsxmr × threshold/1e8)
+    H->>H: thresholdAtReady = effective coverage threshold at ready time
+    H->>H: re-price/lock key bond = par × 110% (par = wsxmr × thresholdAtReady/1e8)
 
     U->>H: finalizeMint(requestId) — reveals secret
     H->>H: verify scalarMultBase(secret) == claimCommitment
@@ -95,7 +97,7 @@ sequenceDiagram
     participant LP as LP Server
 
     U->>H: requestBurn(lpVault, wsxmrAmount, xmrAmount, secretHash, claimCommitment, pubs)
-    H->>H: thresholdAtRequest = vault.threshold
+    H->>H: thresholdAtRequest = effective coverage threshold at request time
     H->>H: lock ∝ par collateral (~1.3 × free × wsxmr/debt cap) + reward
     H->>H: burn user's wsXMR
 
@@ -114,7 +116,7 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
     participant K as Kicker
-    participant H as wsXmrHub (LiquidationAuctionFacet)
+    participant H as wsXmrHub (liquidation facets)
     participant LP as Vault LP
     participant B as Bidder
     participant N as New LP (backstop)
@@ -123,16 +125,24 @@ sequenceDiagram
     H->>H: phase = GRACE; emit KickStarted
 
     alt LP responds during GRACE
-        LP->>H: depositCollateral(any) OR repayDebt(any)
-        H->>H: emit KickCancelled; bond → LP
+        LP->>H: depositCollateral(amount) OR repayDebt(amount)
+        H->>H: cancel only if coverage is restored; otherwise kick survives
+        H->>H: on cancel emit KickCancelled; bond → LP
     else grace expires
         K->>H: openAuction(vault)
         H->>H: settle in-flight burns; unwind co-LP positions
         H->>H: offeredCollateral = free collateral; phase = OPEN_DELAY → ACTIVE
         loop Dutch collateral offer 5% → 100%
-            B->>H: bid(vault) — pays full wsXMR debt
-            H-->>B: X(t)% of offeredCollateral
-            H->>H: surplus − kicker chip → reserve; X* ≤ 80% ⇒ wrongful kick, bond → LP
+            alt partial endogenous fill (FULL_ACTIVE kick only)
+                B->>H: bid(vault, wsxmrAmount) — pays chosen debt slice
+                H-->>B: X(t)% of proportional collateral slice
+            else whole-debt/final fill
+                B->>H: bid(vault) — pays full remaining wsXMR debt
+                H-->>B: X(t)% of remaining offeredCollateral slice
+            end
+            H->>H: kicker chip paid; unoffered slice remainder stays LP equity outside auction
+            note over H: final fallback clearing at X* ≤ 80% ⇒ wrongful kick, bond → LP
+            note over H: objectively triggered endogenous kicks are not reclassified ex post
         end
     else no bids by auctionEnd
         H->>H: phase = FROZEN; bond → kicker back
@@ -144,28 +154,38 @@ sequenceDiagram
 
 ## 6. Co-LP Open / Unwind
 
+Direct `userOpenCoLP` is LP-only. Third-party users escrow wsXMR on-chain and the
+LP fulfills the request; there is no HTTP quote channel. Oracle-eligible full-range
+co-LP is an explicit opt-in path whose bounded oracle credit is removed immediately
+when unbonding starts.
+
 ```mermaid
 sequenceDiagram
     participant U as User
-    participant H as wsXmrHub (CoLPFacet)
+    participant H as wsXmrHub (co-LP facets)
+    participant LP as LP Server
     participant R as LiquidityRouter
     participant P as V3 Pool
 
-    U->>H: userOpenCoLP(lpVault, wsxmrAmount, collateralAmount, deadline)
-    H->>H: capacity: free − (debt+pending) × threshold ≥ collateralAmount
-    H->>R: mintConcentratedPosition(collateralAmount, wsxmrAmount, rangeBps, deadline, slipBps)
-    R->>P: slot0() → current tick
-    R->>R: tick bounds = tick ± rangeBps-equivalent, snapped to spacing
-    R->>P: mint NFT position
-    R-->>H: (tokenId, collateralConsumed, wsxmrConsumed)
-    H->>H: deployedCollateral += consumed; deployedWsxmr += consumed
-    H-->>U: emit CoLPDeployed(tokenId, collateralConsumed, wsxmrConsumed, rangeBps)
+    alt third-party user request path
+        U->>H: requestCoLP(lpVault, wsxmrAmount, deadline)
+        H->>H: escrow user's wsXMR; emit CoLPRequested
+        LP->>H: fulfillCoLP(requestId, collateralAmount, referenceTick)
+        H->>H: verify request, deadline, spot/reference deviation, vault capacity
+    else LP direct/bootstrap path
+        LP->>H: userOpenCoLP(lpVault, wsxmrAmount, collateralAmount, deadline)
+    end
 
-    U->>H: userUnwindCoLP(tokenId, deadline)
+    H->>R: mintConcentratedPosition(... range/full-range params ...)
+    R->>P: slot0() → current tick; mint NFT position
+    R-->>H: (tokenId, collateralConsumed, wsxmrConsumed)
+    H->>H: track deployedCollateral/deployedWsxmr + position metadata
+
+    U->>H: unwindCoLP(tokenId, deadline) after required delay
     H->>R: drainPosition(tokenId, slipBps)
     R->>P: burn liquidity; spot-derived slippage floor
-    R-->>H: (collOut, wsxmrOut)
-    H->>H: collateral leg → vault collateralShares; wsXMR leg → pendingReturns[user]
+    R-->>H: (collateralOut, wsxmrOut)
+    H->>H: collateral leg → vault collateralShares; user wsXMR leg → pendingReturns[user]
 ```
 
 ## 7. Timeout & Slash Paths

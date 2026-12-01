@@ -1,26 +1,28 @@
 use anchor_lang::prelude::*;
 use anchor_lang::system_program::{create_account, CreateAccount};
+use anchor_spl::token::{Mint as CollateralMint, Token, TokenAccount as CollateralTokenAccount};
 use anchor_spl::token_2022::{self, InitializeMint2, Token2022};
 
 use crate::constants::*;
 use crate::errors::WrapSynthError;
 use crate::state::GlobalState;
 
-/// Initialize the protocol: create GlobalState PDA and wsXMR Token-2022 mint.
-///
-/// NOTE: We allocate + initialize the wsXMR mint manually (create_account CPI then
-/// initialize_mint2 CPI) instead of using Anchor's `init` + `mint::*` constraints on
-/// InterfaceAccount<Mint>. Anchor 0.30 with Token-2022 calls InitializeMint2 twice when
-/// those constraints are used (once from the constraint framework, once from mint:: helper),
-/// causing error 0x6 ("account already in use"). The manual approach avoids this.
+/// Initialize the protocol: create GlobalState PDA, the wsXMR Token-2022 mint,
+/// and the program-owned collateral pending-returns pool. The collateral mint
+/// is supplied by the deployer so devnet can use a clearly labelled 6-decimal
+/// USDC substitute while mainnet/test deployments can choose a different mint.
 pub fn handler(ctx: Context<Initialize>) -> Result<()> {
+    require!(
+        ctx.accounts.collateral_mint.decimals == COLLATERAL_TOKEN_DECIMALS,
+        WrapSynthError::InvalidCollateralAccount
+    );
+
     let global = &mut ctx.accounts.global_state.load_init()?;
     global.authority = ctx.accounts.authority.key();
     global.wsxmr_mint = ctx.accounts.wsxmr_mint.key();
-    // Collateral is native SOL; record the wSOL mint as the SPL identity of the
-    // collateral asset (co-LP whirlpool pairs pair wSOL, not raw lamports).
-    global.collateral_mint = WSOL_MINT.parse().unwrap();
+    global.collateral_mint = ctx.accounts.collateral_mint.key();
     global.liquidity_router = Pubkey::default();
+    global.market_pool = Pubkey::default();
     global.global_total_debt = 0;
     global.global_debt_index = INITIAL_DEBT_INDEX;
     global.global_pending_collateral = 0;
@@ -30,12 +32,11 @@ pub fn handler(ctx: Context<Initialize>) -> Result<()> {
     global.request_nonce = 0;
     global.bump = ctx.bumps.global_state;
 
-    // ── Mint allocation: SystemProgram::create_account ─────────────────────────
+    // Manual Token-2022 mint allocation/initialization. Anchor 0.30/0.31's
+    // InterfaceAccount<Mint> init path double-invokes InitializeMint2 on Token-2022.
     let mint_bump = ctx.bumps.wsxmr_mint;
     let mint_seeds: &[&[u8]] = &[WSXMR_MINT_SEED, &[mint_bump]];
     let mint_signer = &[mint_seeds];
-
-    // Token-2022 base Mint is 82 bytes (same as spl-token Mint, no extensions).
     let mint_space: u64 = 82;
     let mint_rent = Rent::get()?.minimum_balance(mint_space as usize);
 
@@ -53,7 +54,6 @@ pub fn handler(ctx: Context<Initialize>) -> Result<()> {
         ctx.accounts.token_program.key,
     )?;
 
-    // ── Mint initialization: Token-2022 initialize_mint2 ──────────────────────
     let global_key = ctx.accounts.global_state.key();
     token_2022::initialize_mint2(
         CpiContext::new(
@@ -62,19 +62,21 @@ pub fn handler(ctx: Context<Initialize>) -> Result<()> {
                 mint: ctx.accounts.wsxmr_mint.to_account_info(),
             },
         ),
-        8,           // decimals
-        &global_key, // mint authority = GlobalState PDA
-        None,        // freeze authority — must be None: whirlpools reject freezable mints
+        8,
+        &global_key,
+        None,
     )?;
 
     msg!(
-        "WrapSynth initialized. wsXMR mint: {}",
-        ctx.accounts.wsxmr_mint.key()
+        "WrapSynth initialized. wsXMR mint: {}, collateral mint: {}",
+        ctx.accounts.wsxmr_mint.key(),
+        ctx.accounts.collateral_mint.key()
     );
     Ok(())
 }
 
-/// Set the liquidity router — one-time, deployer only.
+/// Set the liquidity router — one-time, deployer only. Retained for compatibility;
+/// the Solana-native market/co-LP path does not require a trusted router.
 pub fn set_liquidity_router(ctx: Context<SetLiquidityRouter>, router: Pubkey) -> Result<()> {
     let global = &mut ctx.accounts.global_state.load_mut()?;
     require!(
@@ -107,8 +109,7 @@ pub struct Initialize<'info> {
     )]
     pub global_state: AccountLoader<'info, GlobalState>,
 
-    /// wsXMR Token-2022 mint PDA. Allocated and initialized manually in handler
-    /// to avoid Anchor 0.30 double-init bug with InterfaceAccount<Mint> + Token-2022.
+    /// wsXMR Token-2022 mint PDA, manually allocated/initialized in the handler.
     #[account(
         mut,
         seeds = [WSXMR_MINT_SEED],
@@ -117,13 +118,24 @@ pub struct Initialize<'info> {
     /// CHECK: allocated and initialized as a Token-2022 mint inside the handler
     pub wsxmr_mint: UncheckedAccount<'info>,
 
-    // Collateral escrows are lamport-only PDAs — no init needed. The per-vault
-    // escrow (VAULT_COLLATERAL_SEED + vault) is created by the first
-    // deposit_collateral system-transfer; the program pool
-    // (PROGRAM_COLLATERAL_SEED) by the first slash. Both spend via
-    // invoke_signed system_program::transfer.
+    /// Existing 6-decimal collateral mint. Not created by the program: devnet
+    /// uses a labelled substitute minted by the deployment script.
+    pub collateral_mint: Box<Account<'info, CollateralMint>>,
+
+    /// Program collateral pool backing pending collateral returns.
+    #[account(
+        init,
+        payer = authority,
+        seeds = [PROGRAM_COLLATERAL_SEED],
+        bump,
+        token::mint = collateral_mint,
+        token::authority = global_state,
+        token::token_program = collateral_token_program,
+    )]
+    pub program_collateral_vault: Box<Account<'info, CollateralTokenAccount>>,
 
     pub token_program: Program<'info, Token2022>,
+    pub collateral_token_program: Program<'info, Token>,
     pub system_program: Program<'info, System>,
     pub rent: Sysvar<'info, Rent>,
 }

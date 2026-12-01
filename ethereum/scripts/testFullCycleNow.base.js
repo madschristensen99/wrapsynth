@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Test FULL mint and burn cycle on Base mainnet.
- * Vault setup (cbBTC collateral) -> mint wsXMR -> burn wsXMR.
+ * Vault setup (USDC collateral) -> mint wsXMR -> burn wsXMR.
  * All transactions hit the live deployment — visible on BaseScan.
  *
  * Oracle-free: no price pushes anywhere. The vault's declared
@@ -10,11 +10,11 @@
 
 require('dotenv').config({ path: require('path').join(__dirname, '../../.env') });
 const { ethers } = require('ethers');
-const { HUB_ADDRESS, WSXMR_ADDRESS, QQQB_ADDRESS, ED25519_HELPER, RPC_URL, EXPLORER } = require('./deploymentConfig.base');
+const { HUB_ADDRESS, WSXMR_ADDRESS, COLLATERAL_ADDRESS, ED25519_HELPER, RPC_URL, EXPLORER } = require('./deploymentConfig.base');
 
 // Vault threshold: normalized collateral (18-dec) per 1e8 wsXMR.
-// ~150% coverage at XMR=$390, BTC=$100k → 0.00585 cbBTC per wsXMR.
-const THRESHOLD = ethers.utils.parseUnits('0.00585', 18);
+// ~150% coverage at XMR=$420 → 630 USDC per wsXMR (normalized units).
+const THRESHOLD = ethers.utils.parseUnits('630', 18);
 
 const VAULT_TUPLE =
     'tuple(address lpAddress, uint256 collateralShares, uint256 lockedCollateral, ' +
@@ -23,7 +23,8 @@ const VAULT_TUPLE =
     'uint16 burnRewardBps, uint256 liquidationNonce, uint256 mintNonce, ' +
     'uint256 minBurnAmount, bool active, uint256 deployedCollateral, ' +
     'uint256 deployedWsxmr, uint16 maxCoLPRangeBps, uint256 mintTimeoutBlocks, ' +
-    'uint256 burnTimeoutBlocks, uint256 pendingMintCount)';
+    'uint256 burnTimeoutBlocks, uint256 pendingMintCount, uint256 maxDebtWsxmr, ' +
+    'uint256 interLPPayableTotal, uint256 interLPReceivableTotal)';
 
 async function main() {
     if (!process.env.PRIVATE_KEY) {
@@ -78,15 +79,15 @@ async function main() {
 
     const hub = new ethers.Contract(HUB_ADDRESS, hubAbi, wallet);
     const wsxmr = new ethers.Contract(WSXMR_ADDRESS, erc20Abi, wallet);
-    const cbbtc = new ethers.Contract(QQQB_ADDRESS, erc20Abi, wallet);
+    const usdc = new ethers.Contract(COLLATERAL_ADDRESS, erc20Abi, wallet);
     const ed25519Helper = new ethers.Contract(ED25519_HELPER, ed25519HelperAbi, provider);
 
     // --- STEP 0: Vault ---
     const hasVault = await hub.hasActiveVault(wallet.address);
-    const collateralAmount = ethers.utils.parseUnits('0.0005', 8); // 0.0005 cbBTC ~ $40
+    const collateralAmount = ethers.utils.parseUnits('40', 6); // 40 USDC
 
     if (!hasVault) {
-        console.log('Step 0: Creating Vault + depositing cbBTC collateral');
+        console.log('Step 0: Creating Vault + depositing USDC collateral');
         await (await hub.createVault()).wait();
         console.log('  Vault created');
 
@@ -106,22 +107,22 @@ async function main() {
     const vault = await hub.getVault(wallet.address);
     console.log('  Collateral (normalized):', ethers.utils.formatEther(vault.collateralShares));
     if (vault.collateralShares.eq(0)) {
-        const cbbtcBalance = await cbbtc.balanceOf(wallet.address);
-        console.log('  Wallet cbBTC:', ethers.utils.formatUnits(cbbtcBalance, 8));
-        if (cbbtcBalance.eq(0)) {
-            console.error('  No cbBTC for collateral deposit — fund the wallet first');
+        const usdcBalance = await usdc.balanceOf(wallet.address);
+        console.log('  Wallet USDC:', ethers.utils.formatUnits(usdcBalance, 6));
+        if (usdcBalance.eq(0)) {
+            console.error('  No USDC for collateral deposit — fund the wallet first');
             process.exit(1);
         }
-        const depositAmt = cbbtcBalance.lt(collateralAmount) ? cbbtcBalance : collateralAmount;
-        await (await cbbtc.approve(HUB_ADDRESS, depositAmt)).wait();
+        const depositAmt = usdcBalance.lt(collateralAmount) ? usdcBalance : collateralAmount;
+        await (await usdc.approve(HUB_ADDRESS, depositAmt)).wait();
         await (await hub.depositCollateral(depositAmt)).wait();
-        console.log('  Deposited', ethers.utils.formatUnits(depositAmt, 8), 'cbBTC');
+        console.log('  Deposited', ethers.utils.formatUnits(depositAmt, 6), 'USDC');
     }
     console.log('');
 
     // --- STEP 1: MINT ---
     console.log('Step 1: MINT — initiate');
-    const xmrAmount = ethers.BigNumber.from('200000000'); // 0.002 XMR -> 20000 wsXMR units
+    const xmrAmount = ethers.BigNumber.from('200000000'); // 0.0002 XMR -> 20000 wsXMR units
     const expectedWsXmr = xmrAmount.div(10000);
     console.log('  Expected wsXMR:', ethers.utils.formatUnits(expectedWsXmr, 8));
 
@@ -170,8 +171,8 @@ async function main() {
     console.log('');
 
     // --- STEP 4: BURN ---
-    // The 1.3x proportional burn lock caps a single burn at ~77% of vault
-    // debt — burn half the balance.
+    // Burn half the balance so the live smoke test leaves supply/debt behind
+    // for the subsequent co-LP and pool-swap checks.
     console.log('Step 4: BURN — request');
     const burnAmount = wsxmrBalance.div(2);
     await (await wsxmr.approve(HUB_ADDRESS, burnAmount)).wait();

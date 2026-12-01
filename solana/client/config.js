@@ -32,12 +32,13 @@ export function loadConfig(configPath = process.env.DEVNET_CONFIG || DEFAULT_CON
     programId: new PublicKey(cfg.programId),
     globalState: new PublicKey(cfg.globalState),
     wsxmrMint: new PublicKey(cfg.wsxmrMint),
-    // Native SOL collateral — the wSOL mint address is its SPL identity.
-    collateralMint: new PublicKey(cfg.collateralMint ?? 'So11111111111111111111111111111111111111112'),
-    collateralEscrow: new PublicKey(cfg.collateralEscrow ?? cfg.programCollateralAta),
-    programCollateralAta: new PublicKey(cfg.collateralEscrow ?? cfg.programCollateralAta),
-    solEscrow: new PublicKey(cfg.solEscrow),
-    authority: new PublicKey(cfg.authority),
+    collateralMint: new PublicKey(cfg.collateralMint),
+    collateralEscrow: new PublicKey(cfg.programCollateralVault ?? cfg.collateralEscrow ?? cfg.programCollateralAta),
+    programCollateralVault: new PublicKey(cfg.programCollateralVault ?? cfg.collateralEscrow ?? cfg.programCollateralAta),
+    programCollateralAta: new PublicKey(cfg.programCollateralVault ?? cfg.collateralEscrow ?? cfg.programCollateralAta),
+    marketPool: new PublicKey(cfg.market?.pool ?? cfg.marketPool),
+    market: cfg.market,
+    authority: new PublicKey(cfg.deployerAuthority ?? cfg.authority),
   };
 }
 

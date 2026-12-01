@@ -178,7 +178,11 @@ export class BurnPipeline {
     try {
       await this.client.rpcIx(
         this.client.program.methods.abandonProposedBurn().accounts({
-          lp: this.client.payer.publicKey, vault: this.vault, burnRequest: pda,
+          lp: this.client.payer.publicKey,
+          vault: this.vault,
+          globalState: this.client.globalState,
+          burnRequest: pda,
+          systemProgram: SystemProgram.programId,
         }),
         []
       );

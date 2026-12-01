@@ -3,6 +3,8 @@
 
 import crypto from 'crypto';
 import { spawn } from 'child_process';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import { setTimeout as sleep } from 'timers/promises';
 import * as ed from '@noble/ed25519';
 import * as ethers from 'ethers';
@@ -13,6 +15,7 @@ if (!ed.etc.sha512Sync) {
 }
 
 // ─── Config ─────────────────────────────────────────────────────────────────
+const LP_SERVER_DIR = path.dirname(fileURLToPath(import.meta.url));
 const WALLET_RPC_URL = process.env.MONERO_WALLET_RPC_URL || null;
 const WALLET_RPC_USER = process.env.MONERO_WALLET_RPC_USER || null;
 const WALLET_RPC_PASSWORD = process.env.MONERO_WALLET_RPC_PASSWORD || null;
@@ -25,19 +28,14 @@ const WALLET_RPC_HOST = WALLET_RPC_URL ? new URL(WALLET_RPC_URL).hostname : '127
 // wallet is never evicted, and cache corruption on reopen can't block the
 // primary path (stale deposit wallets are disposable — regenerate at will).
 const DEPOSIT_RPC_URL = process.env.DEPOSIT_WALLET_RPC_URL || 'http://127.0.0.1:18083';
-const DEPOSIT_WALLET_DIR = process.env.DEPOSIT_WALLET_DIR || '/home/remsee/wsFrontendOverhaul/lp-server-js/monero-wallets-deposit';
+const DEPOSIT_WALLET_DIR = process.env.DEPOSIT_WALLET_DIR || path.join(LP_SERVER_DIR, 'monero-wallets-deposit');
 
 // Fallback Monero daemon URLs for getDaemonHeight()
 // Used in order until one succeeds
 const DAEMON_URLS = (
   process.env.MONERO_DAEMON_URLS
     ? process.env.MONERO_DAEMON_URLS.split(',').map(s => s.trim()).filter(Boolean)
-    : [
-      'https://xmr-node.cakewallet.com:18081',
-      'https://node.moneroworld.com:18081',
-      'https://xmr-node-eu.cakewallet.com:18081',
-      'https://monero.stackotus.com:18081',
-    ]
+    : ['http://127.0.0.1:18081']
 );
 
 // ─── Wallet Mutex ───────────────────────────────────────────────────────────
@@ -486,7 +484,7 @@ let _depositRpcCurrentWallet = null;
  * Returns a matching confirmed transfer or null. Throws on rpc failure so
  * the caller can fall back to daemon scanning.
  */
-async function _pollDepositRpcOnce(depositAddress, lpViewKey, expectedAmountAtomic, { restoreHeight, toleranceBps, walletName, walletPass }) {
+async function _pollDepositRpcOnce(depositAddress, lpViewKey, expectedAmountAtomic, { restoreHeight, toleranceBps, minConfirmations = 10, walletName, walletPass }) {
   if (_depositRpcCurrentWallet !== walletName) {
     try { await depositRpc('close_wallet', {}); } catch { /* none open */ }
     try {
@@ -540,15 +538,22 @@ async function _pollDepositRpcOnce(depositAddress, lpViewKey, expectedAmountAtom
     }
   }
 
+  const tip = await getDaemonHeight();
   for (const t of (res.in || [])) {
     if (restoreHeight && t.height < restoreHeight) continue;
     const amt = BigInt(t.amount);
     const diff = amt > expectedAmountAtomic ? amt - expectedAmountAtomic : expectedAmountAtomic - amt;
     const diffBps = Number(diff * 10000n / expectedAmountAtomic);
-    console.log(`[Monero] deposit-rpc transfer: txid=${t.txid} amount=${amt} height=${t.height}`);
+    // Monero get_height is the chain length (tip block height + 1), so a
+    // transaction in the most recent block already has exactly 1 confirmation.
+    const confirmations = t.height > 0 && tip > t.height ? tip - t.height : 0;
+    console.log(`[Monero] deposit-rpc transfer: txid=${t.txid} amount=${amt} height=${t.height} confirmations=${confirmations}`);
+    if (diffBps <= toleranceBps && confirmations >= minConfirmations) {
+      console.log(`[Monero] Deposit confirmed via deposit-rpc: txid=${t.txid} amount=${amt} height=${t.height} confirmations=${confirmations}`);
+      return { txid: t.txid, amount: amt, height: t.height, confirmations };
+    }
     if (diffBps <= toleranceBps) {
-      console.log(`[Monero] Deposit found via deposit-rpc: txid=${t.txid} amount=${amt} height=${t.height}`);
-      return { txid: t.txid, amount: amt, height: t.height };
+      console.log(`[Monero] Deposit seen but waiting for confirmations (${confirmations}/${minConfirmations})`);
     }
   }
   return null;
@@ -581,6 +586,7 @@ export async function pollForDeposit(expectedAmountAtomic, opts = {}) {
     toleranceBps = 50,           // 0.5% tolerance
     intervalMs = 10000,          // 10s
     maxWaitMs = 600000,          // 10 min
+    minConfirmations = parseInt(process.env.MONERO_MIN_CONFIRMATIONS || '10', 10),
     shouldAbort = null,
   } = opts;
 
@@ -622,7 +628,7 @@ export async function pollForDeposit(expectedAmountAtomic, opts = {}) {
       if (!found && depositRpcOk) {
         try {
           found = await _pollDepositRpcOnce(depositAddress, lpViewKey, expectedAmountAtomic,
-            { restoreHeight, toleranceBps, walletName, walletPass });
+            { restoreHeight, toleranceBps, minConfirmations, walletName, walletPass });
         } catch (depErr) {
           console.warn('[Monero] deposit-rpc scan failed — daemon-scan fallback:', depErr.message);
           depositRpcOk = false; // don't pay a dead rpc's timeout every cycle
@@ -672,10 +678,15 @@ export async function pollForDeposit(expectedAmountAtomic, opts = {}) {
                 : expectedAmountAtomic - tx.amount;
               const diffBps = Number(diff * 10000n / expectedAmountAtomic);
               console.log(`[Monero] daemon-scan transfer: txid=${tx.txid} amount=${tx.amount} height=${tx.height}`);
-              if (diffBps <= toleranceBps) {
-                console.log(`[Monero] Deposit found via daemon scan: txid=${tx.txid} amount=${tx.amount} height=${tx.height}`);
-                found = tx;
+              // Monero get_height is chain length, not zero-indexed tip height.
+              const confirmations = tx.height > 0 && tip > tx.height ? tip - tx.height : 0;
+              if (diffBps <= toleranceBps && confirmations >= minConfirmations) {
+                console.log(`[Monero] Deposit confirmed via daemon scan: txid=${tx.txid} amount=${tx.amount} height=${tx.height} confirmations=${confirmations}`);
+                found = { ...tx, confirmations };
                 break;
+              }
+              if (diffBps <= toleranceBps) {
+                console.log(`[Monero] Deposit seen but waiting for confirmations (${confirmations}/${minConfirmations})`);
               }
             }
           }
@@ -789,15 +800,15 @@ async function _sendXmr({ destination, amountAtomic, priority = 1, accountIndex 
  *   view key (e.g. MONERO_VIEW_KEY).
  * @returns {Promise<{swept: boolean, txHashes: string[], amount: bigint, balance: bigint}>}
  */
-export async function sweepMintDeposit({ userSecretHex, lpSecretHex, lpMainAddress, restoreHeight = 0, depositHeight = 0, viewKeyLeHex = null }) {
+export async function sweepMintDeposit({ userSecretHex, lpSecretHex, lpMainAddress, restoreHeight = 0, depositHeight = 0, viewKeyLeHex = null, lpSecretIsLe = false }) {
   if (!WALLET_RPC_URL) {
     console.warn('[Monero] MONERO_WALLET_RPC_URL not set — skipping sweep');
     return { swept: false, txHashes: [], amount: 0n };
   }
-  return withWalletLock(() => _sweepMintDeposit({ userSecretHex, lpSecretHex, lpMainAddress, restoreHeight, depositHeight, viewKeyLeHex }));
+  return withWalletLock(() => _sweepMintDeposit({ userSecretHex, lpSecretHex, lpMainAddress, restoreHeight, depositHeight, viewKeyLeHex, lpSecretIsLe }));
 }
 
-async function _sweepMintDeposit({ userSecretHex, lpSecretHex, lpMainAddress, restoreHeight, depositHeight, viewKeyLeHex }) {
+async function _sweepMintDeposit({ userSecretHex, lpSecretHex, lpMainAddress, restoreHeight, depositHeight, viewKeyLeHex, lpSecretIsLe = false }) {
   const ed = await import('@noble/ed25519');
   const { createHash } = await import('crypto');
   if (!ed.etc.sha512Sync) {
@@ -806,19 +817,18 @@ async function _sweepMintDeposit({ userSecretHex, lpSecretHex, lpMainAddress, re
 
   const ED25519_L = 2n ** 252n + 27742317777372353535851937790883648493n;
 
-  // Combine secrets: full_spend = (userSecret + lpSecret) mod l
-  const userSecretBigInt = BigInt(userSecretHex) % ED25519_L;
-  // LP secret is stored as raw bytes (big-endian hex), but scalarToPubKey in server.js
-  // treats them as little-endian (reverses before BigInt). Reverse here to match.
-  const lpSecretBytes = Buffer.from(lpSecretHex.replace(/^0x/, ''), 'hex');
-  const lpSecretBigInt = BigInt('0x' + lpSecretBytes.reverse().toString('hex')) % ED25519_L;
+  // Combine secrets: full_spend = (userSecret + lpSecret) mod l.
+  // Both userSecret and standardized lpSecret are big-endian EVM uint256 scalars
+  // (lpSecretIsLe=true is retained only as a fallback for pre-upgrade mints).
+  const userSecretBigInt = BigInt('0x' + userSecretHex.replace(/^0x/, '').padStart(64, '0')) % ED25519_L;
+  const lpSecretClean = lpSecretHex.replace(/^0x/, '').padStart(64, '0');
+  const lpSecretBigInt = lpSecretIsLe
+    ? BigInt('0x' + Buffer.from(lpSecretClean, 'hex').reverse().toString('hex')) % ED25519_L
+    : BigInt('0x' + lpSecretClean) % ED25519_L;
   const combinedSpendScalar = (userSecretBigInt + lpSecretBigInt) % ED25519_L;
 
   // Convert scalar to little-endian hex for Monero
-  const combinedSpendLe = combinedSpendScalar.toString(16).padStart(64, '0');
-  // Monero expects little-endian byte order for keys
-  const combinedSpendBytes = Buffer.from(combinedSpendLe, 'hex').reverse();
-  const combinedSpendHex = combinedSpendBytes.toString('hex');
+  const combinedSpendHex = _toLe32(combinedSpendScalar).toString('hex');
 
   // Derive the public spend key for address computation
   const G = ed.ExtendedPoint.BASE;
@@ -826,12 +836,9 @@ async function _sweepMintDeposit({ userSecretHex, lpSecretHex, lpMainAddress, re
   const pubSpendBytes = Buffer.from(pubSpend.toRawBytes());
 
   // Derive public view key. New-scheme mint deposits are LP-VIEWABLE: view pub =
-  // lpSpendPub (= lpSecret·G), private view key = lpSecret. Legacy deposits used
-  // view=userPub (private view key = LE(userSecret)) or view=lpPublicViewKey —
-  // the caller passes viewKeyLeHex to cover those.
-  const lpViewKeyLe = viewKeyLeHex || lpSecretHex.replace(/^0x/, '');
-  const viewScalarBytes = Buffer.from(lpViewKeyLe, 'hex').reverse();
-  const viewScalar = BigInt('0x' + viewScalarBytes.toString('hex')) % ED25519_L;
+  // lpSpendPub (= lpSecret·G), private view key = LE(lpSecret mod L).
+  const lpViewKeyLe = viewKeyLeHex || _toLe32(lpSecretBigInt).toString('hex');
+  const viewScalar = _scReduce(Buffer.from(lpViewKeyLe, 'hex'));
   const pubView = G.multiply(viewScalar);
   const pubViewBytes = Buffer.from(pubView.toRawBytes());
 
@@ -860,13 +867,13 @@ async function _sweepMintDeposit({ userSecretHex, lpSecretHex, lpMainAddress, re
   const depositAddress = base58Encode(Buffer.concat([addrData, checksum]));
 
   console.log(`[Monero] Sweep: deposit address ${depositAddress}`);
-  console.log(`[Monero] Sweep: combined spend key (LE) = ${combinedSpendHex}`);
+  console.log(`[Monero] Sweep: combined spend key derived (redacted)`);
 
   // Create wallet from keys
   const walletName = 'sweep-tmp';
   const walletPass = 'sweep';
   const fs = await import('fs');
-  const walletDir = process.env.MONERO_WALLET_DIR || '/home/remsee/wsFrontendOverhaul/lp-server-js/monero-wallets';
+  const walletDir = process.env.MONERO_WALLET_DIR || path.join(LP_SERVER_DIR, 'monero-wallets');
 
   // Compute restore height for wallet scanning.
   // depositHeight is the Monero block height where the deposit was found — use it
@@ -939,8 +946,8 @@ async function _sweepMintDeposit({ userSecretHex, lpSecretHex, lpMainAddress, re
     if (txs.length === 0) {
       console.log(`[Monero] No deposit found in sweep wallet (current height: ${currentHeight}, restore height: ${moneroRestoreHeight})`);
       console.log(`[Monero]   Watching address: ${depositAddress}`);
-      console.log(`[Monero]   Combined spend key (LE): ${combinedSpendHex}`);
-      console.log(`[Monero]   View key (LE): ${lpViewKeyLe.slice(0, 16)}...`);
+      console.log(`[Monero]   Combined spend key derived (redacted)`);
+      console.log(`[Monero]   View key derived (redacted)`);
       return { swept: false, txHashes: [], amount: 0n, balance };
     }
 
@@ -1018,47 +1025,35 @@ export async function sweepBurnShared({ userSecretHex, lpSecretHex, lpMainAddres
   return withWalletLock(() => _sweepBurnShared({ userSecretHex, lpSecretHex, lpMainAddress, restoreHeight }));
 }
 
-async function _sweepBurnShared({ userSecretHex, lpSecretHex, lpMainAddress, restoreHeight }) {
-  const ed = await import('@noble/ed25519');
-  const { createHash } = await import('crypto');
-  if (!ed.etc.sha512Sync) {
-    ed.etc.sha512Sync = (...m) => createHash('sha512').update(Buffer.concat(m)).digest();
-  }
-  const { ethers } = await import('ethers');
-
+export function deriveBurnSharedRecoveryKeys(userSecretHex, lpSecretHex) {
   const ED25519_L = 2n ** 252n + 27742317777372353535851937790883648493n;
   const G = ed.ExtendedPoint.BASE;
 
-  // Combine secrets: full_spend = (userSecret + lpSecret) mod l
-  const userSecretBigInt = BigInt(userSecretHex) % ED25519_L;
-  const lpSecretBytes = Buffer.from(lpSecretHex.replace(/^0x/, ''), 'hex');
-  const lpSecretBigInt = BigInt('0x' + lpSecretBytes.reverse().toString('hex')) % ED25519_L;
+  // Both userSecret and burn lpSecret are big-endian EVM uint256 scalars
+  // (matching scalarToPubKeyBE in burnHandler.js and combineSpendKeys in burnSweep.js).
+  const userSecretBigInt = BigInt('0x' + userSecretHex.replace(/^0x/, '').padStart(64, '0')) % ED25519_L;
+  const lpSecretBigInt = BigInt('0x' + lpSecretHex.replace(/^0x/, '').padStart(64, '0')) % ED25519_L;
   const combinedSpendScalar = (userSecretBigInt + lpSecretBigInt) % ED25519_L;
 
-  // Convert scalar to little-endian hex for Monero
-  const combinedSpendLe = combinedSpendScalar.toString(16).padStart(64, '0');
-  const combinedSpendBytes = Buffer.from(combinedSpendLe, 'hex').reverse();
-  const combinedSpendHex = combinedSpendBytes.toString('hex');
+  const combinedSpendHex = _toLe32(combinedSpendScalar).toString('hex');
 
   // Derive the user's private view key from their revealed spend key
-  // (same derivation as seedManager.js: keccak256(LE(spendKey)) reversed, mod L)
-  const userSpendHex = userSecretBigInt.toString(16).padStart(64, '0');
-  const userSpendBytesBE = Buffer.from(userSpendHex, 'hex');
-  const userSpendBytesLE = Buffer.from(userSpendBytesBE).reverse();
+  // (same derivation as seedManager.js: keccak256(LE(spendKey)) read LE, mod L).
+  const userSpendBytesLE = _toLe32(userSecretBigInt);
   const userViewHash = ethers.keccak256(userSpendBytesLE);
   const userViewBytesLE = Buffer.from(userViewHash.slice(2), 'hex').reverse();
   const userPrivateViewKey = BigInt('0x' + userViewBytesLE.toString('hex')) % ED25519_L;
 
-  // Derive public keys
+  // Format userPrivateViewKey as little-endian hex for Monero generate_from_keys.
+  const userViewKeyLeHex = _toLe32(userPrivateViewKey).toString('hex');
+
   const pubSpendBytes = Buffer.from(G.multiply(combinedSpendScalar).toRawBytes());
   const pubViewBytes = Buffer.from(G.multiply(userPrivateViewKey).toRawBytes());
 
-  // Compute Monero address
   const netByte = 0x12;
   const addrData = Buffer.concat([Buffer.from([netByte]), pubSpendBytes, pubViewBytes]);
   const checksum = Buffer.from(ethers.keccak256(addrData).slice(2), 'hex').slice(0, 4);
 
-  // Base58 encode
   const ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
   function base58Encode(data) {
     const ENCODED_BLOCK_SIZES = [0, 2, 3, 5, 6, 7, 9, 10, 11];
@@ -1076,18 +1071,22 @@ async function _sweepBurnShared({ userSecretHex, lpSecretHex, lpMainAddress, res
   }
   const sharedAddress = base58Encode(Buffer.concat([addrData, checksum]));
 
-  // User's private view key in LE hex for wallet creation
-  const userViewKeyLeHex = userPrivateViewKey.toString(16).padStart(64, '0');
+  return { sharedAddress, combinedSpendHex, userViewKeyLeHex };
+}
+
+async function _sweepBurnShared({ userSecretHex, lpSecretHex, lpMainAddress, restoreHeight }) {
+  const { sharedAddress, combinedSpendHex, userViewKeyLeHex } =
+    deriveBurnSharedRecoveryKeys(userSecretHex, lpSecretHex);
 
   console.log(`[Monero] Burn Sweep: shared address ${sharedAddress}`);
-  console.log(`[Monero] Burn Sweep: combined spend key (LE) = ${combinedSpendHex}`);
-  console.log(`[Monero] Burn Sweep: user view key (LE) = ${userViewKeyLeHex}`);
+  console.log(`[Monero] Burn Sweep: combined spend key derived (redacted)`);
+  console.log(`[Monero] Burn Sweep: user view key derived (redacted)`);
 
   // Create wallet from keys
   const walletName = 'burn-sweep-tmp';
   const walletPass = 'sweep';
   const fs = await import('fs');
-  const walletDir = process.env.MONERO_WALLET_DIR || '/home/remsee/wsFrontendOverhaul/lp-server-js/monero-wallets';
+  const walletDir = process.env.MONERO_WALLET_DIR || path.join(LP_SERVER_DIR, 'monero-wallets');
 
   // Compute restore height
   let moneroRestoreHeight = 0;
@@ -1312,6 +1311,11 @@ async function checkWalletRpcReachable() {
 }
 
 async function startWalletRpc() {
+  const loopbackHosts = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+  if (!loopbackHosts.has(WALLET_RPC_HOST)) {
+    console.error(`[Monero] Refusing to auto-start wallet-rpc for non-loopback host ${WALLET_RPC_HOST}; run the remote wallet-rpc deliberately with authentication/firewalling`);
+    return false;
+  }
   if (_walletRpcProcess) {
     // Process already spawned — check if it's still alive
     if (_walletRpcProcess.exitCode === null && _walletRpcProcess.killed === false) {
@@ -1320,22 +1324,27 @@ async function startWalletRpc() {
     _walletRpcProcess = null;
   }
 
-  const walletDir = process.env.MONERO_WALLET_DIR || '/home/remsee/wsFrontendOverhaul/lp-server-js/monero-wallets';
-  const daemonAddr = process.env.MONERO_DAEMON_ADDRESS || DAEMON_URLS[0].replace('https://', '').replace('http://', '');
+  const walletDir = process.env.MONERO_WALLET_DIR || path.join(LP_SERVER_DIR, 'monero-wallets');
+  const daemonAddr = process.env.MONERO_DAEMON_ADDRESS || '127.0.0.1:18081';
 
   console.log(`[Monero] Starting monero-wallet-rpc on ${WALLET_RPC_HOST}:${WALLET_RPC_PORT}...`);
   console.log(`[Monero]   wallet-dir: ${walletDir}`);
   console.log(`[Monero]   daemon:     ${daemonAddr}`);
 
   try {
+    const daemonSsl = process.env.MONERO_DAEMON_SSL || null;
+    const daemonSslArgs = daemonSsl ? ['--daemon-ssl', daemonSsl] : [];
+    const allowAnyCertArgs = process.env.MONERO_DAEMON_SSL_ALLOW_ANY_CERT === 'true' ? ['--daemon-ssl-allow-any-cert'] : [];
+    const daemonIsLocal = /^(127\.0\.0\.1|localhost)(:|$)/.test(daemonAddr);
+    const trustedDaemonArgs = daemonIsLocal ? ['--trusted-daemon'] : [];
     _walletRpcProcess = spawn('monero-wallet-rpc', [
       '--wallet-dir', walletDir,
       '--rpc-bind-port', String(WALLET_RPC_PORT),
       '--rpc-bind-ip', WALLET_RPC_HOST,
       '--daemon-address', daemonAddr,
-      '--trusted-daemon',
-      '--daemon-ssl', 'enabled',
-      '--daemon-ssl-allow-any-cert',
+      ...trustedDaemonArgs,
+      ...daemonSslArgs,
+      ...allowAnyCertArgs,
       '--disable-rpc-login',
       '--non-interactive',
     ], {
@@ -1391,7 +1400,7 @@ async function _ensureWalletOpen() {
   if (!walletPass) {
     throw new Error('MONERO_WALLET_PASSWORD not configured — refusing to use the old public default');
   }
-  const walletDir = process.env.MONERO_WALLET_DIR || '/home/remsee/wsFrontendOverhaul/lp-server-js/monero-wallets';
+  const walletDir = process.env.MONERO_WALLET_DIR || path.join(LP_SERVER_DIR, 'monero-wallets');
 
   // If wallet RPC is not reachable, try to start it automatically
   if (!(await checkWalletRpcReachable())) {

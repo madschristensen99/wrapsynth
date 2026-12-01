@@ -1,4 +1,5 @@
 use anchor_lang::prelude::*;
+use anchor_spl::token::{Mint as CollateralMint, Token, TokenAccount as CollateralTokenAccount};
 use anchor_spl::token_2022::{mint_to, MintTo, Token2022};
 use anchor_spl::token_interface::{Mint, TokenAccount};
 
@@ -7,8 +8,10 @@ use crate::errors::WrapSynthError;
 use crate::instructions::vault_management::slash_to_pool;
 use crate::state::{GlobalState, MintRequest, MintStatus, PendingReturns, Vault};
 use crate::utils::{
+    market::coverage_threshold,
     math::{
-        get_actual_debt, normalize_debt, par_lock_for, required_lamports,
+        free_collateral, get_actual_debt, normalize_debt, par_lock_for, required_lamports,
+        total_backing,
     },
     mul_verify,
 };
@@ -41,8 +44,9 @@ pub fn initiate_mint(
     // (EVM vaultNotBlocked parity).
     require!(!vault.kick_active, WrapSynthError::KickActive);
     require!(!vault.frozen, WrapSynthError::VaultFrozen);
+    let threshold = coverage_threshold(&mut ctx.accounts.market_pool, vault)?;
     require!(
-        vault.threshold_lamports_per_wsxmr >= MIN_THRESHOLD_LAMPORTS,
+        threshold >= MIN_THRESHOLD_COLLATERAL,
         WrapSynthError::BelowMinThreshold
     );
 
@@ -83,30 +87,24 @@ pub fn initiate_mint(
         );
     }
 
-    // Capacity check — mirrors EVM initiateMint: the key bond (MINT_LOCK_RATIO
-    // of par at the declared threshold) plus the collateral required to cover
-    // debt+pendingDebt+this mint at the vault's threshold must fit in free
-    // collateral. No price is read — the LP's declared threshold IS the rate.
-    // Nothing is reserved in storage here; pending_debt is reserved at
-    // provide_lp_key so spamming initiate_mint cannot DoS the vault.
+    // Capacity check — EVM initiateMint parity with Solana deployed-vs-idle
+    // accounting. The physical key bond must fit in idle collateral, while
+    // coverage may count the deployed co-LP collateral leg. This mint's own debt
+    // is excluded because the 110% bond strictly exceeds its marginal success
+    // coverage and the failure/success outcomes are mutually exclusive.
     let actual_debt = get_actual_debt(vault.normalized_debt, global_debt_index);
-    let total_projected = actual_debt
+    let bond_shares = par_lock_for(wsxmr_amount, threshold);
+    let idle_free = free_collateral(vault);
+    require!(
+        idle_free >= bond_shares,
+        WrapSynthError::InsufficientCollateral
+    );
+    let backing_after_bond = total_backing(vault).saturating_sub(bond_shares);
+    let other_obligations = actual_debt
         .checked_add(vault.pending_debt)
-        .ok_or(WrapSynthError::MathOverflow)?
-        .checked_add(wsxmr_amount)
-        .ok_or(WrapSynthError::MathOverflow)?;
-
-    // Total collateral model: collateral_amount = total (locked included), so
-    // available = collateral_amount - locked_collateral.
-    let available_collateral = vault
-        .collateral_amount
-        .saturating_sub(vault.locked_collateral);
-    let bond_shares = par_lock_for(wsxmr_amount, vault.threshold_lamports_per_wsxmr);
-    let required = required_lamports(total_projected, vault.threshold_lamports_per_wsxmr)
-        .checked_add(bond_shares)
         .ok_or(WrapSynthError::MathOverflow)?;
     require!(
-        available_collateral >= required,
+        backing_after_bond >= required_lamports(other_obligations, threshold),
         WrapSynthError::InsufficientCollateral
     );
 
@@ -226,34 +224,27 @@ pub fn provide_lp_key(
 
     // Compute the par-value key bond at the vault's declared threshold — same
     // sizing as the set_mint_ready lock (EVM _parLockFor parity).
-    let bond_shares = par_lock_for(
-        request.wsxmr_amount,
-        vault.threshold_lamports_per_wsxmr,
-    );
+    let threshold = coverage_threshold(&mut ctx.accounts.market_pool, vault)?;
+    let bond_shares = par_lock_for(request.wsxmr_amount, threshold);
 
-    // Total collateral model: collateral_amount = total (locked included), so
-    // available = collateral_amount - locked_collateral.
-    let available_collateral = vault
-        .collateral_amount
-        .saturating_sub(vault.locked_collateral);
+    let idle_free = free_collateral(vault);
     require!(
-        available_collateral >= bond_shares,
+        idle_free >= bond_shares,
         WrapSynthError::InsufficientCollateral
     );
-
-    // Re-check coverage: remaining free collateral must still back
-    // debt+pendingDebt at the declared threshold.
-    let remaining_free = available_collateral - bond_shares;
+    let backing_after_bond = total_backing(vault).saturating_sub(bond_shares);
     let actual_debt = get_actual_debt(
         vault.normalized_debt,
         ctx.accounts.global_state.load()?.global_debt_index,
     );
-    let projected_debt = actual_debt
+    // pending_debt already includes this mint; exclude it from coverage because
+    // the bond covers the mutually exclusive failure outcome.
+    let other_obligations = actual_debt
         .checked_add(vault.pending_debt)
-        .ok_or(WrapSynthError::MathOverflow)?;
+        .ok_or(WrapSynthError::MathOverflow)?
+        .saturating_sub(request.wsxmr_amount);
     require!(
-        remaining_free
-            >= required_lamports(projected_debt, vault.threshold_lamports_per_wsxmr),
+        backing_after_bond >= required_lamports(other_obligations, threshold),
         WrapSynthError::InsufficientCollateral
     );
 
@@ -298,40 +289,33 @@ pub fn set_mint_ready(ctx: Context<SetMintReady>) -> Result<()> {
 
     let vault = &mut ctx.accounts.vault;
 
-    // Snapshot the vault's declared threshold — this becomes the mint's par
-    // settlement rate (EVM thresholdAtReady parity).
-    let threshold = vault.threshold_lamports_per_wsxmr;
-
-    // Re-price the par-value lock at ready time against the declared threshold
+    // Snapshot the effective coverage threshold — market-priced when active,
+    // otherwise the LP quote/static floor. This becomes the mint's par settlement rate.
+    let threshold = coverage_threshold(&mut ctx.accounts.market_pool, vault)?;
     let lock_shares = par_lock_for(request.wsxmr_amount, threshold);
 
-    // Total model: available = collateral_amount - locked_collateral (excludes
-    // the key bond); adding it back gives the free collateral the new lock must
-    // fit within.
     let current_locked = request.locked_collateral;
-    let available_collateral = vault
-        .collateral_amount
-        .saturating_sub(vault.locked_collateral);
-    let mut remaining_free = available_collateral
+    let idle_before_reprice = free_collateral(vault)
         .checked_add(current_locked)
         .ok_or(WrapSynthError::MathOverflow)?;
     require!(
-        remaining_free >= lock_shares,
+        idle_before_reprice >= lock_shares,
         WrapSynthError::InsufficientCollateral
     );
-    remaining_free -= lock_shares;
-
-    // Re-check coverage: remaining free collateral must still back
-    // debt+pendingDebt at the declared threshold.
+    let backing_before_reprice = total_backing(vault)
+        .checked_add(current_locked)
+        .ok_or(WrapSynthError::MathOverflow)?;
+    let backing_after_lock = backing_before_reprice.saturating_sub(lock_shares);
     let actual_debt = get_actual_debt(
         vault.normalized_debt,
         ctx.accounts.global_state.load()?.global_debt_index,
     );
-    let projected_debt = actual_debt
+    let other_obligations = actual_debt
         .checked_add(vault.pending_debt)
-        .ok_or(WrapSynthError::MathOverflow)?;
+        .ok_or(WrapSynthError::MathOverflow)?
+        .saturating_sub(request.wsxmr_amount);
     require!(
-        remaining_free >= required_lamports(projected_debt, threshold),
+        backing_after_lock >= required_lamports(other_obligations, threshold),
         WrapSynthError::InsufficientCollateral
     );
 
@@ -400,6 +384,7 @@ pub fn finalize_mint(ctx: Context<FinalizeMint>) -> Result<()> {
     // Extract bump and account_info before mutable borrows (needed for CPIs).
     let gs_bump = ctx.accounts.global_state.load()?.bump;
     let gs_info = ctx.accounts.global_state.to_account_info();
+    let vault_account_info = ctx.accounts.vault.to_account_info();
 
     execute_finalize(
         request,
@@ -408,11 +393,13 @@ pub fn finalize_mint(ctx: Context<FinalizeMint>) -> Result<()> {
         &ctx.accounts.wsxmr_mint,
         &ctx.accounts.recipient_wsxmr_ata,
         &ctx.accounts.lp_wsxmr_ata,
-        &ctx.accounts.vault_collateral_escrow,
-        &ctx.accounts.collateral_escrow,
+        &vault_account_info,
+        &ctx.accounts.vault_collateral_escrow.to_account_info(),
+        &ctx.accounts.collateral_mint.to_account_info(),
+        &ctx.accounts.collateral_escrow.to_account_info(),
         &mut ctx.accounts.pending_returns,
+        &ctx.accounts.collateral_token_program,
         &ctx.accounts.token_program,
-        &ctx.accounts.system_program,
         gs_info,
         gs_bump,
     )
@@ -429,11 +416,13 @@ fn execute_finalize<'a>(
     wsxmr_mint: &InterfaceAccount<'a, Mint>,
     recipient_wsxmr_ata: &InterfaceAccount<'a, TokenAccount>,
     lp_wsxmr_ata: &InterfaceAccount<'a, TokenAccount>,
+    vault_account: &AccountInfo<'a>,
     vault_collateral_escrow: &AccountInfo<'a>,
+    collateral_mint: &AccountInfo<'a>,
     collateral_escrow: &AccountInfo<'a>,
     initiator_returns: &mut PendingReturns,
+    collateral_token_program: &Program<'a, Token>,
     token_program: &Program<'a, Token2022>,
-    system_program: &Program<'a, System>,
     gs_info: AccountInfo<'a>,
     gs_bump: u8,
 ) -> Result<()> {
@@ -471,10 +460,13 @@ fn execute_finalize<'a>(
             // across it is safe.
             slash_to_pool(
                 vault,
+                vault_account,
                 vault_collateral_escrow,
+                collateral_mint,
                 collateral_escrow,
-                &system_program.to_account_info(),
+                collateral_token_program,
                 request.locked_collateral,
+                COLLATERAL_TOKEN_DECIMALS,
             )?;
         }
         if request.griefing_deposit > 0 {
@@ -595,6 +587,7 @@ pub fn cancel_mint(ctx: Context<CancelMint>) -> Result<()> {
         WrapSynthError::TimeoutNotReached
     );
 
+    let vault_account_info = ctx.accounts.vault.to_account_info();
     let vault = &mut ctx.accounts.vault;
     let original_status = request.status;
 
@@ -641,11 +634,13 @@ pub fn cancel_mint(ctx: Context<CancelMint>) -> Result<()> {
             &ctx.accounts.wsxmr_mint,
             &ctx.accounts.recipient_wsxmr_ata,
             &ctx.accounts.lp_wsxmr_ata,
-            &ctx.accounts.vault_collateral_escrow,
-            &ctx.accounts.collateral_escrow,
+            &vault_account_info,
+            &ctx.accounts.vault_collateral_escrow.to_account_info(),
+            &ctx.accounts.collateral_mint.to_account_info(),
+            &ctx.accounts.collateral_escrow.to_account_info(),
             &mut ctx.accounts.initiator_returns,
+            &ctx.accounts.collateral_token_program,
             &ctx.accounts.token_program,
-            &ctx.accounts.system_program,
             gs_info,
             gs_bump,
         )?;
@@ -747,6 +742,7 @@ pub fn reclaim_parked_deposit(ctx: Context<ReclaimParkedDeposit>) -> Result<()> 
 
     request.status = MintStatus::Cancelled;
 
+    let vault_account_info = ctx.accounts.vault.to_account_info();
     let vault = &mut ctx.accounts.vault;
     // Release the key bond reservation. If the vault was not liquidated, slash it
     // to the user — the LP never revealed lp_secret. If liquidated (nonce changed),
@@ -776,10 +772,13 @@ pub fn reclaim_parked_deposit(ctx: Context<ReclaimParkedDeposit>) -> Result<()> 
                 .ok_or(WrapSynthError::MathOverflow)?;
             slash_to_pool(
                 vault,
-                &ctx.accounts.vault_collateral_escrow,
-                &ctx.accounts.collateral_escrow,
-                &ctx.accounts.system_program.to_account_info(),
+                &vault_account_info,
+                &ctx.accounts.vault_collateral_escrow.to_account_info(),
+                &ctx.accounts.collateral_mint.to_account_info(),
+                &ctx.accounts.collateral_escrow.to_account_info(),
+                &ctx.accounts.collateral_token_program,
                 request.locked_collateral,
+                COLLATERAL_TOKEN_DECIMALS,
             )?;
         } else if vault.locked_collateral >= request.locked_collateral {
             vault.locked_collateral -= request.locked_collateral;
@@ -880,6 +879,7 @@ pub fn sweep_unclaimed_expired_mint(ctx: Context<SweepUnclaimedExpiredMint>) -> 
         WrapSynthError::TimeoutNotReached
     );
 
+    let vault_account_info = ctx.accounts.vault.to_account_info();
     let vault = &mut ctx.accounts.vault;
     request.status = MintStatus::Cancelled;
     vault.pending_mint_count = vault.pending_mint_count.saturating_sub(1);
@@ -912,10 +912,13 @@ pub fn sweep_unclaimed_expired_mint(ctx: Context<SweepUnclaimedExpiredMint>) -> 
                 .ok_or(WrapSynthError::MathOverflow)?;
             slash_to_pool(
                 vault,
-                &ctx.accounts.vault_collateral_escrow,
-                &ctx.accounts.collateral_escrow,
-                &ctx.accounts.system_program.to_account_info(),
+                &vault_account_info,
+                &ctx.accounts.vault_collateral_escrow.to_account_info(),
+                &ctx.accounts.collateral_mint.to_account_info(),
+                &ctx.accounts.collateral_escrow.to_account_info(),
+                &ctx.accounts.collateral_token_program,
                 request.locked_collateral,
+                COLLATERAL_TOKEN_DECIMALS,
             )?;
         } else if vault.locked_collateral >= request.locked_collateral {
             vault.locked_collateral -= request.locked_collateral;
@@ -965,6 +968,9 @@ pub struct InitiateMint<'info> {
     )]
     pub global_state: AccountLoader<'info, GlobalState>,
 
+    #[account(mut, seeds = [MARKET_POOL_SEED], bump = market_pool.bump)]
+    pub market_pool: Box<Account<'info, crate::state::MarketPool>>,
+
     #[account(
         init,
         payer = initiator,
@@ -1007,6 +1013,9 @@ pub struct SetMintReady<'info> {
     )]
     pub global_state: AccountLoader<'info, GlobalState>,
 
+    #[account(mut, seeds = [MARKET_POOL_SEED], bump = market_pool.bump)]
+    pub market_pool: Box<Account<'info, crate::state::MarketPool>>,
+
     #[account(
         mut,
         seeds = [MINT_REQUEST_SEED, mint_request.request_id.as_ref()],
@@ -1044,13 +1053,13 @@ pub struct FinalizeMint<'info> {
     pub mint_request: Box<Account<'info, MintRequest>>,
 
     #[account(mut)]
-    pub wsxmr_mint: InterfaceAccount<'info, Mint>,
+    pub wsxmr_mint: Box<InterfaceAccount<'info, Mint>>,
 
     #[account(mut)]
-    pub recipient_wsxmr_ata: InterfaceAccount<'info, TokenAccount>,
+    pub recipient_wsxmr_ata: Box<InterfaceAccount<'info, TokenAccount>>,
 
     #[account(mut)]
-    pub lp_wsxmr_ata: InterfaceAccount<'info, TokenAccount>,
+    pub lp_wsxmr_ata: Box<InterfaceAccount<'info, TokenAccount>>,
 
     /// Pre-existing PendingReturns for mint initiator. Created via initialize_pending_returns.
     #[account(
@@ -1059,22 +1068,27 @@ pub struct FinalizeMint<'info> {
     )]
     pub pending_returns: Account<'info, crate::state::PendingReturns>,
 
-    /// CHECK: lamport-only vault collateral escrow PDA — validated by seeds
+    #[account(constraint = collateral_mint.key() == global_state.load()?.collateral_mint @ WrapSynthError::InvalidCollateralAccount)]
+    pub collateral_mint: Box<Account<'info, CollateralMint>>,
+
     #[account(
         mut,
         seeds = [VAULT_COLLATERAL_SEED, vault.key().as_ref()],
         bump,
+        constraint = vault_collateral_escrow.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount,
+        constraint = vault_collateral_escrow.owner == vault.key() @ WrapSynthError::InvalidCollateralAccount,
     )]
-    pub vault_collateral_escrow: AccountInfo<'info>,
+    pub vault_collateral_escrow: Box<Account<'info, CollateralTokenAccount>>,
 
-    /// CHECK: lamport-only program collateral pool PDA — validated by seeds
     #[account(
         mut,
         seeds = [PROGRAM_COLLATERAL_SEED],
         bump,
+        constraint = collateral_escrow.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount,
     )]
-    pub collateral_escrow: AccountInfo<'info>,
+    pub collateral_escrow: Box<Account<'info, CollateralTokenAccount>>,
 
+    pub collateral_token_program: Program<'info, Token>,
     pub token_program: Program<'info, Token2022>,
     pub system_program: Program<'info, System>,
 }
@@ -1096,6 +1110,9 @@ pub struct ProvideLPKey<'info> {
         bump,
     )]
     pub global_state: AccountLoader<'info, GlobalState>,
+
+    #[account(mut, seeds = [MARKET_POOL_SEED], bump = market_pool.bump)]
+    pub market_pool: Box<Account<'info, crate::state::MarketPool>>,
 
     #[account(
         mut,
@@ -1190,22 +1207,27 @@ pub struct ReclaimParkedDeposit<'info> {
     )]
     pub initiator_returns: Box<Account<'info, PendingReturns>>,
 
-    /// CHECK: lamport-only vault collateral escrow PDA — validated by seeds
+    #[account(constraint = collateral_mint.key() == global_state.load()?.collateral_mint @ WrapSynthError::InvalidCollateralAccount)]
+    pub collateral_mint: Box<Account<'info, CollateralMint>>,
+
     #[account(
         mut,
         seeds = [VAULT_COLLATERAL_SEED, vault.key().as_ref()],
         bump,
+        constraint = vault_collateral_escrow.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount,
+        constraint = vault_collateral_escrow.owner == vault.key() @ WrapSynthError::InvalidCollateralAccount,
     )]
-    pub vault_collateral_escrow: AccountInfo<'info>,
+    pub vault_collateral_escrow: Box<Account<'info, CollateralTokenAccount>>,
 
-    /// CHECK: lamport-only program collateral pool PDA — validated by seeds
     #[account(
         mut,
         seeds = [PROGRAM_COLLATERAL_SEED],
         bump,
+        constraint = collateral_escrow.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount,
     )]
-    pub collateral_escrow: AccountInfo<'info>,
+    pub collateral_escrow: Box<Account<'info, CollateralTokenAccount>>,
 
+    pub collateral_token_program: Program<'info, Token>,
     pub token_program: Program<'info, Token2022>,
     pub system_program: Program<'info, System>,
 }
@@ -1280,22 +1302,27 @@ pub struct SweepUnclaimedExpiredMint<'info> {
     )]
     pub initiator_returns: Box<Account<'info, PendingReturns>>,
 
-    /// CHECK: lamport-only vault collateral escrow PDA — validated by seeds
+    #[account(constraint = collateral_mint.key() == global_state.load()?.collateral_mint @ WrapSynthError::InvalidCollateralAccount)]
+    pub collateral_mint: Box<Account<'info, CollateralMint>>,
+
     #[account(
         mut,
         seeds = [VAULT_COLLATERAL_SEED, vault.key().as_ref()],
         bump,
+        constraint = vault_collateral_escrow.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount,
+        constraint = vault_collateral_escrow.owner == vault.key() @ WrapSynthError::InvalidCollateralAccount,
     )]
-    pub vault_collateral_escrow: AccountInfo<'info>,
+    pub vault_collateral_escrow: Box<Account<'info, CollateralTokenAccount>>,
 
-    /// CHECK: lamport-only program collateral pool PDA — validated by seeds
     #[account(
         mut,
         seeds = [PROGRAM_COLLATERAL_SEED],
         bump,
+        constraint = collateral_escrow.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount,
     )]
-    pub collateral_escrow: AccountInfo<'info>,
+    pub collateral_escrow: Box<Account<'info, CollateralTokenAccount>>,
 
+    pub collateral_token_program: Program<'info, Token>,
     pub token_program: Program<'info, Token2022>,
     pub system_program: Program<'info, System>,
 }
@@ -1343,30 +1370,35 @@ pub struct CancelMint<'info> {
 
     // ── Accounts required only for the SECRET_REVEALED branch (inline finalize) ──
     #[account(mut)]
-    pub wsxmr_mint: InterfaceAccount<'info, Mint>,
+    pub wsxmr_mint: Box<InterfaceAccount<'info, Mint>>,
 
     #[account(mut)]
-    pub recipient_wsxmr_ata: InterfaceAccount<'info, TokenAccount>,
+    pub recipient_wsxmr_ata: Box<InterfaceAccount<'info, TokenAccount>>,
 
     #[account(mut)]
-    pub lp_wsxmr_ata: InterfaceAccount<'info, TokenAccount>,
+    pub lp_wsxmr_ata: Box<InterfaceAccount<'info, TokenAccount>>,
 
-    /// CHECK: lamport-only vault collateral escrow PDA — validated by seeds
+    #[account(constraint = collateral_mint.key() == global_state.load()?.collateral_mint @ WrapSynthError::InvalidCollateralAccount)]
+    pub collateral_mint: Box<Account<'info, CollateralMint>>,
+
     #[account(
         mut,
         seeds = [VAULT_COLLATERAL_SEED, vault.key().as_ref()],
         bump,
+        constraint = vault_collateral_escrow.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount,
+        constraint = vault_collateral_escrow.owner == vault.key() @ WrapSynthError::InvalidCollateralAccount,
     )]
-    pub vault_collateral_escrow: AccountInfo<'info>,
+    pub vault_collateral_escrow: Box<Account<'info, CollateralTokenAccount>>,
 
-    /// CHECK: lamport-only program collateral pool PDA — validated by seeds
     #[account(
         mut,
         seeds = [PROGRAM_COLLATERAL_SEED],
         bump,
+        constraint = collateral_escrow.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount,
     )]
-    pub collateral_escrow: AccountInfo<'info>,
+    pub collateral_escrow: Box<Account<'info, CollateralTokenAccount>>,
 
+    pub collateral_token_program: Program<'info, Token>,
     pub token_program: Program<'info, Token2022>,
     pub system_program: Program<'info, System>,
 }

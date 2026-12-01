@@ -20,6 +20,7 @@
 //
 import { SystemProgram } from '@solana/web3.js';
 import {
+  TOKEN_PROGRAM_ID,
   TOKEN_2022_PROGRAM_ID,
   getAssociatedTokenAddressSync,
   getAccount,
@@ -32,7 +33,7 @@ import {
 } from '../../client/pdas.js';
 
 const KICK_GRACE_S = 3_600;
-const AUCTION_OPEN_DELAY_S = 300;
+const AUCTION_OPEN_DELAY_S = 1_800;
 const WATCH_ONLY = process.env.WATCH_ONLY === '1';
 const LOOP_S = process.argv.includes('--loop')
   ? Number(process.argv[process.argv.indexOf('--loop') + 1] || 60)
@@ -43,9 +44,53 @@ const c = WrapSynthClient.fromDevnet(
 );
 const me = c.payer;
 
-/** lamports required to cover `wsxmr` at the vault's declared threshold. */
+/** collateral base units required to cover `wsxmr` at the given threshold. */
 const required = (wsxmr, threshold) =>
   (BigInt(wsxmr) * BigInt(threshold)) / 10n ** 8n;
+
+const Q64 = 1n << 64n;
+function sampleWindowJs(pool, windowSec) {
+  const width = Number(pool.bucketWidth.toString());
+  const now = Number(pool.lastUpdate.toString());
+  if (!windowSec || width <= 0) return [0n, 0n];
+  if (now < Number(pool.createdAt.toString()) + windowSec) return [0n, 0n];
+  const target = now - windowSec;
+  let priceInt = 0n, invInt = 0n;
+  for (const b of pool.buckets) {
+    const idx = Number(b.index.toString());
+    if (idx <= 0) continue;
+    const start = idx * width, end = start + width;
+    const os = Math.max(start, target), oe = Math.min(end, now);
+    if (oe <= os) continue;
+    const overlap = BigInt(oe - os), w = BigInt(width);
+    priceInt += (BigInt(b.priceIntegral.toString()) * overlap) / w;
+    invInt += (BigInt(b.inverseLiquidityIntegralQ64.toString()) * overlap) / w;
+  }
+  if (priceInt === 0n || invInt === 0n) return [0n, 0n];
+  return [priceInt / BigInt(windowSec), (BigInt(windowSec) * Q64) / invInt];
+}
+
+function endogenousLiquidationThreshold(pool) {
+  const windows = pool.twapWindows.map((w) => Number(w.toString()));
+  const samples = windows.map((w) => sampleWindowJs(pool, w));
+  if (samples.some(([p, l]) => p === 0n || l === 0n)) return null;
+  let minLiq = samples.map(([, l]) => l).reduce((a, b) => (a < b ? a : b));
+  const shares = BigInt(pool.totalShares.toString());
+  if (shares < minLiq) minLiq = shares;
+  if (minLiq < BigInt(pool.minLiquidity.toString()) || minLiq < 1000n) return null;
+  const prices = samples.map(([p]) => p);
+  const minPrice = prices.reduce((a, b) => (a < b ? a : b));
+  const maxPrice = prices.reduce((a, b) => (a > b ? a : b));
+  if (BigInt(pool.minDepthValue.toString()) > 0n) {
+    const wVal = (BigInt(pool.wsxmrReserve.toString()) * minPrice) / 10n ** 8n;
+    const depth = BigInt(pool.collateralReserve.toString()) + wVal;
+    if (depth < BigInt(pool.minDepthValue.toString())) return null;
+  }
+  return {
+    liquidationThreshold: (minPrice * 120n) / 100n,
+    mintThreshold: (maxPrice * 150n + 99n) / 100n,
+  };
+}
 
 function phaseOf(auction, now) {
   if (!auction.active) return 'NONE';
@@ -102,11 +147,12 @@ async function pass() {
               caller: me.publicKey,
               vault: vaultKey,
               auction: aucKey,
-              kicker: auction.kicker,
+              collateralMint: c.collateralMint,
+              kickerCollateralAta: getAssociatedTokenAddressSync(c.collateralMint, auction.kicker, true, TOKEN_PROGRAM_ID),
               bondEscrow,
               vaultCollateralEscrow: vaultEscrow,
               globalState: c.globalState,
-              systemProgram: SystemProgram.programId,
+              collateralTokenProgram: TOKEN_PROGRAM_ID,
             }),
             []
           );
@@ -137,14 +183,16 @@ async function pass() {
             bidder: me.publicKey,
             vault: vaultKey,
             auction: aucKey,
-            kicker: auction.kicker,
+            collateralMint: c.collateralMint,
+            kickerCollateralAta: getAssociatedTokenAddressSync(c.collateralMint, auction.kicker, true, TOKEN_PROGRAM_ID),
+            bidderCollateralAta: getAssociatedTokenAddressSync(c.collateralMint, me.publicKey, true, TOKEN_PROGRAM_ID),
             bondEscrow,
             globalState: c.globalState,
             wsxmrMint: c.wsxmrMint,
             bidderWsxmrAta: ata,
             vaultCollateralEscrow: vaultEscrow,
+            collateralTokenProgram: TOKEN_PROGRAM_ID,
             tokenProgram: TOKEN_2022_PROGRAM_ID,
-            systemProgram: SystemProgram.programId,
           }),
           []
         );
@@ -156,15 +204,37 @@ async function pass() {
     }
 
     // ── Kickable? free < required(debt+pending) at declared threshold ────
-    if (!v.active || v.frozen || debt === 0n || free >= needed) continue;
+    // Program rule: endogenous liquidation threshold when oracle active,
+    // else the vault's own declared threshold (post-R8 fix).
+    if (!v.active || v.frozen || debt === 0n) continue;
+    let liqThreshold = threshold;
+    let oracleNote = 'static';
+    try {
+      const pool = await c.fetchRetry(() =>
+        c.program.account.marketPool.fetch(c.marketPool)
+      );
+      const risk = endogenousLiquidationThreshold(pool);
+      if (risk) {
+        liqThreshold = risk.liquidationThreshold;
+        oracleNote = 'endogenous';
+      }
+    } catch {}
+    const backing = free + BigInt(v.deployedCollateral?.toString() || 0);
+    const neededLiq = required(debt + pending, liqThreshold);
+    if (backing >= neededLiq) continue;
+    console.log(`    undercovered at ${oracleNote} terms: backing ${backing} < required ${neededLiq}`);
     try {
       const sig = await c.rpcIx(
         c.program.methods.kick().accounts({
           kicker: me.publicKey,
           vault: vaultKey,
           auction: aucKey,
+          collateralMint: c.collateralMint,
+          kickerCollateralAta: getAssociatedTokenAddressSync(c.collateralMint, me.publicKey, true, TOKEN_PROGRAM_ID),
           bondEscrow: auctionBondEscrowPda(vaultKey, c.programId),
           globalState: c.globalState,
+          marketPool: c.marketPool,
+          collateralTokenProgram: TOKEN_PROGRAM_ID,
           systemProgram: SystemProgram.programId,
         }),
         []

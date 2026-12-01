@@ -234,9 +234,7 @@ contract PoolSwapTestRobin is RobinhoodMockTestBase, IUniswapV3SwapCallbackRobin
 
         vm.prank(user);
         wsxmr.approve(address(hub), type(uint256).max);
-
-        vm.prank(user);
-        uint256 tokenId = CoLPFacet(address(hub)).userOpenCoLP(lp, wsxmrToDeposit, 1e18, block.timestamp + 1 hours);
+        uint256 tokenId = _openUserCoLP(wsxmrToDeposit, 1e18, block.timestamp + 1 hours);
         assertTrue(tokenId > 0, "Co-LP should return valid tokenId");
 
         console.log("Co-LP created, tokenId:", tokenId);
@@ -316,8 +314,7 @@ contract PoolSwapTestRobin is RobinhoodMockTestBase, IUniswapV3SwapCallbackRobin
         uint256 wsxmrToDeposit = 1 * 1e8;
         vm.prank(user);
         wsxmr.approve(address(hub), type(uint256).max);
-        vm.prank(user);
-        uint256 tokenId = CoLPFacet(address(hub)).userOpenCoLP(lp, wsxmrToDeposit, 1e18, block.timestamp + 1 hours);
+        uint256 tokenId = _openUserCoLP(wsxmrToDeposit, 1e18, block.timestamp + 1 hours);
         assertTrue(tokenId > 0, "Co-LP should return valid tokenId");
 
         // 4. Trade against the position to generate fees
@@ -359,9 +356,9 @@ contract PoolSwapTestRobin is RobinhoodMockTestBase, IUniswapV3SwapCallbackRobin
         VaultFacet(address(hub)).setMinBurnAmount(0);
         VaultFacet(address(hub)).setMintGriefingDeposit(0.001 ether);
 
-        deal(USDE, lp, 2000 ether);
-        IERC20(USDE).approve(address(hub), 2000 ether);
-        VaultFacet(address(hub)).depositCollateral(2000 ether); // covers 5 wsXMR (~$1500) co-LP + buffer
+        deal(USDE, lp, 3000 ether);
+        IERC20(USDE).approve(address(hub), 3000 ether);
+        VaultFacet(address(hub)).depositCollateral(2500 ether); // covers 5 wsXMR (~$2100) value-matched leg + buffer
         vm.stopPrank();
 
         // 2. Give user wsXMR directly (skip mint cycle)
@@ -371,8 +368,7 @@ contract PoolSwapTestRobin is RobinhoodMockTestBase, IUniswapV3SwapCallbackRobin
         uint256 wsxmrToDeposit = 5 * 1e8; // 5 wsXMR
         vm.prank(user);
         wsxmr.approve(address(hub), type(uint256).max);
-        vm.prank(user);
-        uint256 tokenId = CoLPFacet(address(hub)).userOpenCoLP(lp, wsxmrToDeposit, 1e18, block.timestamp + 1 hours);
+        uint256 tokenId = _openUserCoLP(wsxmrToDeposit, 1e18, block.timestamp + 1 hours);
         assertTrue(tokenId > 0, "Co-LP should return valid tokenId");
 
         console.log("Co-LP tokenId:", tokenId);
@@ -395,6 +391,62 @@ contract PoolSwapTestRobin is RobinhoodMockTestBase, IUniswapV3SwapCallbackRobin
         vm.prank(lp);
         VaultFacet(address(hub)).withdrawCollateral(withdrawShares);
         console.log("Small collateral withdrawal succeeded after Co-LP");
+    }
+
+
+    // ========== Co-LP concentration cap: per-vault, multi-vault activation path ==========
+    function test_CoLPConcentrationCap_PerVaultAndIndependentVaults() public {
+        vm.startPrank(lp);
+        VaultFacet(address(hub)).createVault();
+        deal(USDE, lp, 500 ether);
+        IERC20(USDE).approve(address(hub), 500 ether);
+        VaultFacet(address(hub)).depositCollateral(500 ether);
+        vm.stopPrank();
+
+        address lp2 = makeAddr("lp2");
+        vm.startPrank(lp2);
+        VaultFacet(address(hub)).createVault();
+        deal(USDE, lp2, 500 ether);
+        IERC20(USDE).approve(address(hub), 500 ether);
+        VaultFacet(address(hub)).depositCollateral(500 ether);
+        vm.stopPrank();
+
+        deal(address(wsxmr), user, 3 * 1e8);
+        vm.prank(user);
+        wsxmr.approve(address(hub), type(uint256).max);
+
+        uint256 wsxmrAmount = 1e7; // 0.1 wsXMR
+        uint256 deadline = block.timestamp + 1 hours;
+        uint256 firstTokenId = _openUserCoLP(wsxmrAmount, 0, deadline);
+        assertTrue(firstTokenId > 0, "initial uncapped co-LP should open");
+
+        uint256 tracked = hub.vaultCoLPLiquidity(lp);
+        assertGt(tracked, 0, "vault co-LP liquidity must be tracked");
+
+        // Make the first vault's existing liquidity exactly 50% of the activation floor.
+        // Equality is allowed; any additional protocol-mediated co-LP for that vault is not.
+        hub.setEndogenousRiskConfig(address(0), tracked * 2);
+
+        (, int24 referenceTick,,,,,) = IUniswapV3Pool(poolAddr).slot0();
+        uint256 collateralAmount = CoLPFacet(address(hub)).getCoLPQuoteCollateralAmount(wsxmrAmount, referenceTick);
+
+        vm.prank(user);
+        bytes32 cappedReq = CoLPFacet(address(hub)).requestCoLP(lp, wsxmrAmount, deadline);
+        vm.prank(lp);
+        vm.expectRevert(bytes4(keccak256("CoLPConcentrationCap()")));
+        CoLPFacet(address(hub)).fulfillCoLP(cappedReq, collateralAmount, referenceTick);
+        vm.prank(user);
+        CoLPFacet(address(hub)).cancelCoLPRequest(cappedReq);
+
+        // The cap is per vault, not global: a second independently collateralized
+        // vault can supply the other 50% needed for activation.
+        vm.prank(user);
+        bytes32 secondReq = CoLPFacet(address(hub)).requestCoLP(lp2, wsxmrAmount, deadline);
+        vm.prank(lp2);
+        uint256 secondTokenId = CoLPFacet(address(hub)).fulfillCoLP(secondReq, collateralAmount, referenceTick);
+        assertTrue(secondTokenId > 0, "independent vault should be able to supply the other half");
+        assertEq(hub.vaultCoLPLiquidity(lp), tracked, "first vault tracking unchanged");
+        assertGt(hub.vaultCoLPLiquidity(lp2), 0, "second vault liquidity tracked");
     }
 
     // Helper to get user's mint requests

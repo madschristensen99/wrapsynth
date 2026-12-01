@@ -1,118 +1,222 @@
 #!/usr/bin/env node
 // devnet-setup.js — one-time devnet provisioning after `anchor deploy`.
 //
-//   node scripts/devnet-setup.js
+//   DEVNET_URL=https://... node scripts/devnet-setup.js
 //
-// Creates (idempotently):
-//   - rent-floor funding for the global lamport escrow PDAs
-//   - protocol initialize (GlobalState, wsXMR mint)
-// Collateral is native SOL — no stand-in mint, no ATAs needed.
-// No oracle accounts: thresholds are LP-declared on-chain parameters.
-// Writes devnet/devnet-config.json consumed by the LP server and frontend.
+// SPL-collateral/endogenous-market deployment. Creates (idempotently):
+//   - a 6-decimal devnet collateral substitute mint (key persisted locally)
+//   - protocol initialize (GlobalState, wsXMR mint, program collateral vault)
+//   - the program-owned wsXMR/collateral market and risk-oracle configuration
+// Writes devnet/devnet-config.json consumed by smoke tests, LP server, frontend.
 "use strict";
 
 const fs = require("fs");
 const path = require("path");
 const {
-  Keypair, PublicKey, SystemProgram, Transaction, LAMPORTS_PER_SOL,
+  Keypair,
+  SystemProgram,
   SYSVAR_RENT_PUBKEY,
+  LAMPORTS_PER_SOL,
 } = require("@solana/web3.js");
-const { TOKEN_2022_PROGRAM_ID } = require("@solana/spl-token");
+const {
+  TOKEN_PROGRAM_ID,
+  TOKEN_2022_PROGRAM_ID,
+  createMint,
+  getMint,
+} = require("@solana/spl-token");
+const anchor = require("@coral-xyz/anchor");
 const L = require("./devnet-lib");
 
-async function send(tx, signers) {
-  const sig = await L.conn.sendTransaction(tx, signers);
-  await confirm(sig);
-  return sig;
-}
-
-// HTTP-poll confirmation — avoids websocket subs that die under devnet 429s.
-async function confirm(sig, timeoutMs = 60_000) {
-  const t0 = Date.now();
-  while (Date.now() - t0 < timeoutMs) {
-    const st = await L.conn.getSignatureStatuses([sig]);
-    const v = st?.value?.[0];
-    if (v?.err) throw new Error("tx failed: " + JSON.stringify(v.err));
-    if (v?.confirmationStatus === "confirmed" || v?.confirmationStatus === "finalized") return;
-    await new Promise((r) => setTimeout(r, 1200));
-  }
-  throw new Error("confirmation timeout: " + sig);
-}
+// Capped-beta deployment parameters. These are intentionally conservative but
+// short enough for devnet operational iteration; production should use longer.
+const SHORT_WINDOW = 2 * 60 * 60;
+const MEDIUM_WINDOW = 6 * 60 * 60;
+const LONG_WINDOW = 24 * 60 * 60;
+// With the devnet seeding plan one balanced co-LP position is ~25.1m shares.
+// Four independent vaults are required to cross the 80m floor while each stays
+// under the 50% concentration cap. Units are pool shares, not token base units.
+const MIN_LIQUIDITY = new anchor.BN("80000000");
+// 50 collateral units of pool depth, in raw 6-decimal collateral units.
+const MIN_DEPTH_VALUE = new anchor.BN("50000000");
 
 async function main() {
   const admin = L.adminKeypair();
   const conn = L.conn;
+  console.log("cluster rpc:", L.DEVNET_URL);
   console.log("admin:", admin.publicKey.toBase58());
-  console.log("balance:", (await conn.getBalance(admin.publicKey)) / LAMPORTS_PER_SOL, "SOL");
+  console.log(
+    "balance:",
+    (await conn.getBalance(admin.publicKey)) / LAMPORTS_PER_SOL,
+    "SOL"
+  );
 
   const program = L.loadProgram(admin);
-
-  // Sanity: the program must be deployed
   {
     const info = await conn.getAccountInfo(L.PROGRAM_ID);
-    if (!info || !info.executable) throw new Error(`vault-manager not deployed at ${L.PROGRAM_ID.toBase58()}`);
+    if (!info || !info.executable)
+      throw new Error(
+        `vault-manager not deployed at ${L.PROGRAM_ID.toBase58()}`
+      );
   }
 
-  const collateralEscrow = L.findPda([L.PROGRAM_COLLATERAL_SEED]);
-
-  // ── 1. Rent-floor funding for lamport escrows ────────────────────────────
-  // A data-less PDA left with (0, rentMin) lamports violates rent — floor-fund
-  // the global escrows once; tracked deposits/withdrawals sit on top.
-  {
-    const rentFloor = await conn.getMinimumBalanceForRentExemption(0);
-    const fundTx = new Transaction();
-    for (const pda of [collateralEscrow, L.findPda([L.SOL_ESCROW_SEED])]) {
-      const info = await conn.getAccountInfo(pda);
-      if ((info?.lamports ?? 0) < rentFloor)
-        fundTx.add(SystemProgram.transfer({
-          fromPubkey: admin.publicKey, toPubkey: pda, lamports: rentFloor }));
+  // ── 1. Collateral substitute mint (6 decimals, clearly devnet-only) ──────
+  // Use a dedicated legacy-SPL mint file; the older collateral-mint.json was a
+  // Token-2022 experiment and is intentionally not reused for this deployment.
+  const mintFile = path.join(L.KEY_DIR, "collateral-mint-spl.json");
+  const collateralKp = fs.existsSync(mintFile)
+    ? L.loadKeypair(mintFile)
+    : L.keypairOrNew("collateral-mint-spl.json");
+  const collateralMint = collateralKp.publicKey;
+  let collateralMintTx = null;
+  const mintInfo = await conn.getAccountInfo(collateralMint);
+  if (!mintInfo) {
+    collateralMintTx = await createMint(
+      conn,
+      admin,
+      admin.publicKey,
+      null,
+      6,
+      collateralKp,
+      undefined,
+      TOKEN_PROGRAM_ID
+    );
+    console.log(
+      "created devnet collateral mint:",
+      collateralMint.toBase58(),
+      collateralMintTx
+    );
+  } else {
+    const mint = await getMint(
+      conn,
+      collateralMint,
+      undefined,
+      TOKEN_PROGRAM_ID
+    );
+    if (mint.decimals !== 6)
+      throw new Error("collateral mint exists but is not 6 decimals");
+    if (!mint.mintAuthority || !mint.mintAuthority.equals(admin.publicKey)) {
+      throw new Error(
+        "collateral mint exists but admin is not its mint authority"
+      );
     }
-    if (fundTx.instructions.length) {
-      await send(fundTx, [admin]);
-      console.log("rent floor funded:", rentFloor, "lamports → escrows");
-    }
+    console.log(
+      "using existing devnet collateral mint:",
+      collateralMint.toBase58()
+    );
   }
 
-  // ── 2. Protocol initialize ───────────────────────────────────────────────
   const globalState = L.findPda([L.GLOBAL_STATE_SEED]);
   const wsxmrMint = L.findPda([L.WSXMR_MINT_SEED]);
+  const programCollateralVault = L.findPda([L.PROGRAM_COLLATERAL_SEED]);
+  const marketPool = L.findPda([L.MARKET_POOL_SEED]);
+  const marketCollateralVault = L.findPda([L.MARKET_COLLATERAL_VAULT_SEED]);
+  const marketWsxmrVault = L.findPda([L.MARKET_WSXMR_VAULT_SEED]);
+  const colpRequestEscrow = L.findPda([L.CO_LP_REQUEST_ESCROW_SEED]);
+
+  // ── 2. Protocol initialize ───────────────────────────────────────────────
+  let initializeTx = null;
   if (!(await conn.getAccountInfo(globalState))) {
-    await L.rpcIx(
-      program.methods
-        .initialize()
-        .accounts({
-          authority: admin.publicKey,
-          globalState,
-          wsxmrMint,
-          tokenProgram: TOKEN_2022_PROGRAM_ID,
-          systemProgram: SystemProgram.programId,
-          rent: SYSVAR_RENT_PUBKEY,
-        }),
-      [], admin
+    initializeTx = await L.rpcIx(
+      program.methods.initialize().accounts({
+        authority: admin.publicKey,
+        globalState,
+        wsxmrMint,
+        collateralMint,
+        programCollateralVault,
+        tokenProgram: TOKEN_2022_PROGRAM_ID,
+        collateralTokenProgram: TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+        rent: SYSVAR_RENT_PUBKEY,
+      }),
+      [],
+      admin
     );
-    console.log("initialized. wsXMR mint:", wsxmrMint.toBase58());
+    console.log("initialized protocol:", initializeTx);
   } else {
-    console.log("already initialized. wsXMR mint:", wsxmrMint.toBase58());
+    console.log("protocol already initialized:", globalState.toBase58());
   }
 
-  // ── 3. Emit config ───────────────────────────────────────────────────────
+  // ── 3. Endogenous market initialize ──────────────────────────────────────
+  let initializeMarketTx = null;
+  if (!(await conn.getAccountInfo(marketPool))) {
+    const builder = program.methods
+      .initializeMarket(
+        SHORT_WINDOW,
+        MEDIUM_WINDOW,
+        LONG_WINDOW,
+        MIN_LIQUIDITY,
+        MIN_DEPTH_VALUE
+      )
+      .accounts({
+        authority: admin.publicKey,
+        globalState,
+        marketPool,
+        collateralMint,
+        wsxmrMint,
+        marketCollateralVault,
+        marketWsxmrVault,
+        colpRequestEscrow,
+        collateralTokenProgram: TOKEN_PROGRAM_ID,
+        tokenProgram: TOKEN_2022_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      });
+    const tx = await builder.transaction();
+    tx.instructions.unshift(
+      anchor.web3.ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 })
+    );
+    initializeMarketTx = await L.sendAndConfirm(tx, [admin]);
+    console.log("initialized endogenous market:", initializeMarketTx);
+  } else {
+    console.log("market already initialized:", marketPool.toBase58());
+  }
+
+  // ── 4. Deployment manifest/config ────────────────────────────────────────
   const config = {
     cluster: "devnet",
     rpc: L.DEVNET_URL,
     programId: L.PROGRAM_ID.toBase58(),
+    deployerAuthority: admin.publicKey.toBase58(),
     globalState: globalState.toBase58(),
     wsxmrMint: wsxmrMint.toBase58(),
-    // Native SOL collateral — wSOL mint is the SPL identity (used by co-LP)
-    collateralMint: "So11111111111111111111111111111111111111112",
-    collateralEscrow: collateralEscrow.toBase58(),
-    solEscrow: L.findPda([L.SOL_ESCROW_SEED]).toBase58(),
-    authority: admin.publicKey.toBase58(),
+    collateralMint: collateralMint.toBase58(),
+    collateralDecimals: 6,
+    collateralKind:
+      "devnet USDC substitute — locally created test mint, no real value",
+    collateralMintAuthority: admin.publicKey.toBase58(),
+    programCollateralVault: programCollateralVault.toBase58(),
+    market: {
+      pool: marketPool.toBase58(),
+      collateralVault: marketCollateralVault.toBase58(),
+      wsxmrVault: marketWsxmrVault.toBase58(),
+      coLpRequestEscrow: colpRequestEscrow.toBase58(),
+      twapWindowsSeconds: [SHORT_WINDOW, MEDIUM_WINDOW, LONG_WINDOW],
+      minLiquidityShares: MIN_LIQUIDITY.toString(),
+      minDepthCollateralRaw: MIN_DEPTH_VALUE.toString(),
+      circularityNote:
+        "protocol co-LP depth counts toward activation by design; independent manipulation resistance is limited in capped beta",
+    },
     seeds: {
-      globalState: "global_state", wsxmrMint: "wsxmr_mint",
-      programCollateral: "program_collateral", vault: "vault",
-      vaultCollateral: "vault_collateral", pendingReturns: "pending_returns",
-      mintRequest: "mint_request", burnRequest: "burn_request", solEscrow: "sol_escrow",
-      auction: "auction", auctionBond: "auction_bond",
+      globalState: "global_state",
+      wsxmrMint: "wsxmr_mint",
+      programCollateral: "program_collateral",
+      vault: "vault",
+      vaultCollateral: "vault_collateral",
+      pendingReturns: "pending_returns",
+      mintRequest: "mint_request",
+      burnRequest: "burn_request",
+      auction: "auction",
+      auctionBond: "auction_bond",
+      marketPool: "market_pool",
+      marketCollateralVault: "market_collateral_vault",
+      marketWsxmrVault: "market_wsxmr_vault",
+      coLpRequestEscrow: "co_lp_request_escrow",
+      coLpPosition: "co_lp_position",
+      coLpRequest: "co_lp_request",
+    },
+    transactions: {
+      collateralMint: collateralMintTx,
+      initialize: initializeTx,
+      initializeMarket: initializeMarketTx,
     },
     generatedAt: new Date().toISOString(),
   };
@@ -120,7 +224,10 @@ async function main() {
   fs.mkdirSync(L.KEY_DIR, { recursive: true });
   fs.writeFileSync(out, JSON.stringify(config, null, 2));
   console.log("\nwrote", out);
-  console.log(JSON.stringify(config, null, 2));
+  console.log(JSON.stringify({ ...config, transactions: undefined }, null, 2));
 }
 
-main().catch((e) => { console.error(e); process.exit(1); });
+main().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});

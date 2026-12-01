@@ -1,8 +1,8 @@
-# WrapSynth LP Server (JS)
+# WrapSynth LP Node (JS)
 
-Automated liquidity provider node for WrapSynth. Monitors on-chain events, processes mints (XMR deposits), handles burns (XMR sends), watches for kicks on its own vault, and exposes a REST API for the frontend.
+Headless, 100% event-driven liquidity provider daemon for WrapSynth. Monitors on-chain events (`MintInitiated`, `BurnRequested`, `BurnCommitted`, `CoLPRequested`, `KickStarted`), scans/sends Monero via local `monero-wallet-rpc`, and submits settlement transactions on-chain. **Exposes zero HTTP endpoints and never communicates directly with the website.**
 
-**The protocol is oracle-free** — the server never pushes prices. Mint/burn settlement uses each vault's declared `thresholdSharesPerWsxmr` (normalized collateral per 1e8 wsXMR), which the LP sets on-chain via `setThreshold`.
+**No trusted third-party oracle** — atomic mint/burn execution never depends on an external price feed or price-push transaction. Risk admission can still read the deployment's own endogenous pool state on-chain.
 
 ---
 
@@ -16,21 +16,19 @@ cp .env.example .env
 npm start
 ```
 
-The server starts on `http://localhost:3001` (configurable via `PORT`).
-
 ### Prerequisites
 
 - Node.js v18+
-- The LP vault wallet funded with each chain's native gas token (BNB on BNB Chain, ETH on Base / Robinhood Chain)
+- The LP vault wallet funded with each chain's native gas token (BNB on BNB Chain, ETH on Base / Robinhood Chain / Ethereum; Robinhood activation is currently tooling-only pending frontend/ops exposure)
 - `monero-wallet-rpc` running locally (for XMR deposit scanning and burn sends) — shared across all chains
-- The wallet must have an active vault on each chain's wsXmrHub with deposited collateral (QQQB on BNB, cbBTC on Base, SPY on Robinhood, DAI on Ethereum) **and a declared threshold** (`setThreshold`)
+- The wallet must have an active vault on each chain's wsXmrHub with deposited collateral (QQQB on BNB, native USDC on Base, SPY on Robinhood, DAI on Ethereum) **and a declared threshold** (`setThreshold`)
 
 ### Starting monero-wallet-rpc
 
 ```bash
 monero-wallet-rpc --wallet-file /path/to/lp-wallet --password <wallet_password> \
   --rpc-bind-port 18082 --disable-rpc-login \
-  --daemon-address node.moneroworld.com:18089
+  --daemon-address 127.0.0.1:18081
 ```
 
 If using `--rpc-login user:pass`, set `MONERO_WALLET_RPC_USER` and `MONERO_WALLET_RPC_PASSWORD` in `.env`.
@@ -55,7 +53,7 @@ and an optional env var overriding its RPC list:
 
 | Entry field | Description |
 |-------------|-------------|
-| `key` | Short chain label used in logs, secrets files, and `/chains/<key>/` routes |
+| `key` | Short chain label used in logs, secrets files, and CLI recovery scripts |
 | `chainId` | EVM chain id |
 | `manifest` | Path to the deployment manifest (flat forge output or curated nested shape) |
 | `rpcEnv` | Env var holding comma-separated RPC URLs (e.g. `BNB_RPC_URLS`) |
@@ -64,14 +62,18 @@ and an optional env var overriding its RPC list:
 
 A chain whose manifest file doesn't exist is skipped with a warning, so
 `chains.json` can list BNB, Base, Robinhood, and Ethereum ahead of their deployments —
-each activates once its manifest lands. Per-chain state is fully isolated:
+each activates once its manifest lands. The daemon also refuses stale pre-hardening
+manifests: they must contain the endogenous-CDP risk model, the six core facets required
+by daemon validation (including `BurnSettlementFacet`), and the expected collateral token.
+Fresh deployments may carry additional entries for oracle-LP, co-LP request/position,
+liquidation-kick/backstop, and split-view facets; those extra manifest fields are
+informational for the daemon rather than required. Per-chain state is fully isolated:
 provider, nonce manager, `pendingMints`, `pendingBurns`, and secrets files
 (`lp-secrets-<key>.json`, `lp-burn-secrets-<key>.json`).
 
-HTTP chain selection: manual endpoints (`/mint/key`, `/mint/scan`, burn routes)
-accept a `chain` body/query param, and burn routes are also mounted under
-`/chains/<key>/...`. When exactly one chain is running, unprefixed routes keep
-working for backward compatibility.
+There is no HTTP chain-selection API. Each configured chain runs an isolated
+event listener automatically; operational intervention uses the CLI scripts
+listed below, not inbound HTTP requests.
 
 ### Monero
 
@@ -79,7 +81,7 @@ working for backward compatibility.
 |----------|-------------|
 | `MONERO_WALLET_RPC_URL` | URL of running `monero-wallet-rpc` instance (e.g. `http://localhost:18082`) |
 | `MONERO_VIEW_KEY` | LP's Monero private view key (hex, no 0x prefix) — needed to regenerate the main wallet if lost (mint deposit scanning uses the per-mint lpSecret as the view key) |
-| `MONERO_DAEMON_ADDRESS` | Monero daemon address for wallet-rpc (default: `xmr-node.cakewallet.com:18081`) |
+| `MONERO_DAEMON_ADDRESS` | Monero daemon address for wallet-rpc (default: local `127.0.0.1:18081`; use your own `monerod` for real funds) |
 | `MONERO_WALLET_RPC_USER` | Basic auth username (only if `--rpc-login` enabled) |
 | `MONERO_WALLET_RPC_PASSWORD` | Basic auth password (only if `--rpc-login` enabled) |
 
@@ -87,7 +89,8 @@ working for backward compatibility.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `AUTO_PROCESS_BURNS` | `false` | If `true`, automatically propose + finalize burns without manual intervention |
+| `AUTO_PROCESS_BURNS` | `true` | Automatically propose + finalize burns; set `false` only for manual operator recovery |
+| `MONERO_MIN_CONFIRMATIONS` | `10` | Monero confirmations required before a mint deposit is accepted; do not lower for mainnet-sized swaps |
 | `BURN_PROPOSE_DELAY_MS` | `5000` | Delay between burn request detection and `proposeHash` |
 | `BURN_FINALIZE_DELAY_MS` | `30000` | Delay between user commit and `finalizeBurn` (allows XMR send confirmation) |
 | `BURN_LP_PUBLIC_SPEND_KEY` | — | Default LP Ed25519 public spend key for burns (hex, 64 chars) |
@@ -95,24 +98,36 @@ working for backward compatibility.
 
 ### Kick Watcher
 
-The server polls `KickStarted` / `ReauctionStarted` / `AuctionOpened` / `AuctionSettled` / `VaultFrozen` / `VaultBackstopped` events on every configured chain.
+The server polls `KickStarted` / `ReauctionStarted` / `AuctionOpened` / `AuctionSettled` / `VaultFrozen` / `VaultBackstopped` events on every configured chain. Separately, `crKeeper.js` scans whether kicks should be started: it uses objective `isVaultLiquidatable` when endogenous liquidation is active, and otherwise runs in shadow/probe mode using display-only market prices unless real fallback kicking is explicitly enabled.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `KICK_WATCH` | `1` | Set `0` to disable the watcher entirely |
 | `KICK_WATCH_POLL_MS` | `30000` | Event poll interval |
-| `KICK_AUTOCANCEL` | `false` | If `true`, when *this server's vault* is kicked during `GRACE`, automatically `depositCollateral` to cancel it (the wrongful-kick bond pays the LP) |
+| `KICK_AUTOCANCEL` | `false` | If `true`, when *this server's vault* is kicked during `GRACE`, automatically attempt the cheapest coverage-restoring cancel (`repayDebt` and/or sized `depositCollateral`); successful cancellation credits the bond to LP/vault equity |
 | `KICK_DEPOSIT_RAW` | `10000` | Raw collateral units deposited per auto-cancel call |
-| `SEEDED_BIDDER` | `false` | If `true`, act as a seeded keeper: bid on open auctions once the Dutch haircut reaches `SEEDED_BIDDER_MIN_X_BPS` |
-| `SEEDED_BIDDER_MIN_X_BPS` | `7000` | Haircut floor (bps) at which the seeded bidder will `bid()` — 70% default |
+| `SEEDED_BIDDER` | `false` | If `true`, act as a seeded keeper: bid on open auctions once the Dutch collateral offer reaches `SEEDED_BIDDER_MIN_X_BPS` |
+| `SEEDED_BIDDER_MIN_X_BPS` | `7000` | Minimum share of offered collateral (bps) at which the seeded bidder will `bid()` — 70% default |
 
-The seeded bidder is a market-side helper, not consensus — it simply offers to clear the vault's debt in exchange for the offered collateral once the haircut is conservative enough.
-
-### Server
+The seeded bidder is a market-side helper, not consensus — it simply clears the vault's debt in exchange for collateral once the ascending collateral offer is economically sufficient.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `PORT` | `3001` | HTTP server port |
+| `CR_KEEPER` | `1` | Set `0` to disable liquidation-kick scanning |
+| `CR_KEEPER_POLL_MS` | `60000` | Keeper scan interval |
+| `CR_FLOOR_PCT` | `100` | Fallback display-price collateral-ratio floor used only when endogenous liquidation is inactive |
+| `CR_KICK_ENABLED` | `false` | Must be `true` to send real `kick()` transactions; otherwise shadow-log only |
+| `CR_MAX_KICKS_PER_POLL` | `3` | Maximum kick transactions per scan |
+
+### Co-LP On-Chain Fulfillment
+
+Users escrow `wsXMR` on-chain via `requestCoLP`, emitting `CoLPRequested`. The LP daemon watches those events and fulfills via `fulfillCoLP` when pool spot is within `COLP_MAX_SPOT_DEVIATION_BPS` of its reference tick. When endogenous pricing is active the daemon uses the endogenous short-window price; before activation it may use operator-selected public market references for sizing. Those references are LP operating inputs only — the contract validates the fulfillment against pool state and never trusts the daemon as a price oracle. Unfulfilled requests can be cancelled on-chain via `cancelCoLPRequest`.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `AUTO_PROCESS_COLP` | `true` | Automatically fulfill `CoLPRequested` events targeting this vault |
+| `COLP_MAX_SPOT_DEVIATION_BPS` | `100` | Maximum spot/reference deviation before skipping fulfillment |
+| `COLP_MAX_COLLATERAL_RAW` | unset | Optional raw-collateral cap per fulfilled Co-LP |
 
 ---
 
@@ -120,10 +135,11 @@ The seeded bidder is a market-side helper, not consensus — it simply offers to
 
 ```
 lp-server-js/
-├── server.js              # Main entry — Express server, per-chain mint processing + listeners
+├── server.js              # Main entry — headless daemon, per-chain mint & co-LP event listeners
 ├── chains.json            # Multi-chain registry: manifests, RPC env vars, log chunking
 ├── burnHandler.js         # Per-chain burn handler factory — proposeHash, finalizeBurn, slashes
 ├── kickWatcher.js         # Per-chain kick/auction watcher + optional grace-cancel and seeded bid
+├── crKeeper.js            # Liquidation kick scanner/keeper (shadow mode by default)
 ├── nonceManager.js        # Per-chain nonce manager factory + withTimeout helper
 ├── moneroWallet.js        # monero-wallet-rpc wrapper — deposit scanning, XMR sends, sweeping (shared)
 ├── moneroCrypto.js        # Ed25519 key generation + shared address computation
@@ -143,16 +159,15 @@ lp-server-js/
 ### Startup Sequence
 
 1. **Load config** — reads `.env` + `chains.json`
-2. **Start HTTP server** — Express on configured port
-3. **Spawn deposit wallet-rpc** — dedicated `monero-wallet-rpc` for per-mint view-only wallets (shared by all chains)
-4. **Open Monero wallet** — connects to main `monero-wallet-rpc`, fetches LP address (shared)
-5. **Per chain** (independently, so one stalled chain never blocks the others):
+2. **Spawn deposit wallet-rpc** — dedicated `monero-wallet-rpc` for per-mint view-only wallets (shared by all chains)
+3. **Open Monero wallet** — connects to main `monero-wallet-rpc`, fetches LP address (shared)
+4. **Per chain** (independently, so one stalled chain never blocks the others):
    - Build context — provider/fallback RPCs, wallet binding, hub contract, nonce manager, burn handler, kick watcher
    - Start event listener — polls `MintInitiated`/`BurnRequested` events every 15s
    - Recover mints — scans from `deployedAtBlock` (bounded) for active mints needing `setMintReady`
    - Resolve stale — cancels timed-out mints, resolves stuck burn proposals
    - Sweep finalized — sweeps XMR from finalized mints where LP secret is persisted
-   - Start periodic jobs — stale-burn check (60s), mint auto-retry (5min), kick watcher (15s)
+   - Start periodic jobs — stale-burn check (60s), mint auto-retry (5min), kick watcher (30s default), CR keeper scan (60s default)
 
 ### Mint Processing Flow
 
@@ -163,10 +178,10 @@ MintInitiated event detected
   ├── provideLPKey() on-chain (lpPublicViewKey = lpSpendPub)
   ├── Compute shared deposit address (user pubkey + LP keys)
   ├── Scan for XMR deposit via view-only wallet (view key = lpSecret, 15s interval)
-  │     └── Optional fallback: user submits txid+txKey via POST /mint/deposit
+  │     └── Fallback: public daemon scan by tx hash/height — no user→LP messaging
   ├── Generate LP secret + commitment
   ├── Persist LP secret to lp-secrets.json (for crash recovery)
-  └── setMintReady(requestId) on-chain — locks par × 110% key bond at threshold
+  └── setMintReady(requestId) on-chain — re-prices/locks par × 110% key bond at the effective coverage threshold
         │
         └── MintFinalized event detected later
               ├── Combine user's revealed secret + LP secret
@@ -180,13 +195,13 @@ BurnRequested event detected
   │
   ├── [If AUTO_PROCESS_BURNS=true]
   │     ├── Generate LP secret + hash
-  │     ├── Send XMR to user's Monero destination
-  │     ├── proposeHash() on-chain (after BURN_PROPOSE_DELAY_MS)
+  │     ├── proposeHash() on-chain first (after BURN_PROPOSE_DELAY_MS)
+  │     ├── Send XMR to the shared Monero address
   │     └── finalizeBurn() on-chain (after BURN_FINALIZE_DELAY_MS)
-  │           — settles at par vs thresholdAtRequest, no price push
+  │           — settles at par vs thresholdAtRequest (an LP/endogenous collateral-unit rate, not an external price push)
   │
   └── [If AUTO_PROCESS_BURNS=false]
-        └── Wait for manual /burn/propose + /burn/finalize API calls
+        └── Request remains pending; use local CLI recovery scripts or restart with auto-processing enabled
 ```
 
 ### Kick Watch Flow
@@ -196,44 +211,15 @@ KickStarted(vault, kicker, bond, auctionEnd) detected
   │
   ├── vault == our LP vault?
   │     ├── yes → log alert; if KICK_AUTOCANCEL && phase == GRACE:
-  │     │         repayDebt(partial ok) or depositCollateral → KickCancelled, bond → LP
+  │     │         repayDebt or depositCollateral; cancel only if coverage is restored → bond → LP
   │     └── no  → remember auction
   │
   ├── AuctionOpened(vault, offeredCollateral)
-  │     └── if SEEDED_BIDDER: watch X(t); when xBps <= SEEDED_BIDDER_MIN_X_BPS,
-  │         bid(vault) — pays full wsXMR debt, receives X(t)% of collateral
+  │     └── if SEEDED_BIDDER: watch X(t); when xBps >= SEEDED_BIDDER_MIN_X_BPS,
+  │         bid(vault) — seeded path pays full wsXMR debt, receives X(t)% of collateral
   │
   └── AuctionSettled / VaultFrozen / VaultBackstopped → final state log
 ```
-
----
-
-## REST API
-
-### Health
-
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| `GET` | `/health` | Server health + LP wallet address + hub address |
-
-### Mints
-
-| Method | Endpoint | Params | Description |
-|--------|----------|--------|-------------|
-| `GET` | `/mints` | — | List all tracked mints (in-memory state) |
-| `POST` | `/mint/key` | `requestId`, `lpPublicSpendKey`, `lpPublicViewKey` | Manually provide LP keys + trigger processing |
-| `POST` | `/mint/scan` | `requestId` | Manually trigger deposit scan for a mint (skips key provision if already done) |
-
-### Burns
-
-| Method | Endpoint | Params | Description |
-|--------|----------|--------|-------------|
-| `GET` | `/burns` | — | List all tracked burns (in-memory state) |
-| `GET` | `/burns/:requestId` | — | Get single burn status |
-| `POST` | `/burn/propose` | `requestId`, `lpPublicSpendKey?`, `lpPublicViewKey?` | Manually propose hash for a burn |
-| `POST` | `/burn/finalize` | `requestId` | Manually finalize a burn (reveals LP secret) |
-| `POST` | `/burn/slash` | `requestId` | Claim slashed collateral from a timed-out burn |
-| `POST` | `/burn/resolve-declined` | `requestId` | Resolve a burn where user declined the LP's proposal |
 
 ---
 
@@ -241,7 +227,7 @@ KickStarted(vault, kicker, bond, auctionEnd) detected
 
 ### Vault terms
 
-Every vault must declare `thresholdSharesPerWsxmr` (`setThreshold`) — normalized collateral per 1e8 wsXMR. It is the vault's solvency line, settlement par, and mint capacity bound. `setMaxMintWsxmr` optionally caps total outstanding mints. Keep free collateral comfortably above `(debt + pending) × threshold` — anything below that is kickable in practice, though the protocol itself never judges prices.
+Every vault must declare `thresholdSharesPerWsxmr` (`setThreshold`) — normalized collateral per 1e8 wsXMR. It is the LP's collateral-unit quote/floor used for settlement and fallback coverage, **not a protocol-verified solvency line**. Once the endogenous risk engine is active, mint coverage uses the stricter of that quote and the market-priced 150% threshold; liquidation uses the 120% lowest-window threshold. `setMaxMintWsxmr` optionally caps total outstanding mints. Keep backing comfortably above obligations at the effective threshold; objectively undercovered vaults are kickable when endogenous liquidation is active, while fallback mode still relies on bonded challenge/auction discovery.
 
 ### Griefing deposit
 
@@ -271,7 +257,7 @@ something in the same dollar range, not 0.001 ETH.
 | Manual setMintReady | `node manual-setMintReady.js <requestId>` | Bypasses deposit scan, calls `setMintReady` directly |
 | Manual finalize mint | `node finalize-mint-manual.js <requestId> <secret>` | Calls `finalizeMint()` with a known secret |
 | Process past burns | `node processPastBurns.js` | Re-scans recent blocks for unprocessed burns |
-| Create Monero wallet | `node create-monero-wallet.js` | Creates a new Monero wallet for the LP |
+| Create Monero wallet | `node create-monero-wallet.js` | Creates a new Monero wallet for the LP; never overwrites an existing `.env` (writes `.env.generated-monero-wallet` instead) |
 
 ### Logs
 
@@ -284,6 +270,5 @@ The server logs to stdout with prefixed tags:
 - `[Recovery]` — startup recovery
 - `[Resolve]` — stale mint/burn resolution
 - `[Event]` — event polling
-- `[HTTP]` — incoming API requests
 
 `monero-wallet-rpc` logs are written to `monero-wallet-rpc.log` in the same directory.

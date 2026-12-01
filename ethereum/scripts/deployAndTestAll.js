@@ -9,7 +9,7 @@
  *
  * Usage:
  *   node scripts/deployAndTestAll.js base|bnb|robinhood|ethereum
- *   npm run deploy -- base
+ *   npm run deploy:test -- base
  *
  * Env: PRIVATE_KEY (required), <CHAIN>_RPC_URL or RPC_URL, and optionally
  *      MIN_THRESHOLD / KICK_BOND_MIN (normalized 18-dec units),
@@ -37,11 +37,10 @@ const CHAINS = {
         script: 'DeployBase.s.sol:DeployBase',
         rpcEnv: 'BASE_RPC_URL', rpcFallback: 'https://mainnet.base.org',
         chainId: 8453, explorer: 'https://basescan.org',
-        collateralKey: 'cbbtc',
+        collateralKey: 'usdc',
         // Mirrors contracts/BaseAddresses.sol — deploymentConfig.<chain>.js
         // reads these fields from the manifest.
         manifest: {
-            cbbtc: '0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf',
             weth: '0x4200000000000000000000000000000000000006',
             usdc: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
             uniV3Factory: '0x33128a8fC17869897dcE68Ed026d694621f6FDfD',
@@ -72,6 +71,16 @@ const CHAINS = {
         rpcEnv: 'ROBINHOOD_RPC_URL', rpcFallback: 'https://rpc.mainnet.chain.robinhood.com',
         chainId: 4663, explorer: 'https://robin.etherscan.io',
         collateralKey: 'spy',
+        // Mirrors contracts/RobinhoodAddresses.sol — deploymentConfig.robinhood.js
+        // reads these fields from the manifest.
+        manifest: {
+            spy: '0x117cc2133c37B721F49dE2A7a74833232B3B4C0C',
+            usdg: '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168',
+            weth: '0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73',
+            uniV3Factory: '0x1f7d7550B1b028f7571E69A784071F0205FD2EfA',
+            uniV3NFPM: '0x73991a25C818Bf1f1128dEAaB1492D45638DE0D3',
+            uniSwapRouter: '0xCaf681a66D020601342297493863E78C959E5cb2',
+        },
     },
     ethereum: {
         script: 'DeployEthereum.s.sol:DeployEthereum',
@@ -120,7 +129,11 @@ function parseAddresses(output) {
     };
 
     const grabUint = (label) => {
-        const re = new RegExp(`${label}:?\\s*([0-9]+)`);
+        // Forge logs use human-readable labels such as
+        // "MIN_THRESHOLD auto-derived at 150% of deploy-time spot: 123".
+        // Allow descriptive text before the colon rather than requiring the
+        // number to immediately follow the label.
+        const re = new RegExp(`${label}[^\\n:]*:\\s*([0-9]+)`);
         const m = output.match(re);
         return m ? m[1] : null;
     };
@@ -137,11 +150,21 @@ function parseAddresses(output) {
         BurnSettlementFacet: grab('BurnSettlementFacet deployed to'),
         LiquidationAuctionFacet: grab('LiquidationAuctionFacet deployed to'),
         CoLPFacet: grab('CoLPFacet deployed to'),
+        OracleLPFacet: grab('OracleLPFacet deployed to'),
+        VaultViewFacet: grab('VaultViewFacet deployed to'),
+        MintViewFacet: grab('MintViewFacet deployed to'),
+        CoLPPositionFacet: grab('CoLPPositionFacet deployed to'),
+        CoLPRequestFacet: grab('CoLPRequestFacet deployed to'),
+        LiquidationBackstopFacet: grab('LiquidationBackstopFacet deployed to'),
+        LiquidationKickFacet: grab('LiquidationKickFacet deployed to'),
         ed25519Helper: grab('Ed25519Helper deployed to'),
         pool: grab('Pool created') || grab('Pool already exists'),
         endogenousMinLiquidity: grabUint('Endogenous minimum liquidity'),
+        endogenousMinDepthValue: grabUint('Endogenous minimum depth value'),
         minThreshold: grabUint('MIN_THRESHOLD'),
         kickBondMin: grabUint('KICK_BOND_MIN'),
+        bootstrapGlobalDebtCap: grabUint('Bootstrap global debt cap'),
+        bootstrapVaultDebtCap: grabUint('Bootstrap vault debt cap'),
     };
 
     // Also try the summary section
@@ -152,8 +175,15 @@ function parseAddresses(output) {
     if (!addr.MintFacet) addr.MintFacet = grab('MintFacet:');
     if (!addr.BurnFacet) addr.BurnFacet = grab('BurnFacet:');
     if (!addr.BurnSettlementFacet) addr.BurnSettlementFacet = grab('BurnSettlementFacet:');
-    if (!addr.LiquidationAuctionFacet) addr.LiquidationAuctionFacet = grab('LiquidationAuction:');
+    if (!addr.LiquidationAuctionFacet) addr.LiquidationAuctionFacet = grab('LiquidationAuctionFacet:');
     if (!addr.CoLPFacet) addr.CoLPFacet = grab('CoLPFacet:');
+    if (!addr.OracleLPFacet) addr.OracleLPFacet = grab('OracleLPFacet:');
+    if (!addr.VaultViewFacet) addr.VaultViewFacet = grab('VaultViewFacet:');
+    if (!addr.MintViewFacet) addr.MintViewFacet = grab('MintViewFacet:');
+    if (!addr.CoLPPositionFacet) addr.CoLPPositionFacet = grab('CoLPPositionFacet:');
+    if (!addr.CoLPRequestFacet) addr.CoLPRequestFacet = grab('CoLPRequestFacet:');
+    if (!addr.LiquidationBackstopFacet) addr.LiquidationBackstopFacet = grab('LiquidationBackstopFacet:');
+    if (!addr.LiquidationKickFacet) addr.LiquidationKickFacet = grab('LiquidationKickFacet:');
     if (!addr.ed25519Helper) addr.ed25519Helper = grab('Ed25519Helper:');
     if (!addr.pool) addr.pool = grab('wsXMR/\\S+ pool:');
 
@@ -176,16 +206,21 @@ function writeDeployment(chain, addr) {
         endogenousRisk: {
             pool: addr.pool,
             minLiquidity: addr.endogenousMinLiquidity || '0',
+            minDepthValue: addr.endogenousMinDepthValue || '0',
             windowsSeconds: [7200, 21600, 86400],
             mintRatioPercent: 150,
             liquidationRatioPercent: 120,
-            coLPLiquidityTreatment: 'included-trusted-circular',
+            coLPLiquidityTreatment: 'bounded-oracle-eligible-credit-with-direct-liquidity-requirement',
             currentLiquidityCap: true,
         },
         deploymentFloors: {
             minThreshold: addr.minThreshold || null,
             kickBondMin: addr.kickBondMin || null,
+            bootstrapGlobalDebtCap: addr.bootstrapGlobalDebtCap || null,
+            bootstrapVaultDebtCap: addr.bootstrapVaultDebtCap || null,
         },
+        collateralKey: CHAINS[chain].collateralKey,
+        collateralAddress: (CHAINS[chain].manifest || {})[CHAINS[chain].collateralKey] || null,
         wsXMR: addr.wsXMR,
         wsXMRCreate2: addr.wsXMRCreate2Deployer ? {
             deployer: addr.wsXMRCreate2Deployer,
@@ -203,6 +238,13 @@ function writeDeployment(chain, addr) {
             BurnSettlementFacet: addr.BurnSettlementFacet,
             LiquidationAuctionFacet: addr.LiquidationAuctionFacet,
             CoLPFacet: addr.CoLPFacet,
+            OracleLPFacet: addr.OracleLPFacet,
+            VaultViewFacet: addr.VaultViewFacet,
+            MintViewFacet: addr.MintViewFacet,
+            CoLPPositionFacet: addr.CoLPPositionFacet,
+            CoLPRequestFacet: addr.CoLPRequestFacet,
+            LiquidationBackstopFacet: addr.LiquidationBackstopFacet,
+            LiquidationKickFacet: addr.LiquidationKickFacet,
         },
         deployer: deployerWallet.address,
         explorer: CHAINS[chain].explorer,
@@ -251,6 +293,13 @@ async function main() {
         log('Missing env var: ENDOGENOUS_MIN_LIQUIDITY', 'red');
         log('The endogenous activation floor is immutable after deployer lock. Set it deliberately,', 'yellow');
         log('or set ALLOW_ENDOGENOUS_DISABLED=true only for a deliberate floor-only deployment.', 'yellow');
+        process.exit(1);
+    }
+    const endogenousEnabled = process.env.ENDOGENOUS_MIN_LIQUIDITY && process.env.ENDOGENOUS_MIN_LIQUIDITY !== '0';
+    if (endogenousEnabled && !process.env.ENDOGENOUS_MIN_DEPTH_VALUE && process.env.ALLOW_ENDOGENOUS_ZERO_DEPTH !== 'true') {
+        log('Missing env var: ENDOGENOUS_MIN_DEPTH_VALUE', 'red');
+        log('Raw Uniswap liquidity units are width-dependent and cheap to spoof with narrow positions.', 'yellow');
+        log('Set a normalized-collateral-denominated oracle-security floor, or set ALLOW_ENDOGENOUS_ZERO_DEPTH=true only for a deliberate test deployment.', 'yellow');
         process.exit(1);
     }
     log(`✓ Environment OK (rpc: ${rpcUrl})`, 'green');
@@ -305,4 +354,17 @@ async function main() {
 }
 
 process.on('SIGINT', () => { log('\nInterrupted', 'yellow'); process.exit(130); });
-main();
+
+if (require.main === module) {
+    main();
+}
+
+module.exports = {
+    CHAINS,
+    runCmd,
+    runInherit,
+    parseAddresses,
+    writeDeployment,
+    log,
+    section,
+};

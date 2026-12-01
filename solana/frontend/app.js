@@ -1,15 +1,19 @@
 // app.js — WrapSynth Solana devnet frontend.
 // Mint/burn flows against the deployed devnet program via the shared client.
-// Requires the lp-server running for deposit addresses + request status.
+// Fully headless-LP compatible: deposit addresses are derived locally from
+// on-chain keys; the LP daemon only watches chain state and Monero.
 
 import { PublicKey, SystemProgram, ComputeBudgetProgram, Transaction, LAMPORTS_PER_SOL } from '@solana/web3.js';
 import {
+  TOKEN_PROGRAM_ID,
   TOKEN_2022_PROGRAM_ID,
   getAssociatedTokenAddressSync,
   createAssociatedTokenAccountInstruction,
   getAccount,
 } from '@solana/spl-token';
 import BN from 'bn.js';
+import * as ed from '@noble/ed25519';
+import { keccak_256 } from '@noble/hashes/sha3';
 import {
   cfg, conn, program, attachWallet, walletTx, confirm, fetchRetry,
   vaultPda, pendingReturns, collateralAccounts, nextNonce,
@@ -21,21 +25,47 @@ const CU = (u) => ComputeBudgetProgram.setComputeUnitLimit({ units: u });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const statusName = accounts.statusName;
 
+
+// ── Local Monero deposit-address derivation ─────────────────────────────────
+// The LP posts its public keys in the mint-request account. No LP HTTP service
+// is involved: the browser derives the same LP-viewable deposit address the
+// headless daemon scans.
+const B58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+const B58_BLOCK = 8;
+const B58_ENCODED_SIZES = [0, 2, 3, 5, 6, 7, 9, 10, 11];
+const bytesHex = (arr) => Array.from(arr || [], (b) => b.toString(16).padStart(2, '0')).join('');
+const isZero32 = (arr) => !arr || arr.length !== 32 || Array.from(arr).every((b) => b === 0);
+function base58Encode(data) {
+  const encodeBlock = (block) => {
+    let num = 0n;
+    for (const b of block) num = num * 256n + BigInt(b);
+    let out = '';
+    while (num > 0n) { const r = num % 58n; num /= 58n; out = B58_ALPHABET[Number(r)] + out; }
+    while (out.length < B58_ENCODED_SIZES[block.length]) out = '1' + out;
+    return out;
+  };
+  let out = '';
+  for (let i = 0; i < data.length; i += B58_BLOCK) out += encodeBlock(data.slice(i, i + B58_BLOCK));
+  return out;
+}
+function deriveMoneroAddress(publicSpendKey, publicViewKey) {
+  const data = new Uint8Array(69);
+  data[0] = 0x12; // mainnet — the swap keys/addresses are real Monero even on Solana devnet
+  data.set(publicSpendKey, 1);
+  data.set(publicViewKey, 33);
+  const checksum = keccak_256(data).slice(0, 4);
+  const full = new Uint8Array(73);
+  full.set(data); full.set(checksum, 69);
+  return base58Encode(full);
+}
+async function computeDepositAddress(userPub, lpSpendPub, lpViewPub) {
+  const combinedSpend = ed.ExtendedPoint.fromHex(Uint8Array.from(userPub))
+    .add(ed.ExtendedPoint.fromHex(Uint8Array.from(lpSpendPub))).toRawBytes();
+  return deriveMoneroAddress(combinedSpend, Uint8Array.from(lpViewPub));
+}
+
 let wallet = null;         // injected provider (window.solana)
 let myVault = null;        // { pda, account }
-let lpServer = localStorage.getItem('lpServer') || 'http://localhost:3002';
-let lpServerVault = null; // vault PDA the connected lp-server drives
-$('lpServer').value = lpServer;
-$('lpServer').onchange = (e) => { lpServer = e.target.value; localStorage.setItem('lpServer', lpServer); lpServerVault = null; };
-async function probeLpServer() {
-  try {
-    const h = await (await fetch(`${lpServer}/health`)).json();
-    lpServerVault = h.vault || null;
-    if (lpServerVault) log(`lp-server vault: ${lpServerVault.slice(0, 12)}…`);
-  } catch { lpServerVault = null; }
-}
-probeLpServer();
-
 const log = (msg) => { const el = $('log'); el.textContent += `[${new Date().toLocaleTimeString()}] ${msg}\n`; el.scrollTop = el.scrollHeight; };
 
 // ── Wallet ──────────────────────────────────────────────────────────────────
@@ -79,7 +109,6 @@ async function ensureAta(mint, owner) {
 
 // ── Vault + balances ────────────────────────────────────────────────────────
 async function refreshVaults() {
-  if (!lpServerVault) await probeLpServer();
   const vaults = await listVaults();
   const sel = $('vaultSel');
   sel.innerHTML = '';
@@ -89,13 +118,12 @@ async function refreshVaults() {
   for (const { publicKey: pda, account: v } of vaults) {
     const opt = document.createElement('option');
     opt.value = pda.toBase58();
-    opt.textContent = `${pda.toBase58().slice(0, 8)}… lp:${v.lpAddress.toBase58().slice(0, 8)}… debt:${Number(v.normalizedDebt) / 1e8}` +
-      (pda.toBase58() === lpServerVault ? '  [lp-server]' : '');
+    opt.textContent = `${pda.toBase58().slice(0, 8)}… lp:${v.lpAddress.toBase58().slice(0, 8)}… debt:${Number(v.normalizedDebt) / 1e8}`;
     sel.appendChild(opt);
   }
   if (!vaults.length) { await refreshVault(); return; }
   const has = (x) => x && vaults.some((v) => v.publicKey.toBase58() === x);
-  sel.value = has(prev) ? prev : has(lpServerVault) ? lpServerVault : vaults[0].publicKey.toBase58();
+  sel.value = has(prev) ? prev : vaults[0].publicKey.toBase58();
   await refreshVault();
 }
 
@@ -159,30 +187,32 @@ $('mintBtn').onclick = async () => {
       Array.from(secret.pubKey), Array.from(id)
     ).accounts({
       initiator: wallet.publicKey, recipient: wallet.publicKey,
-      vault: vpda, globalState: cfg.globalState, mintRequest: pda,
-      griefingEscrow: cfg.raw.authority || wallet.publicKey,
+      vault: vpda, globalState: cfg.globalState, marketPool: cfg.marketPool, mintRequest: pda,
+      griefingEscrow: cfg.raw.deployerAuthority || cfg.raw.authority || wallet.publicKey,
       initiatorPendingReturns: pr,
+      systemProgram: SystemProgram.programId,
     }), wallet);
   } catch (e) { $('mintStatus').textContent = 'failed'; log('initiate failed: ' + e.message); return; }
 
   mintState[idHex] = { secret, pda, id };
   localStorage.setItem('mint-' + idHex, JSON.stringify({ secret: Buffer.from(secret.secret).toString('hex'), pda: pda.toBase58() }));
-  log('mint initiated — LP server should pick it up shortly');
+  log('mint initiated — headless LP daemon should pick it up shortly');
   trackMint(idHex);
 };
 
 async function trackMint(idHex) {
   const st = mintState[idHex];
-  const lpPoll = async () => {
-    try { return await (await fetch(`${lpServer}/mint/${idHex}`)).json(); } catch { return null; }
-  };
   for (let i = 0; i < 600; i++) {
     await sleep(3000);
     let req = null;
     try { req = await program.account.mintRequest.fetch(st.pda); } catch {}
     const status = req && statusName(req.status);
-    const srv = await lpPoll();
-    const addr = srv?.depositAddress;
+    let addr = null;
+    if (req && !isZero32(req.lpPublicSpendKey) && !isZero32(req.lpPublicViewKey)) {
+      try {
+        addr = await computeDepositAddress(req.userPublicKey, req.lpPublicSpendKey, req.lpPublicViewKey);
+      } catch (e) { log('deposit address derivation failed: ' + e.message); }
+    }
     $('mintStatus').textContent =
       `status: ${status || '?'}${addr ? ` · deposit XMR to ${addr.slice(0, 16)}…` : ''}`;
 
@@ -234,8 +264,9 @@ $('burnBtn').onclick = async () => {
       new BN(wsxmrAmt.toString()), Array.from(secret.commitment),
       Array.from(secret.pubKey), Array.from(secret.pubKey), Array.from(id)
     ).accounts({
-      user: wallet.publicKey, vault: vpda, globalState: cfg.globalState, burnRequest: pda,
+      user: wallet.publicKey, vault: vpda, globalState: cfg.globalState, marketPool: cfg.marketPool, burnRequest: pda,
       wsxmrMint: cfg.wsxmrMint, userWsxmrAta: userAta,
+      tokenProgram: TOKEN_2022_PROGRAM_ID,
       systemProgram: SystemProgram.programId,
     }), wallet);
   } catch (e) {
@@ -251,8 +282,9 @@ $('burnBtn').onclick = async () => {
         new BN(wsxmrAmt.toString()), Array.from(secret.commitment),
         Array.from(secret.pubKey), Array.from(secret.pubKey), Array.from(id2)
       ).accounts({
-        user: wallet.publicKey, vault: vpda, globalState: cfg.globalState, burnRequest: pda2,
+        user: wallet.publicKey, vault: vpda, globalState: cfg.globalState, marketPool: cfg.marketPool, burnRequest: pda2,
         wsxmrMint: cfg.wsxmrMint, userWsxmrAta: userAta,
+        tokenProgram: TOKEN_2022_PROGRAM_ID,
         systemProgram: SystemProgram.programId,
       }), wallet);
       burnState[Buffer.from(id2).toString('hex')] = { secret, pda: pda2, id: id2 };
@@ -317,11 +349,14 @@ $('withdrawBtn').onclick = async () => {
     }), wallet).then(() => log('withdrew SOL returns')).catch((e) => log('sol withdraw failed: ' + e.message));
   }
   if (hasCol) {
-    const userColAta = await ensureAta(cfg.collateralMint, wallet.publicKey);
+    const userColAta = await ensureAta(cfg.collateralMint, wallet.publicKey, TOKEN_PROGRAM_ID);
     await walletTx(program.methods.withdrawCollateralReturns().accounts({
       owner: wallet.publicKey, pendingReturns: pr, globalState: cfg.globalState,
-      collateralMint: cfg.collateralMint, programCollateralAta: cfg.programCollateralAta,
-      userCollateralAta: userColAta, tokenProgram: TOKEN_2022_PROGRAM_ID,
+      collateralMint: cfg.collateralMint,
+      collateralEscrow: cfg.programCollateralVault,
+      ownerCollateralAta: userColAta,
+      collateralTokenProgram: TOKEN_PROGRAM_ID,
+      systemProgram: SystemProgram.programId,
     }), wallet).then(() => log('withdrew collateral returns')).catch((e) => log('collateral withdraw failed: ' + e.message));
   }
   await refreshAll();

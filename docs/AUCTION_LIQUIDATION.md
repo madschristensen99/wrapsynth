@@ -1,10 +1,13 @@
 # Third-Party-Oracle-Free Liquidation via Bonded-Kick Collateral Auctions
 
-> **Status: implemented design reference.** This documents the architecture for
-> removing the protocol's dependence on a signed price oracle (RedStone) in
-> favor of endogenous market gating plus market-discovered auction execution.
-> Some parameter discussions remain design notes; the Solidity implementation is
-> authoritative for exact behavior.
+> **Status: historical design record.** This documents the original bonded-kick
+> auction proposal for removing signed third-party price feeds. Parts of the
+> auction mechanism were implemented, but the trigger, cancellation, coverage,
+> co-LP, and fallback semantics described here predate the endogenous-CDP and
+> oracle-hardening implementations. Do not use this as the current behavior
+> reference; use `ENDOGENOUS_ORACLE_HARDENING_SPEC.md` plus the Solidity
+> contracts. Liquity was incorrectly cited below as oracle-free price discovery:
+> Liquity redemptions use Chainlink with Tellor fallback.
 
 ## 1. Motivation
 

@@ -41,12 +41,20 @@ const _endogenousRiskAbi = [{
         type: 'tuple', name: '', internalType: 'struct wsXmrStorage.EndogenousRisk',
         components: [
             { type: 'bool', name: 'active', internalType: 'bool' },
+            { type: 'bool', name: 'liquidationActive', internalType: 'bool' },
+            { type: 'uint8', name: 'confidence', internalType: 'enum wsXmrStorage.OracleConfidence' },
             { type: 'uint256', name: 'shortPrice', internalType: 'uint256' },
             { type: 'uint256', name: 'mediumPrice', internalType: 'uint256' },
             { type: 'uint256', name: 'longPrice', internalType: 'uint256' },
             { type: 'uint256', name: 'mintThreshold', internalType: 'uint256' },
             { type: 'uint256', name: 'liquidationThreshold', internalType: 'uint256' },
-            { type: 'uint256', name: 'harmonicLiquidity', internalType: 'uint256' }
+            { type: 'uint256', name: 'harmonicLiquidity', internalType: 'uint256' },
+            { type: 'uint256', name: 'oracleSecuritySystem', internalType: 'uint256' },
+            { type: 'uint256', name: 'upwardOracleSecuritySystem', internalType: 'uint256' },
+            { type: 'uint256', name: 'downwardOracleSecuritySystem', internalType: 'uint256' },
+            { type: 'uint256', name: 'mintSecurityRequirement', internalType: 'uint256' },
+            { type: 'uint256', name: 'fullSecurityRequirement', internalType: 'uint256' },
+            { type: 'uint256', name: 'divergenceBps', internalType: 'uint256' }
         ]
     }]
 }];
@@ -763,34 +771,24 @@ export async function getBlockNumber() {
 }
 
 /**
- * Get the block number in the domain contracts see for deadlines.
- * On Arbitrum Orbit chains (Robinhood) block.number inside contracts is the
- * L1 block number, while eth_blockNumber returns the L2 number — so deadline
- * comparisons must read the `l1BlockNumber` field off the latest L2 block.
+ * Get the time domain contracts use for deadlines. The protocol stores
+ * `block.timestamp` (Unix seconds) in timeout/deadline/cooldown fields on every
+ * chain. This helper intentionally keeps its legacy name because callers use it
+ * as the contract comparison clock; it is NOT eth_blockNumber.
  */
 export async function getContractBlockNumber() {
     const client = getPublicClient();
-    if (!getActiveChain()?.usesL1BlockNumber) return await client.getBlockNumber();
-    for (let i = 0; i < 2; i++) {
-        const block = await client.request({
-            method: 'eth_getBlockByNumber',
-            params: ['latest', false]
-        });
-        const l1 = block?.l1BlockNumber;
-        if (l1) return BigInt(l1);
-    }
-    // Never fall back to the L2 head — its ~92M domain sits past every L1
-    // deadline and would make live requests look expired. Throw instead so
-    // callers skip this tick and retry.
-    throw new Error('l1BlockNumber unavailable on latest block');
+    const block = await client.getBlock({ blockTag: 'latest' });
+    return BigInt(block.timestamp);
 }
 
 /**
- * Seconds per block in the deadline domain (L1 cadence on Orbit chains).
+ * Contract deadline units are already seconds, so the legacy blocks→seconds
+ * conversion factor is exactly one. Event-scan lookbacks still use
+ * CHAINS[key].blockTimeSec separately.
  */
 export function getDeadlineBlockTimeSec() {
-    const chain = getActiveChain();
-    return chain?.deadlineBlockTimeSec || chain?.blockTimeSec || 1;
+    return 1;
 }
 
 /**

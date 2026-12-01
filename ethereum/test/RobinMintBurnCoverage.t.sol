@@ -334,7 +334,7 @@ contract MintBurnCoverageTestRobin is RobinhoodMockTestBase {
         (uint256 px, uint256 py) = Ed25519.scalarMultBase(uint256(lpSecret));
         bytes32 lpCommitment = keccak256(abi.encodePacked(px, py));
         vm.prank(lp);
-        MintFacet(address(hub)).provideLPKey(reqId, bytes32(uint256(0xdead)), bytes32(uint256(0xbeef)), lpCommitment);
+        MintFacet(address(hub)).provideLPKey(reqId, bytes32(Ed25519.compressPoint(px, py)), bytes32(Ed25519.compressPoint(px, py)), lpCommitment);
 
         // Pre-timeout abandon must revert (prevents key-then-instant-abandon farming)
         vm.prank(lp);
@@ -368,7 +368,7 @@ contract MintBurnCoverageTestRobin is RobinhoodMockTestBase {
         (uint256 px, uint256 py) = Ed25519.scalarMultBase(uint256(lpSecret));
         bytes32 lpCommitment = keccak256(abi.encodePacked(px, py));
         vm.prank(lp);
-        MintFacet(address(hub)).provideLPKey(reqId, bytes32(uint256(0xdead)), bytes32(uint256(0xbeef)), lpCommitment);
+        MintFacet(address(hub)).provideLPKey(reqId, bytes32(Ed25519.compressPoint(px, py)), bytes32(Ed25519.compressPoint(px, py)), lpCommitment);
 
         // Timeout -> permissionless cancel -> KEY_CANCELLED (deposit parked)
         vm.warp(block.timestamp + 50000);
@@ -387,7 +387,7 @@ contract MintBurnCoverageTestRobin is RobinhoodMockTestBase {
         (uint256 px, uint256 py) = Ed25519.scalarMultBase(uint256(lpSecret));
         bytes32 lpCommitment = keccak256(abi.encodePacked(px, py));
         vm.prank(lp);
-        MintFacet(address(hub)).provideLPKey(reqId, bytes32(uint256(0xdead)), bytes32(uint256(0xbeef)), lpCommitment);
+        MintFacet(address(hub)).provideLPKey(reqId, bytes32(Ed25519.compressPoint(px, py)), bytes32(Ed25519.compressPoint(px, py)), lpCommitment);
 
         vm.warp(block.timestamp + 50000);
         MintFacet(address(hub)).cancelMint(reqId, bytes32(0));
@@ -446,7 +446,7 @@ contract MintBurnCoverageTestRobin is RobinhoodMockTestBase {
         (uint256 px, uint256 py) = Ed25519.scalarMultBase(uint256(lpSecret));
         bytes32 lpCommitment = keccak256(abi.encodePacked(px, py));
         vm.prank(lp);
-        MintFacet(address(hub)).provideLPKey(reqId, bytes32(uint256(0xdead)), bytes32(uint256(0xbeef)), lpCommitment);
+        MintFacet(address(hub)).provideLPKey(reqId, bytes32(Ed25519.compressPoint(px, py)), bytes32(Ed25519.compressPoint(px, py)), lpCommitment);
 
         wsXmrStorage.Vault memory vKeyed = _getVault(lp);
         wsXmrStorage.MintRequest memory req = _getMintRequest(reqId);
@@ -470,7 +470,7 @@ contract MintBurnCoverageTestRobin is RobinhoodMockTestBase {
         (uint256 px, uint256 py) = Ed25519.scalarMultBase(uint256(lpSecret));
         bytes32 lpCommitment = keccak256(abi.encodePacked(px, py));
         vm.prank(lp);
-        MintFacet(address(hub)).provideLPKey(reqId, bytes32(uint256(0xdead)), bytes32(uint256(0xbeef)), lpCommitment);
+        MintFacet(address(hub)).provideLPKey(reqId, bytes32(Ed25519.compressPoint(px, py)), bytes32(Ed25519.compressPoint(px, py)), lpCommitment);
 
         wsXmrStorage.MintRequest memory req = _getMintRequest(reqId);
         uint256 bond = req.lockedCollateral;
@@ -583,7 +583,7 @@ contract MintBurnCoverageTestRobin is RobinhoodMockTestBase {
         (uint256 bpx, uint256 bpy) = Ed25519.scalarMultBase(uint256(burnSecret));
         bytes32 secretHash = keccak256(abi.encodePacked(bpx, bpy));
         vm.prank(lp);
-        IBurnFacet(address(hub)).proposeHash(burnId, secretHash, bytes32(uint256(0x1111)), bytes32(uint256(0x2222)));
+        IBurnFacet(address(hub)).proposeHash(burnId, secretHash, bytes32(Ed25519.compressPoint(bpx, bpy)), bytes32(uint256(0x2222)));
 
         wsXmrStorage.Vault memory vaultBefore = _getVault(lp);
         uint256 balBefore = wsxmr.balanceOf(user);
@@ -634,7 +634,7 @@ contract MintBurnCoverageTestRobin is RobinhoodMockTestBase {
         (uint256 bpx, uint256 bpy) = Ed25519.scalarMultBase(uint256(burnSecret));
         bytes32 secretHash = keccak256(abi.encodePacked(bpx, bpy));
         vm.prank(lp);
-        IBurnFacet(address(hub)).proposeHash(burnId, secretHash, bytes32(uint256(0x1111)), bytes32(uint256(0x2222)));
+        IBurnFacet(address(hub)).proposeHash(burnId, secretHash, bytes32(Ed25519.compressPoint(bpx, bpy)), bytes32(uint256(0x2222)));
 
         vm.warp(block.timestamp + 172805);
 
@@ -679,7 +679,7 @@ contract MintBurnCoverageTestRobin is RobinhoodMockTestBase {
         (uint256 bpx, uint256 bpy) = Ed25519.scalarMultBase(uint256(burnSecret));
         bytes32 secretHash = keccak256(abi.encodePacked(bpx, bpy));
         vm.prank(lp);
-        IBurnFacet(address(hub)).proposeHash(burnId, secretHash, bytes32(uint256(0x1111)), bytes32(uint256(0x2222)));
+        IBurnFacet(address(hub)).proposeHash(burnId, secretHash, bytes32(Ed25519.compressPoint(bpx, bpy)), bytes32(uint256(0x2222)));
 
         vm.warp(block.timestamp + 172805);
 
@@ -715,7 +715,7 @@ contract MintBurnCoverageTestRobin is RobinhoodMockTestBase {
         bytes32 lpCommitment = keccak256(abi.encodePacked(px, py));
 
         vm.prank(lp);
-        MintFacet(address(hub)).provideLPKey(reqId, bytes32(uint256(0xdeadbeef)), bytes32(uint256(0xdeadbeef)), lpCommitment);
+        MintFacet(address(hub)).provideLPKey(reqId, bytes32(Ed25519.compressPoint(px, py)), bytes32(Ed25519.compressPoint(px, py)), lpCommitment);
 
         vm.prank(lp);
         MintFacet(address(hub)).setMintReady(reqId);
@@ -844,7 +844,7 @@ contract MintBurnCoverageTestRobin is RobinhoodMockTestBase {
         assertEq(_getPendingReturns(user, address(stata)), collateralPendingBefore, "completion must not become collateral compensation");
     }
 
-    function test_SweepExpiredReady_PostLiquidation_ReleasesBondToVault() public {
+    function test_SweepExpiredReady_PostLiquidation_SlashesBondToUser() public {
         _mintForUser(user, lp);
 
         bytes32 reqId = _initiateMint(user, lp);
@@ -861,12 +861,13 @@ contract MintBurnCoverageTestRobin is RobinhoodMockTestBase {
 
         assertGt(_getVault(lp).lockedCollateral, 0, "bond should still be locked");
 
-        // Sweep after the claim window — bond must release to free balance, not slash
+        // Sweep after the claim window — the nonce bump must not rescue the LP's
+        // key bond. It is still slashed to the user as compensation for the ghosted mint.
         vm.warp(baseBlock + 100000);
         MintFacet(address(hub)).sweepUnclaimedExpiredMint(reqId);
 
         assertEq(_getVault(lp).lockedCollateral, 0, "bond must be released post-liquidation");
-        assertEq(_getPendingReturns(user, address(stata)), 0, "no slash on invalidated mint");
+        assertGt(_getPendingReturns(user, address(stata)), 0, "invalidated mint bond must be slashed to the user");
     }
 
     function test_ClaimGriefingDeposit_AfterWindow_Reverts() public {
@@ -877,7 +878,7 @@ contract MintBurnCoverageTestRobin is RobinhoodMockTestBase {
         (uint256 px, uint256 py) = Ed25519.scalarMultBase(uint256(lpSecret));
         bytes32 lpCommitment = keccak256(abi.encodePacked(px, py));
         vm.prank(lp);
-        MintFacet(address(hub)).provideLPKey(reqId, bytes32(uint256(1)), bytes32(uint256(2)), lpCommitment);
+        MintFacet(address(hub)).provideLPKey(reqId, bytes32(Ed25519.compressPoint(px, py)), bytes32(Ed25519.compressPoint(px, py)), lpCommitment);
         _setMintReady(lp, reqId);
 
         // Expire into EXPIRED_READY, then roll past the LP claim window
@@ -914,7 +915,7 @@ contract MintBurnCoverageTestRobin is RobinhoodMockTestBase {
         (uint256 bpx, uint256 bpy) = Ed25519.scalarMultBase(uint256(burnSecret));
         bytes32 secretHash = keccak256(abi.encodePacked(bpx, bpy));
         vm.prank(lp);
-        IBurnFacet(address(hub)).proposeHash(burnId, secretHash, bytes32(uint256(0x1111)), bytes32(uint256(0x2222)));
+        IBurnFacet(address(hub)).proposeHash(burnId, secretHash, bytes32(Ed25519.compressPoint(bpx, bpy)), bytes32(uint256(0x2222)));
         vm.prank(user);
         IBurnFacet(address(hub)).confirmMoneroLock(burnId);
     }
@@ -974,7 +975,7 @@ contract MintBurnCoverageTestRobin is RobinhoodMockTestBase {
         (uint256 bpx, uint256 bpy) = Ed25519.scalarMultBase(uint256(burnSecret));
         bytes32 secretHash = keccak256(abi.encodePacked(bpx, bpy));
         vm.prank(lp);
-        IBurnFacet(address(hub)).proposeHash(burnId, secretHash, bytes32(uint256(0x1111)), bytes32(uint256(0x2222)));
+        IBurnFacet(address(hub)).proposeHash(burnId, secretHash, bytes32(Ed25519.compressPoint(bpx, bpy)), bytes32(uint256(0x2222)));
 
         // Roll past the proposal deadline — late commit must revert
         vm.warp(block.timestamp + 50000);

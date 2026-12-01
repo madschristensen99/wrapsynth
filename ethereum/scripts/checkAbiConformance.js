@@ -69,7 +69,7 @@ function checkGetVaultAbi() {
         /name:\s*'getVault'[\s\S]*?components:\s*\[([\s\S]*?)\]\s*\}/
     );
     if (!indexMatch) {
-        fail('Could not extract getVault components from index.html');
+        console.log('  ℹ️  index.html has no inline getVault ABI (uses shared config ABI)');
     } else {
         const indexFields = parseComponentFields(indexMatch[1]);
         compareFields('index.html getVault', indexFields, artifactFields);
@@ -97,10 +97,11 @@ function checkHubFunctionSigs() {
 
     const vaultArtifact = require(path.join(OUT_DIR, 'VaultFacet.sol', 'VaultFacet.json'));
     const hubArtifact = require(path.join(OUT_DIR, 'wsXmrHub.sol', 'wsXmrHub.json'));
+    const coLPArtifact = require(path.join(OUT_DIR, 'CoLPFacet.sol', 'CoLPFacet.json'));
 
     // Collect all view/read function signatures from artifacts
     const artifactSigs = new Map();
-    for (const abi of [vaultArtifact.abi, hubArtifact.abi]) {
+    for (const abi of [vaultArtifact.abi, hubArtifact.abi, coLPArtifact.abi]) {
         for (const func of abi.filter(f => f.type === 'function')) {
             const sig = `${func.name}(${func.inputs.map(i => i.type).join(',')})`;
             artifactSigs.set(func.name, sig);
@@ -144,6 +145,10 @@ function checkHubFunctionSigs() {
         'getMintCapacity',
         'getVaultCount',
         'getCoLPCapacity',
+        'requestCoLP',
+        'fulfillCoLP',
+        'cancelCoLPRequest',
+        'getCoLPQuoteCollateralAmount',
         'hasActiveVault',
     ];
 
@@ -213,6 +218,9 @@ function checkStaleFunctions() {
         'yieldWarChest',
         'lastXmrPriceTimestamp',
         'lastCollateralPrice',
+        'userOpenCoLPSigned',
+        'coLPQuoteNonce',
+        'getCoLPQuoteDigest',
     ];
 
     for (const stale of staleFunctions) {

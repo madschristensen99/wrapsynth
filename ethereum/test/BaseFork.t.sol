@@ -162,7 +162,10 @@ contract BaseForkTest is BaseTestBase {
     ///         collateral on real UniV3 — exercises the NFPM ABI path and the
     ///         router's decimal-aware sqrt-price math (8-dec collateral).
     function testCoLPOnUniswapV3() public {
-        _lpVaultWithCollateral(lp, 2e8);
+        // The legacy cbBTC fork harness initializes the pool at the simplified
+        // 420 collateral/XMR display ratio. Value-matched signed quotes therefore
+        // need more collateral units than the old threshold-shaped test quote.
+        _lpVaultWithCollateral(lp, 20e8);
         _configureVaultForMint();
         _performMint();
         _initializePool();
@@ -177,11 +180,10 @@ contract BaseForkTest is BaseTestBase {
         uint256 cap = abi.decode(capData, (uint256));
         assertGt(cap, 0, "no co-LP capacity");
         if (amount > cap) amount = cap / 2;
-
         vm.startPrank(user);
         wsxmr.approve(address(hub), amount);
-        uint256 tokenId = CoLPFacet(address(hub)).userOpenCoLP(lp, amount, 1e7, block.timestamp + 1 hours);
         vm.stopPrank();
+        uint256 tokenId = _openUserCoLP(amount, 1e7, block.timestamp + 1 hours);
 
         assertGt(tokenId, 0, "no NFT position minted");
         console.log("UniV3 position tokenId:", tokenId);

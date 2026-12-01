@@ -182,7 +182,7 @@ contract E2EAdvancedScenariosTestBase is BaseMockTestBase {
         bytes32 burnSecretHash = keccak256(abi.encodePacked(bpx, bpy));
         
         vm.prank(lp1);
-        bytes32 lpPublicSpendKey = bytes32(uint256(0x1111111111111111111111111111111111111111111111111111111111111111));
+        bytes32 lpPublicSpendKey = bytes32(Ed25519.compressPoint(bpx, bpy));
         bytes32 lpPublicViewKey = bytes32(uint256(0x2222222222222222222222222222222222222222222222222222222222222222));
         IBurnFacet(address(hub)).proposeHash(burnRequestId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
         console.log("[3] LP1 proposed hash");
@@ -300,7 +300,7 @@ contract E2EAdvancedScenariosTestBase is BaseMockTestBase {
         bytes32 burnSecretHash = keccak256(abi.encodePacked(bpx, bpy));
         
         vm.prank(lp1);
-        bytes32 lpPublicSpendKey = bytes32(uint256(0x1111111111111111111111111111111111111111111111111111111111111111));
+        bytes32 lpPublicSpendKey = bytes32(Ed25519.compressPoint(bpx, bpy));
         bytes32 lpPublicViewKey = bytes32(uint256(0x2222222222222222222222222222222222222222222222222222222222222222));
         IBurnFacet(address(hub)).proposeHash(burnRequestId, burnSecretHash, lpPublicSpendKey, lpPublicViewKey);
         

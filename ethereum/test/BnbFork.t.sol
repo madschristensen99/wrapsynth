@@ -181,8 +181,8 @@ contract BnbForkTest is BnbTestBase {
 
         vm.startPrank(user);
         wsxmr.approve(address(hub), amount);
-        uint256 tokenId = CoLPFacet(address(hub)).userOpenCoLP(lp, amount, 1e17, block.timestamp + 1 hours);
         vm.stopPrank();
+        uint256 tokenId = _openUserCoLP(amount, 1e17, block.timestamp + 1 hours);
 
         assertGt(tokenId, 0, "no NFT position minted");
         console.log("PCS V3 position tokenId:", tokenId);

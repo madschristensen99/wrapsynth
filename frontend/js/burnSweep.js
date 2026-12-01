@@ -83,7 +83,8 @@ export function toLeHex(hex) {
  */
 export function getCombinedKeysForImport(userSecretHex, lpSecretHex, userViewKeyHex) {
     const combinedSpendLe = combineSpendKeys(userSecretHex, lpSecretHex);
-    const viewKeyLe = toLeHex(userViewKeyHex);
+    const reducedView = BigInt(userViewKeyHex) % ED25519_L;
+    const viewKeyLe = toLeHex('0x' + reducedView.toString(16).padStart(64, '0'));
     return {
         spendKey: combinedSpendLe,
         viewKey: viewKeyLe,

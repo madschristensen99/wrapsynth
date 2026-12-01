@@ -8,7 +8,7 @@ want".
 | Chain | Pair | Collateral | What it is | Gas token |
 |-------|------|-----------|------------|-----------|
 | BNB Chain | wsXMR ⇄ QQQB | QQQB | Tokenized Invesco QQQ (Nasdaq-100 ETF) — bStocks | BNB |
-| Base | wsXMR ⇄ cbBTC | cbBTC | Coinbase Wrapped BTC (1:1 BTC) | ETH |
+| Base | wsXMR ⇄ USDC | USDC | Circle-issued USD stablecoin (native Base USDC) | ETH |
 | Robinhood Chain | wsXMR ⇄ SPY | SPY | Robinhood stock token tracking SPDR S&P 500 | ETH |
 | Ethereum | wsXMR ⇄ DAI | DAI | MakerDAO collateral-backed USD stablecoin | ETH |
 
@@ -29,13 +29,18 @@ want".
 ### Buy wsXMR on the DEX
 - Any token the router can path through. The wsXMR pool pairs with the
   collateral asset, so routes look like `USDT → QQQB → wsXMR` (PancakeSwap
-  on BNB), `USDC → cbBTC → wsXMR` (Uniswap on Base), or `USDC/ETH → DAI → wsXMR` (Uniswap on Ethereum). You do **not** need to
+  on BNB), `USDC → wsXMR` directly (Uniswap on Base), or `USDC/ETH → DAI → wsXMR` (Uniswap on Ethereum). You do **not** need to
   hold the collateral token yourself.
 
-### Provide LP liquidity
-- **The collateral token itself** (QQQB / cbBTC / SPY / DAI). The hub holds it raw
-  and normalizes to 18-dec units at the boundary — no separate step.
-- Native gas token.
+### Provide vault backing or LP liquidity
+- **Vault operators** need **the collateral token itself** (QQQB / USDC / SPY /
+  DAI). The hub holds it raw and normalizes to 18-dec units at the boundary —
+  no wrapping step.
+- **Co-LP users** supply the wsXMR leg; the paired collateral leg comes from
+  the LP vault through the on-chain request/fulfill flow.
+- **Direct oracle-liquidity providers** need both wsXMR and collateral for a
+  protocol-mediated full-range position.
+- Everyone needs the native gas token for transactions.
 
 ## Acquiring each asset
 
@@ -48,10 +53,17 @@ want".
 ### Base
 - **ETH (gas)**: withdraw to Base from Coinbase, or bridge via
   bridge.base.org.
-- **cbBTC**: Uniswap/Aerodrome cbBTC/USDC (deep liquidity), or wrap BTC
-  natively in the Coinbase app.
+- **USDC**: withdraw native Base USDC from Coinbase or buy it through
+  Uniswap/Aerodrome/Coinbase. Do not use cbBTC-era instructions: the current
+  Base deployment target uses native USDC collateral.
 
 ### Robinhood Chain
+
+> Robinhood contract/deployment tooling exists, but the chain is not currently
+> exposed in the production frontend chain picker or active VPS operations.
+> Treat this section as activation/runbook preparation, not a statement that a
+> live user-facing deployment exists today.
+
 - **ETH (gas)**: bridge via the canonical Arbitrum Orbit bridge, Across,
   Relay, or LI.FI — see Robinhood Chain docs. This is the hardest funding
   step on this chain.

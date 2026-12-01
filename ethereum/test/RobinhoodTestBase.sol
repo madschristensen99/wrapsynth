@@ -11,6 +11,13 @@ import {BurnFacet} from "../contracts/facets/BurnFacet.sol";
 import {BurnSettlementFacet} from "../contracts/facets/BurnSettlementFacet.sol";
 import {LiquidationAuctionFacet} from "../contracts/facets/LiquidationAuctionFacet.sol";
 import {CoLPFacet} from "../contracts/facets/CoLPFacet.sol";
+import {OracleLPFacet} from "../contracts/facets/OracleLPFacet.sol";
+import {VaultViewFacet} from "../contracts/facets/VaultViewFacet.sol";
+import {MintViewFacet} from "../contracts/facets/MintViewFacet.sol";
+import {CoLPPositionFacet} from "../contracts/facets/CoLPPositionFacet.sol";
+import {CoLPRequestFacet} from "../contracts/facets/CoLPRequestFacet.sol";
+import {LiquidationBackstopFacet} from "../contracts/facets/LiquidationBackstopFacet.sol";
+import {LiquidationKickFacet} from "../contracts/facets/LiquidationKickFacet.sol";
 import {wsXMR} from "../contracts/wsXMR.sol";
 import {wsXMRLiquidityRouter} from "../contracts/router/wsXMRLiquidityRouter.sol";
 import {MockERC20} from "../contracts/mocks/MockERC20.sol";
@@ -67,6 +74,7 @@ abstract contract RobinhoodTestBase is Test {
 
     address public deployer;
     address public lp;
+    uint256 internal constant LP_PRIVATE_KEY = 0xA11CE;
     address public user;
 
     /// @notice Collateral token — real SPY on the fork base, an 18-dec
@@ -87,6 +95,13 @@ abstract contract RobinhoodTestBase is Test {
     BurnSettlementFacet public burnSettlementFacet;
     LiquidationAuctionFacet public liquidationAuctionFacet;
     CoLPFacet public coLPFacet;
+    OracleLPFacet public oracleLPFacet;
+    VaultViewFacet public vaultViewFacet;
+    MintViewFacet public mintViewFacet;
+    CoLPPositionFacet public coLPPositionFacet;
+    CoLPRequestFacet public coLPRequestFacet;
+    LiquidationBackstopFacet public liquidationBackstopFacet;
+    LiquidationKickFacet public liquidationKickFacet;
 
     function setUp() public virtual {
         string memory rpcUrl = vm.envOr("ROBINHOOD_RPC_URL", string("https://rpc.mainnet.chain.robinhood.com"));
@@ -98,7 +113,7 @@ abstract contract RobinhoodTestBase is Test {
         }
 
         deployer = address(this);
-        lp = makeAddr("lp");
+        lp = vm.addr(LP_PRIVATE_KEY);
         user = makeAddr("user");
         vm.deal(lp, 1000 ether);
         vm.deal(user, 1000 ether);
@@ -118,6 +133,7 @@ abstract contract RobinhoodTestBase is Test {
         verifier = new MockVerifierProxy();
         wsxmr = new wsXMR(address(this));
         hub = new wsXmrHub(address(wsxmr), address(verifier), MIN_THRESHOLD, KICK_BOND_MIN);
+        hub.setBootstrapDebtCaps(type(uint256).max, type(uint256).max);
 
         USDE = _resolveUnderlying();
 
@@ -127,6 +143,14 @@ abstract contract RobinhoodTestBase is Test {
         burnSettlementFacet = new BurnSettlementFacet(address(wsxmr), address(verifier), MIN_THRESHOLD, KICK_BOND_MIN);
         liquidationAuctionFacet = new LiquidationAuctionFacet(address(wsxmr), address(verifier), MIN_THRESHOLD, KICK_BOND_MIN);
         coLPFacet = new CoLPFacet(address(wsxmr), address(verifier), MIN_THRESHOLD, KICK_BOND_MIN);
+        oracleLPFacet = new OracleLPFacet(address(wsxmr), address(verifier), MIN_THRESHOLD, KICK_BOND_MIN);
+        vaultViewFacet = new VaultViewFacet(address(wsxmr), address(verifier), MIN_THRESHOLD, KICK_BOND_MIN);
+        mintViewFacet = new MintViewFacet(address(wsxmr), address(verifier), MIN_THRESHOLD, KICK_BOND_MIN);
+        coLPPositionFacet = new CoLPPositionFacet(address(wsxmr), address(verifier), MIN_THRESHOLD, KICK_BOND_MIN);
+        coLPRequestFacet = new CoLPRequestFacet(address(wsxmr), address(verifier), MIN_THRESHOLD, KICK_BOND_MIN);
+        liquidationBackstopFacet =
+            new LiquidationBackstopFacet(address(wsxmr), address(verifier), MIN_THRESHOLD, KICK_BOND_MIN);
+        liquidationKickFacet = new LiquidationKickFacet(address(wsxmr), address(verifier), MIN_THRESHOLD, KICK_BOND_MIN);
 
         hub.registerFacets(
             address(vaultFacet),
@@ -136,6 +160,13 @@ abstract contract RobinhoodTestBase is Test {
             address(coLPFacet)
         );
         hub.addFacet(address(burnSettlementFacet));
+        hub.addFacet(address(oracleLPFacet));
+        hub.addFacet(address(vaultViewFacet));
+        hub.addFacet(address(mintViewFacet));
+        hub.addFacet(address(coLPPositionFacet));
+        hub.addFacet(address(coLPRequestFacet));
+        hub.addFacet(address(liquidationBackstopFacet));
+        hub.addFacet(address(liquidationKickFacet));
         wsxmr.setHub(address(hub));
 
         // Collateral is the raw underlying ERC-20 — no share adapter, no
@@ -220,10 +251,22 @@ abstract contract RobinhoodTestBase is Test {
         return (wsxmrAmount * threshold * 110) / (1e8 * 100);
     }
 
+    /// @dev Open a third-party co-LP via the 100% on-chain requestCoLP -> fulfillCoLP flow.
+    ///      The helper performs the user and LP pranks internally; callers must approve
+    ///      wsXMR first but must not leave a pending vm.prank(user) active.
+    function _openUserCoLP(uint256 wsxmrAmount, uint256 collateralAmount, uint256 deadline) internal returns (uint256) {
+        (, int24 referenceTick,,,,,) = IUniswapV3Pool(pool).slot0();
+        collateralAmount = CoLPFacet(address(hub)).getCoLPQuoteCollateralAmount(wsxmrAmount, referenceTick);
+        vm.prank(user);
+        bytes32 reqId = CoLPFacet(address(hub)).requestCoLP(lp, wsxmrAmount, deadline);
+        vm.prank(lp);
+        return CoLPFacet(address(hub)).fulfillCoLP(reqId, collateralAmount, referenceTick);
+    }
+
     // ========== KICK / AUCTION HELPERS ==========
 
     /// @dev Post a kick bond for `kicker` (deals + approves + kicks).
-    ///      getKickBond rides the hub fallback (TSTORE) so it must go through
+    ///      getKickBond rides the hub fallback so it must go through
     ///      a non-static low-level call.
     function _kickVault(address kicker, address lpVault) internal returns (uint256 bond) {
         (bool ok, bytes memory res) = address(hub).call(

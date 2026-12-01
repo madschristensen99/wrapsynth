@@ -26,9 +26,7 @@ fn simulate_bid(
         .unwrap_or(0)
         / BPS_DENOMINATOR as u128) as u64;
     let surplus = offered_collateral.saturating_sub(bidder_payout);
-    let chip = ((surplus as u128)
-        .checked_mul(CHIP_BPS as u128)
-        .unwrap_or(0)
+    let chip = ((surplus as u128).checked_mul(CHIP_BPS as u128).unwrap_or(0)
         / BPS_DENOMINATOR as u128) as u64;
 
     let total_out = bidder_payout.saturating_add(chip);
@@ -51,6 +49,7 @@ fn make_global() -> GlobalState {
         wsxmr_mint: Default::default(),
         collateral_mint: Default::default(),
         liquidity_router: Default::default(),
+        market_pool: Default::default(),
         global_total_debt: 0,
         global_debt_index: INITIAL_DEBT_INDEX,
         global_pending_collateral: 0,
@@ -70,7 +69,7 @@ fn make_vault(collateral: u64, debt: u64, debt_index: u64) -> Vault {
         locked_collateral: 0,
         normalized_debt: normalize_debt(debt, debt_index),
         pending_debt: 0,
-        threshold_lamports_per_wsxmr: MIN_THRESHOLD_LAMPORTS,
+        threshold_lamports_per_wsxmr: MIN_THRESHOLD_COLLATERAL,
         max_mint_wsxmr: 0,
         mint_griefing_deposit: 0,
         mint_fee_bps: 0,
@@ -85,6 +84,8 @@ fn make_vault(collateral: u64, debt: u64, debt_index: u64) -> Vault {
         whitelisted_minters: [Pubkey::default(); MAX_WHITELISTED_MINTERS],
         whitelisted_minter_count: 0,
         deployed_collateral: 0,
+        deployed_wsxmr: 0,
+        co_lp_shares: 0,
         max_co_lp_range_bps: DEFAULT_CO_LP_RANGE_BPS,
         kick_active: false,
         frozen: false,
@@ -106,7 +107,10 @@ fn threshold_invariants_hold() {
         HAIRCUT_FLOOR_BPS < KICK_SANE_BPS && KICK_SANE_BPS < HAIRCUT_START_BPS,
         "haircut floor < sane bound < start"
     );
-    assert!(MIN_THRESHOLD_LAMPORTS > 0, "min threshold must be nonzero");
+    assert!(
+        MIN_THRESHOLD_COLLATERAL > 0,
+        "min threshold must be nonzero"
+    );
 }
 
 #[test]
@@ -124,32 +128,6 @@ fn par_math_roundtrip() {
     );
     // required_lamports == par_lamports
     assert_eq!(required_lamports(WSXMR_DECIMALS, t), t as u64);
-}
-
-#[test]
-fn whirlpool_tick_math_sane() {
-    use crate::utils::whirlpool::{compute_range_ticks, tick_array_start_index};
-
-    // A range centered on a tick must bracket it and align to tick spacing
-    let (lower, upper) = compute_range_ticks(0, 2500, 60);
-    assert!(lower < 0 && upper > 0, "range must bracket current tick");
-    assert_eq!(lower % 60, 0, "lower must align to tick spacing");
-    assert_eq!(upper % 60, 0, "upper must align to tick spacing");
-    assert!(upper - lower > 0, "range must be positive width");
-
-    // Wider range → wider tick span
-    let (l2, u2) = compute_range_ticks(0, 10000, 60);
-    assert!(u2 - l2 > upper - lower, "wider range must widen ticks");
-
-    // Tick array start index must be a multiple of (88 * tick_spacing)
-    let start = tick_array_start_index(12345, 60);
-    assert_eq!(start % (88 * 60), 0, "tick array start must align");
-    let start_neg = tick_array_start_index(-12345, 60);
-    assert_eq!(
-        start_neg % (88 * 60),
-        0,
-        "negative tick array start must align"
-    );
 }
 
 #[test]
@@ -300,6 +278,9 @@ fn bid_on_drained_vault_does_not_underflow() {
     assert_eq!(cleared, 1_000_000, "full debt must clear");
     assert_eq!(vault.normalized_debt, 0);
     assert_eq!(global.global_total_debt, 0);
-    assert!(payout + chip <= offered, "payouts exceed offered collateral");
+    assert!(
+        payout + chip <= offered,
+        "payouts exceed offered collateral"
+    );
     assert_eq!(vault.collateral_amount, offered - payout - chip);
 }

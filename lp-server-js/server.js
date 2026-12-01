@@ -1,9 +1,8 @@
 import 'dotenv/config';
-import express from 'express';
 import * as ethers from 'ethers';
 import fs from 'fs';
 import path from 'path';
-import { execSync, spawn } from 'child_process';
+import { spawn } from 'child_process';
 import { fileURLToPath } from 'url';
 import { createBurnHandler } from './burnHandler.js';
 import { createKickWatcher } from './kickWatcher.js';
@@ -12,6 +11,7 @@ import * as moneroWallet from './moneroWallet.js';
 import * as moneroCrypto from './moneroCrypto.js';
 import { computeSecretHash } from './commitment.js';
 import { createNonceManager, withTimeout } from './nonceManager.js';
+import { rawPoolPriceForFairQuote, tickFromRawPoolPrice, referencePrice18FromHumanRatio } from './colpQuoteMath.js';
 import crypto from 'crypto';
 
 // ─── Global Error Handlers ──────────────────────────────────────────────────
@@ -28,35 +28,19 @@ process.on('unhandledRejection', (reason) => {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const app = express();
-app.use(express.json());
-
-// CORS for frontend access
-app.use((req, res, next) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-  if (req.method === 'OPTIONS') {
-    res.sendStatus(204);
-    return;
-  }
-  next();
-});
-
 // ─── Multi-chain Config ────────────────────────────────────────────────────
-// One LP service can monitor multiple independent wsXMR deployments. Chain
-// contexts come from chains.json (lp-server-js/chains.json): each entry names a
-// deployment manifest, its RPC env var, and log-scan settings.
-// Backward compat: with no chains.json, fall back to ../deployment.json +
-// RPC_URL/RPC_URLS env vars (the legacy single-chain mode).
+// Headless event-driven LP daemon: NO HTTP server, NO inbound ports.
+// Listens strictly to on-chain events (MintInitiated, BurnRequested,
+// BurnCommitted, CoLPRequested, KickStarted) and interacts only with EVM RPCs
+// and local Monero wallet/daemon RPCs.
 //
 // Shared across chains: the Monero wallet RPC (all wallet operations are
-// serialized by moneroWallet's global wallet lock) and this express app.
+// serialized by moneroWallet's global wallet lock).
 // Per chain: provider, wallet binding, hub contract, nonce manager,
 // ctx.pendingMints map, secrets file, event pollers, kick watcher.
 
 const PRIVATE_KEY = process.env.PRIVATE_KEY;
-const PORT = process.env.PORT || 3001;
+const AUTO_PROCESS_COLP = (process.env.AUTO_PROCESS_COLP || 'true').toLowerCase() !== 'false';
 
 if (!PRIVATE_KEY) {
   console.error('Error: PRIVATE_KEY env var is required');
@@ -104,7 +88,7 @@ const HUB_ABI = [
   'function refundCommittedBurn(bytes32 requestId, bytes32 userSecret) external',
   'function resolveDeclinedProposal(bytes32 requestId, bytes32 userSecret) external',
   'function abandonProposedBurn(bytes32 requestId) external',
-  'function getBurnRequest(bytes32 requestId) external view returns (tuple(bytes32 requestId, address user, address lpVault, uint256 wsxmrAmount, uint256 xmrAmount, uint256 lockedCollateral, uint256 rewardCollateral, bytes32 secretHash, uint256 deadline, uint256 vaultLiquidationNonce, uint256 normalizedDebtAmount, uint8 status, bytes32 userClaimCommitment, bytes32 userPublicKey, bytes32 userViewKey, uint256 thresholdAtRequest, bytes32 revealedSecret))',
+  'function getBurnRequest(bytes32 requestId) external view returns (tuple(bytes32 requestId, address user, address lpVault, uint256 wsxmrAmount, uint256 xmrAmount, uint256 lockedCollateral, uint256 rewardCollateral, bytes32 secretHash, uint256 deadline, uint256 vaultLiquidationNonce, uint256 normalizedDebtAmount, uint8 status, address issuerVault, bytes32 userClaimCommitment, bytes32 userPublicKey, bytes32 userViewKey, uint256 thresholdAtRequest, bytes32 revealedSecret))',
   'function getMintRequest(bytes32 requestId) external view returns (tuple(bytes32 requestId, address initiator, address recipient, address lpVault, uint256 xmrAmount, uint256 wsxmrAmount, uint256 feeAmount, bytes32 claimCommitment, bytes32 userPublicKey, uint256 timeout, uint256 griefingDeposit, uint256 normalizedDebtAmount, uint256 vaultMintNonce, bytes32 lpCommitment, bytes32 revealedSecret, uint8 status, uint256 lockedCollateral, uint256 thresholdAtReady))',
   'function lpPublicKeys(bytes32 requestId) external view returns (bytes32)',
   'function lpPublicViewKeys(bytes32 requestId) external view returns (bytes32)',
@@ -131,6 +115,14 @@ const HUB_ABI = [
   'function isVaultLiquidatable(address lpAddress) external view returns (bool)',
   'function endogenousMinLiquidity() external view returns (uint256)',
   'function protocolCoLPLiquidity() external view returns (uint256)',
+  // Co-LP on-chain event-driven fulfillment
+  'event CoLPRequested(bytes32 indexed requestId, address indexed vault, address indexed user, uint256 wsxmrAmount, uint256 deadline)',
+  'event CoLPFulfilled(bytes32 indexed requestId, uint256 indexed tokenId)',
+  'event CoLPCancelled(bytes32 indexed requestId, address indexed user, uint256 wsxmrAmount)',
+  'function fulfillCoLP(bytes32 requestId, uint256 collateralAmount, int24 referenceTick) external returns (uint256 tokenId)',
+  'function cancelCoLPRequest(bytes32 requestId) external',
+  'function getCoLPRequest(bytes32 requestId) external view returns (tuple(bytes32 requestId, address lpVault, address user, uint256 wsxmrAmount, uint256 deadline, uint256 tokenId, uint8 status))',
+  'function getCoLPQuoteCollateralAmount(uint256 wsxmrAmount, int24 referenceTick) external view returns (uint256)',
 ];
 
 // ─── Chain registry ─────────────────────────────────────────────────────────
@@ -178,12 +170,52 @@ function manifestHubAddress(deployment) {
   return (deployment.contracts && deployment.contracts.wsXmrHub) || deployment.wsXmrHub;
 }
 
+function isNonzeroAddress(value) {
+  return typeof value === 'string'
+    && /^0x[0-9a-fA-F]{40}$/.test(value)
+    && value.toLowerCase() !== '0x0000000000000000000000000000000000000000';
+}
+
+const EXPECTED_COLLATERAL = {
+  base: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
+  bnb: '0x205812CdBed920aFf76C6580abD681a46D11efc7',
+  ethereum: '0x6B175474E89094C44Da98b954EedeAC495271d0F',
+};
+
+/**
+ * Fail closed on stale pre-hardening manifests. Old deployments do not have
+ * the BurnSettlement facet / crypto-binding / burn-solvency fixes and must
+ * never be driven by this daemon.
+ */
+function validateDeploymentForLp(chainKey, deployment) {
+  if (!deployment || typeof deployment !== 'object') return 'manifest is not an object';
+  if (deployment.riskModel !== 'endogenous-multi-window-twap-gated-cdp') {
+    return 'manifest is not from the endogenous-CDP hardened deployment';
+  }
+  for (const field of ['wsXMR', 'wsXmrHub', 'liquidityRouter', 'pool']) {
+    if (!isNonzeroAddress(deployment[field])) return `missing/invalid ${field}`;
+  }
+  for (const facet of ['VaultFacet', 'MintFacet', 'BurnFacet', 'BurnSettlementFacet', 'LiquidationAuctionFacet', 'CoLPFacet']) {
+    if (!isNonzeroAddress(deployment.facets?.[facet])) return `missing/invalid facets.${facet}`;
+  }
+  if (!isNonzeroAddress(deployment.collateralAddress)) return 'missing/invalid collateralAddress';
+  const expected = EXPECTED_COLLATERAL[chainKey];
+  if (expected && deployment.collateralAddress.toLowerCase() !== expected.toLowerCase()) {
+    return `collateralAddress ${deployment.collateralAddress} does not match expected ${expected}`;
+  }
+  return null;
+}
+
 /** Build the per-chain context: provider, wallet, hub, nonce mgr. */
 function buildChainContext(chainCfg) {
   const manifestPath = path.isAbsolute(chainCfg.manifest)
     ? chainCfg.manifest
     : path.join(__dirname, chainCfg.manifest);
   const deployment = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  const invalidDeployment = validateDeploymentForLp(chainCfg.key, deployment);
+  if (invalidDeployment) {
+    throw new Error(`chain ${chainCfg.key}: refusing stale/invalid manifest (${invalidDeployment})`);
+  }
   const hubAddress = chainCfg.hubAddress || manifestHubAddress(deployment);
   const chainId = chainCfg.chainId || deployment.chainId;
   if (!hubAddress || !chainId) {
@@ -226,15 +258,15 @@ function buildChainContext(chainCfg) {
     hubAddress,
     rpcUrls,
     logChunkSize: chainCfg.logChunkSize || 900,
-    // Arbitrum Orbit chains: contracts see block.number == L1 block number while
-    // eth_blockNumber returns the L2 number. On-chain deadlines live in the L1
-    // domain — compare them via contractBlockNumber().
+    // Contract deadlines/cooldowns are Unix timestamp seconds on every chain.
+    // usesL1BlockNumber is retained only for legacy chain metadata compatibility.
     usesL1BlockNumber: !!chainCfg.usesL1BlockNumber,
     provider,
     wallet,
     hub,
     nonce,
     pendingMints: new Map(),
+    processedCoLPRequests: new Set(),
     secretsFile: path.join(__dirname, chainCfg.secretsFile || `lp-secrets-${chainCfg.key}.json`),
     burnSecretsFile: path.join(__dirname, chainCfg.burnSecretsFile || `lp-burn-secrets-${chainCfg.key}.json`),
   };
@@ -246,33 +278,22 @@ function buildChainContext(chainCfg) {
 
 const chains = new Map(); // key -> chain context
 
-/** Resolve which chain a manual HTTP call targets: body/query `chain` param,
- *  the only chain when one is running, or the chain tracking a requestId. */
-function resolveCtx(req, reqIdHex = null) {
-  const key = (req.body && req.body.chain) || req.query.chain;
-  if (key && chains.has(key)) return chains.get(key);
-  if (chains.size === 1) return chains.values().next().value;
-  if (reqIdHex) {
-    for (const c of chains.values()) {
-      if (c.pendingMints.has(reqIdHex) || c.burns.pendingBurns.has(reqIdHex)) return c;
-    }
-  }
-  return null;
-}
-
 /**
- * Block number in the domain the contracts see. On Arbitrum Orbit chains
- * (Robinhood), block.number inside contracts is the L1 block number while
- * eth_blockNumber returns the L2 number — read `l1BlockNumber` off the latest
- * L2 block for deadline comparisons. Event/log scanning stays on L2 numbers.
+ * Timestamp clock in the domain the contracts see. Protocol timeout/deadline/
+ * cooldown fields store block.timestamp (Unix seconds). Keep the legacy helper
+ * name so call sites remain explicit that this is not the event-scan block head.
  */
 async function contractBlockNumber(ctx) {
-  if (!ctx.usesL1BlockNumber) return ctx.provider.getBlockNumber();
-  const b = await ctx.provider.send('eth_getBlockByNumber', ['latest', false]);
-  if (b && b.l1BlockNumber) return parseInt(b.l1BlockNumber, 16);
-  // Never fall back to the L2 head — it sits ~66M blocks past every L1
-  // deadline and would mark live requests expired. Fail so callers retry.
-  throw new Error('l1BlockNumber unavailable on latest block');
+  const b = await ctx.provider.getBlock('latest');
+  if (!b || b.timestamp === undefined || b.timestamp === null) {
+    throw new Error('latest block timestamp unavailable');
+  }
+  return Number(b.timestamp);
+}
+
+function writeJsonSecretFile(file, value) {
+  fs.writeFileSync(file, JSON.stringify(value, null, 2), { mode: 0o600 });
+  try { fs.chmodSync(file, 0o600); } catch { /* best-effort on non-POSIX hosts */ }
 }
 
 function loadJsonFile(file) {
@@ -332,7 +353,7 @@ function persistMintSecret(ctx, reqIdHex, fields) {
       secrets = JSON.parse(fs.readFileSync(ctx.secretsFile, 'utf8'));
     }
     secrets[reqIdHex] = { ...(secrets[reqIdHex] || {}), ...fields };
-    fs.writeFileSync(ctx.secretsFile, JSON.stringify(secrets, null, 2));
+    writeJsonSecretFile(ctx.secretsFile, secrets);
   } catch (err) {
     console.warn(`[Mint] Could not persist lpSecret for ${reqIdHex}:`, err.message);
   }
@@ -364,25 +385,29 @@ async function sweepMintWithViewKeyFallback(ctx, { reqIdHex, userSecretHex, lpSe
     const lpSpendPub = (await ctx.hub.lpPublicKeys(reqIdHex)).replace(/^0x/, '').toLowerCase();
     const lpViewPub = (await ctx.hub.lpPublicViewKeys(reqIdHex)).replace(/^0x/, '').toLowerCase();
     if (lpSpendPub === lpViewPub) {
-      candidates.push({ key: lpSecretHex.replace(/^0x/, ''), label: 'lpSecret (new scheme)' });
+      candidates.push({ key: scalarBeHexToLeHex(lpSecretHex), label: 'lpSecret (BE->LE)', lpSecretIsLe: false });
+      candidates.push({ key: lpSecretHex.replace(/^0x/, ''), label: 'lpSecret (legacy LE)', lpSecretIsLe: true });
     } else {
       if (process.env.MONERO_VIEW_KEY) {
-        candidates.push({ key: process.env.MONERO_VIEW_KEY.replace(/^0x/, ''), label: 'MONERO_VIEW_KEY (legacy lpViewPub)' });
+        candidates.push({ key: process.env.MONERO_VIEW_KEY.replace(/^0x/, ''), label: 'MONERO_VIEW_KEY (legacy lpViewPub)', lpSecretIsLe: true });
       }
       candidates.push({
-        key: Buffer.from(userSecretHex.replace(/^0x/, ''), 'hex').reverse().toString('hex'),
+        key: scalarBeHexToLeHex(userSecretHex),
         label: 'userSecret (legacy userPub)',
+        lpSecretIsLe: true,
       });
     }
   } catch (err) {
     console.warn(`[Sweep] Could not read on-chain LP keys for ${reqIdHex}, trying all view-key candidates:`, err.message);
-    candidates.push({ key: lpSecretHex.replace(/^0x/, ''), label: 'lpSecret' });
+    candidates.push({ key: scalarBeHexToLeHex(lpSecretHex), label: 'lpSecret (BE->LE)', lpSecretIsLe: false });
+    candidates.push({ key: lpSecretHex.replace(/^0x/, ''), label: 'lpSecret (legacy LE)', lpSecretIsLe: true });
     if (process.env.MONERO_VIEW_KEY) {
-      candidates.push({ key: process.env.MONERO_VIEW_KEY.replace(/^0x/, ''), label: 'MONERO_VIEW_KEY' });
+      candidates.push({ key: process.env.MONERO_VIEW_KEY.replace(/^0x/, ''), label: 'MONERO_VIEW_KEY', lpSecretIsLe: true });
     }
     candidates.push({
-      key: Buffer.from(userSecretHex.replace(/^0x/, ''), 'hex').reverse().toString('hex'),
+      key: scalarBeHexToLeHex(userSecretHex),
       label: 'userSecret',
+      lpSecretIsLe: true,
     });
   }
 
@@ -392,6 +417,7 @@ async function sweepMintWithViewKeyFallback(ctx, { reqIdHex, userSecretHex, lpSe
     const result = await moneroWallet.sweepMintDeposit({
       userSecretHex, lpSecretHex, lpMainAddress, restoreHeight, depositHeight,
       viewKeyLeHex: cand.key,
+      lpSecretIsLe: !!cand.lpSecretIsLe,
     });
     lastResult = result;
     if (result.swept || (result.balance && result.balance > 0n)) return result;
@@ -400,18 +426,27 @@ async function sweepMintWithViewKeyFallback(ctx, { reqIdHex, userSecretHex, lpSe
   return lastResult;
 }
 
-// Derive the Ed25519 public key (hex, no 0x) for a Monero private key whose
-// bytes are the little-endian scalar encoding (same convention as lpSecret and
-// MONERO_VIEW_KEY).
-async function scalarHexToPubKeyHex(keyHex) {
+const ED25519_L_CONST = 2n ** 252n + 27742317777372353535851937790883648493n;
+
+// Convert a big-endian 32-byte scalar hex (EVM uint256 convention) into a
+// canonical reduced little-endian 32-byte scalar hex (Monero convention).
+function scalarBeHexToLeHex(keyHex) {
+  const s = BigInt('0x' + keyHex.replace(/^0x/, '').padStart(64, '0')) % ED25519_L_CONST;
+  return Buffer.from(s.toString(16).padStart(64, '0'), 'hex').reverse().toString('hex');
+}
+
+// Derive the compressed Ed25519 public key (hex, no 0x) for a 32-byte private key.
+// New-scheme mint/burn secrets are big-endian EVM uint256 scalars; MONERO_VIEW_KEY
+// from Monero wallet files is little-endian (`isLittleEndian = true`).
+async function scalarHexToPubKeyHex(keyHex, isLittleEndian = false) {
   const ed = await import('@noble/ed25519');
   const { createHash } = await import('crypto');
   if (!ed.etc.sha512Sync) {
     ed.etc.sha512Sync = (...m) => createHash('sha512').update(Buffer.concat(m)).digest();
   }
-  const ED25519_L = 2n ** 252n + 27742317777372353535851937790883648493n;
-  const le = Buffer.from(keyHex.replace(/^0x/, ''), 'hex').reverse();
-  const s = BigInt('0x' + le.toString('hex')) % ED25519_L;
+  const clean = keyHex.replace(/^0x/, '').padStart(64, '0');
+  const hexForBigInt = isLittleEndian ? Buffer.from(clean, 'hex').reverse().toString('hex') : clean;
+  const s = BigInt('0x' + hexForBigInt) % ED25519_L_CONST;
   return Buffer.from(ed.ExtendedPoint.BASE.multiply(s).toRawBytes()).toString('hex');
 }
 
@@ -435,31 +470,17 @@ async function generateEd25519Keys() {
     ed.etc.sha512Sync = (...m) => createHash('sha512').update(Buffer.concat(m)).digest();
   }
   
-  // Generate ONE secret that serves as the LP's PTLC secret, the LP's Monero
-  // spend-key contribution, AND the deposit's private view key. Posting
-  // lpPublicViewKey = lpSpendPub makes the deposit LP-viewable (view pub =
-  // lpSecret·G), so the LP scans the chain for the deposit itself — no
-  // user→LP messaging. When lpSecret is later revealed on-chain (claim/abandon
-  // paths), the user gets both keys needed to sweep the deposit back.
+  // Generate ONE secret (big-endian uint256 scalar, matching EVM MintFacet and
+  // commitment.js) so lpPublicSpendKey, lpPublicViewKey, and lpCommitment all
+  // cryptographically bind to the exact same Ed25519 point (lpSecret · G).
   const lpSpendPriv = crypto.randomBytes(32);
-
-  // Monero uses direct scalar multiplication (scalar * G), NOT ed.getPublicKey()
-  // which uses SHA512-based Ed25519 key derivation.
-  const ED25519_L = 2n ** 252n + 27742317777372353535851937790883648493n;
   const G = ed.ExtendedPoint.BASE;
+  const s = BigInt('0x' + Buffer.from(lpSpendPriv).toString('hex')) % ED25519_L_CONST;
+  const spendPub = Buffer.from(G.multiply(s).toRawBytes());
 
-  function scalarToPubKey(scalarBytes) {
-    // Monero stores scalars as little-endian
-    const le = Buffer.from(scalarBytes).reverse();
-    const s = BigInt('0x' + le.toString('hex')) % ED25519_L;
-    const pub = G.multiply(s);
-    return Buffer.from(pub.toRawBytes());
-  }
-
-  const spendPub = scalarToPubKey(lpSpendPriv);
   return {
     lpPublicSpendKey: '0x' + spendPub.toString('hex'),
-    lpPublicViewKey: '0x' + spendPub.toString('hex'), // view pub = spend pub → private view key = lpSecret
+    lpPublicViewKey: '0x' + spendPub.toString('hex'), // view pub = spend pub → private view key = LE(lpSecret mod L)
     lpSpendPriv: '0x' + lpSpendPriv.toString('hex'),
   };
 }
@@ -640,19 +661,24 @@ async function processMint(ctx, reqIdHex, lpPublicSpendKey, lpPublicViewKey, lpS
   //    deposit is scannable with MONERO_VIEW_KEY instead. If neither key fits
   //    (e.g. lost lpSecret), the deposit cannot be verified.
   let scanViewKey = null;
-  const lpSecretMatchesChain = lpPublicSpendKey &&
-    (await scalarHexToPubKeyHex(mint.lpSecret)) === lpPublicSpendKey.replace(/^0x/, '').toLowerCase();
-  if (!lpSecretMatchesChain) {
+  const onChainSpendClean = lpPublicSpendKey ? lpPublicSpendKey.replace(/^0x/, '').toLowerCase() : '';
+  const derivedBe = await scalarHexToPubKeyHex(mint.lpSecret, false);
+  const derivedLegacyLe = await scalarHexToPubKeyHex(mint.lpSecret, true);
+  const lpSecretMatchesBe = lpPublicSpendKey && derivedBe === onChainSpendClean;
+  const lpSecretMatchesLegacyLe = lpPublicSpendKey && derivedLegacyLe === onChainSpendClean;
+  if (!lpSecretMatchesBe && !lpSecretMatchesLegacyLe) {
     console.warn(`[Mint] lpSecret does NOT match on-chain lpSpendPub for ${reqIdHex} — deposit will be unsweepable (secret was lost before persistence)`);
   }
   if (!keysDiffer) {
-    if (lpSecretMatchesChain) {
+    if (lpSecretMatchesBe) {
+      scanViewKey = scalarBeHexToLeHex(mint.lpSecret);
+    } else if (lpSecretMatchesLegacyLe) {
       scanViewKey = mint.lpSecret.replace(/^0x/, '');
     } else {
       console.warn(`[Mint] Cannot scan deposit — lpSecret doesn't derive on-chain lpSpendPub; deposit cannot be verified`);
     }
   } else if (process.env.MONERO_VIEW_KEY) {
-    const mainViewPub = await scalarHexToPubKeyHex(process.env.MONERO_VIEW_KEY);
+    const mainViewPub = await scalarHexToPubKeyHex(process.env.MONERO_VIEW_KEY, true);
     if (mainViewPub === lpPublicViewKey.replace(/^0x/, '').toLowerCase()) {
       scanViewKey = process.env.MONERO_VIEW_KEY.replace(/^0x/, '');
       console.log(`[Mint] Legacy mint — scanning deposit address with MONERO_VIEW_KEY (view pub = lpPublicViewKey)`);
@@ -805,8 +831,8 @@ async function startupRecoverMints(ctx) {
   // finalized-mint XMR sweeps — load them up front (previously referenced
   // without loading, silently breaking those recovery paths).
   const secrets = loadJsonFile(ctx.secretsFile);
-  const currentBlock = await ctx.provider.getBlockNumber();       // L2 domain — event scan ranges
-  const contractBlock = await contractBlockNumber(ctx);          // contract domain — deadline compares
+  const currentBlock = await ctx.provider.getBlockNumber();       // block-number domain — event scan ranges
+  const contractBlock = await contractBlockNumber(ctx);          // timestamp domain — deadline compares
   // Scan last ~10000 blocks (~3.5 days on Gnosis at 5s blocks)
   // Use 9999 to stay within RPC's 10000-block max range
   const fromBlock = Math.max(ctx.deployment.deployedAtBlock || 0, currentBlock - 9999);
@@ -918,7 +944,7 @@ async function startupRecoverMints(ctx) {
           recipient: mintReq.recipient,
           xmrAmount: mintReq.xmrAmount.toString(),
           userPublicKey: ethers.hexlify(mintReq.userPublicKey),
-          timeoutBlock: Number(mintReq.timeout),
+          timeoutTimestamp: Number(mintReq.timeout),
           lpPublicSpendKey: lpSpendKey,
           lpPublicViewKey: lpViewKey,
           keyPostedAt: Date.now(),
@@ -948,7 +974,7 @@ async function startupRecoverMints(ctx) {
           recipient: mintReq.recipient,
           xmrAmount: mintReq.xmrAmount.toString(),
           userPublicKey: ethers.hexlify(mintReq.userPublicKey),
-          timeoutBlock: Number(mintReq.timeout),
+          timeoutTimestamp: Number(mintReq.timeout),
           initiatedAt: Date.now(),
           initiatedAtBlock: event.blockNumber || 0,
           processing: true,
@@ -1084,8 +1110,9 @@ async function startupSweepFinalizedMints(ctx) {
       // 1000 blocks on every poll forever.
       try {
         const onChainSpendPub = (await ctx.hub.lpPublicKeys(reqIdHex)).replace(/^0x/, '').toLowerCase();
-        const derivedPub = await scalarHexToPubKeyHex(entry.lpSecret);
-        if (derivedPub !== onChainSpendPub) {
+        const derivedPubBe = await scalarHexToPubKeyHex(entry.lpSecret, false);
+        const derivedPubLe = await scalarHexToPubKeyHex(entry.lpSecret, true);
+        if (derivedPubBe !== onChainSpendPub && derivedPubLe !== onChainSpendPub) {
           console.warn(`[Sweep] ${reqIdHex}: persisted lpSecret does NOT match on-chain lpSpendPub — deposit is unrecoverable, marking and skipping`);
           entry.unrecoverable = true;
           continue;
@@ -1139,7 +1166,7 @@ async function startupSweepFinalizedMints(ctx) {
 
   // Persist updated state
   try {
-    fs.writeFileSync(ctx.secretsFile, JSON.stringify(secrets, null, 2));
+    writeJsonSecretFile(ctx.secretsFile, secrets);
   } catch (err) {
     console.warn('[Sweep] Could not save updated lp-secrets.json:', err.message);
   }
@@ -1147,8 +1174,8 @@ async function startupSweepFinalizedMints(ctx) {
 
 // ─── Startup Resolution: Cancel stale mints & resolve stale burns ───────────
 async function startupResolveStale(ctx) {
-  const currentBlock = await ctx.provider.getBlockNumber();        // L2 domain — event scan ranges
-  const contractBlock = await contractBlockNumber(ctx);           // contract domain — deadline compares
+  const currentBlock = await ctx.provider.getBlockNumber();        // block-number domain — event scan ranges
+  const contractBlock = await contractBlockNumber(ctx);           // timestamp domain — deadline compares
   const fromBlock = Math.max(ctx.deployment.deployedAtBlock || 0, currentBlock - 9999);
   console.log('[Resolve] Checking for stale mints and burns...');
 
@@ -1301,7 +1328,7 @@ async function startEventListener(ctx) {
           initiator,
           recipient,
           xmrAmount: xmrAmount.toString(),
-          timeoutBlock: Number(timeout),
+          timeoutTimestamp: Number(timeout),
           userPublicKey: ethers.hexlify(userPublicKey),
           claimCommitment: ethers.hexlify(claimCommitment),
           initiatedAt: Date.now(),
@@ -1390,7 +1417,7 @@ async function startEventListener(ctx) {
                     secrets[reqIdHex].swept = true;
                     secrets[reqIdHex].sweepTxHashes = result.txHashes;
                     secrets[reqIdHex].sweepAmount = result.amount.toString();
-                    fs.writeFileSync(ctx.secretsFile, JSON.stringify(secrets, null, 2));
+                    writeJsonSecretFile(ctx.secretsFile, secrets);
                   }
                 }
               } catch (persistErr) {
@@ -1468,6 +1495,22 @@ async function startEventListener(ctx) {
             console.warn(`[Event] abandonKeyProvidedMint failed for ${reqIdHex}:`, err.shortMessage || err.message);
           }
         })();
+      }
+
+      // Poll for CoLPRequested — fulfill on-chain when terms match LP policy
+      if (AUTO_PROCESS_COLP) {
+        let colpEvents = [];
+        try {
+          colpEvents = await queryFilterChunked(ctx, ctx.hub, ctx.hub.filters.CoLPRequested(), fromBlock, currentBlock);
+        } catch (err) {
+          // Non-critical if older hub lacks CoLPRequested
+        }
+        for (const event of colpEvents) {
+          const { requestId, vault } = event.args;
+          if (vault.toLowerCase() !== ctx.wallet.address.toLowerCase()) continue;
+          const reqIdHex = ethers.hexlify(requestId);
+          queueCoLPFulfillment(ctx, reqIdHex);
+        }
       }
 
       lastCheckedBlock = currentBlock;
@@ -1610,257 +1653,162 @@ async function startChain(ctx) {
   } catch (err) {
     console.error(`[${ctx.key}][Startup] Burn recovery failed:`, err.message);
   }
+  if (AUTO_PROCESS_COLP) {
+    try {
+      await startupRecoverCoLP(ctx);
+    } catch (err) {
+      console.error(`[${ctx.key}][Startup] Co-LP recovery failed:`, err.message);
+    }
+  }
   startPeriodicJobs(ctx);
   console.log(`[${ctx.key}][Startup] Chain startup complete`);
 }
 
-// ─── HTTP Routes ────────────────────────────────────────────────────────────
-
-// Health check — per-chain status. ?chain=<key> filters to one chain.
-app.get('/health', (req, res) => {
-  const want = req.query.chain;
-  const report = {};
-  for (const [key, c] of chains) {
-    if (want && want !== key) continue;
-    report[key] = {
-      status: 'ok',
-      chainId: c.chainId,
-      wallet: c.wallet.address,
-      hub: c.hubAddress,
-      trackedMints: c.pendingMints.size,
-      trackedBurns: c.burns.pendingBurns.size,
-    };
-  }
-  if (want && !report[want]) {
-    return res.status(404).json({ error: `unknown chain '${want}'`, chains: [...chains.keys()] });
-  }
-  res.json({ status: 'ok', chains: report });
-});
-
-// Monero tx checker — queries public daemon for tx status
-app.get('/monero/tx/:txHash', async (req, res) => {
-  const txHash = req.params.txHash;
-  if (!txHash || !/^[0-9a-fA-F]{64}$/.test(txHash)) {
-    return res.status(400).json({ error: 'Invalid tx hash — must be 64 hex chars' });
-  }
-
-  const DAEMON_URLS = (process.env.MONERO_DAEMON_URLS
-    ? process.env.MONERO_DAEMON_URLS.split(',').map(s => s.trim()).filter(Boolean)
-    : [
-      'https://xmr-node.cakewallet.com:18081',
-      'https://node.moneroworld.com:18081',
-      'https://node.xmr.rocks:18081',
-    ]
-  );
-
-  for (const daemonUrl of DAEMON_URLS) {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 10000);
-    try {
-      const resp = await fetch(`${daemonUrl}/get_transactions`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          txs_hashes: [txHash],
-          decode_as_json: false,
-          prune: true,
-        }),
-        signal: controller.signal,
-      });
-      const data = await resp.json();
-      clearTimeout(timeout);
-
-      if (data.error) throw new Error(`daemon error: ${JSON.stringify(data.error)}`);
-
-      const txs = data.txs || [];
-      if (txs.length === 0 || txs[0].in_pool === undefined && !txs[0].block_height) {
-        return res.json({ found: false, inPool: false, confirmations: 0 });
-      }
-
-      const tx = txs[0];
-      const currentHeight = data.height || 0;
-      const inPool = tx.in_pool || false;
-      const blockHeight = inPool ? 0 : (tx.block_height || 0);
-      const confirmations = inPool ? 0 : Math.max(0, currentHeight - blockHeight);
-
-      return res.json({
-        found: true,
-        inPool,
-        blockHeight,
-        currentHeight,
-        confirmations,
-        requiredConfirmations: 10,
-        txHash: tx.tx_hash || txHash,
-      });
-    } catch (err) {
-      clearTimeout(timeout);
-      console.warn(`[Monero] Tx checker daemon ${daemonUrl} failed: ${err.message}`);
-    }
-  }
-
-  res.status(503).json({ error: 'All Monero daemons failed' });
-});
-
-// Post LP key for a mint request manually (auto-processing is the default)
-app.post('/mint/key', async (req, res) => {
-  const { requestId, lpPublicSpendKey, lpPublicViewKey } = req.body;
-
-  if (!requestId) {
-    return res.status(400).json({ error: 'requestId required' });
-  }
-  if (!lpPublicSpendKey || !lpPublicViewKey) {
-    return res.status(400).json({ error: 'lpPublicSpendKey and lpPublicViewKey required' });
-  }
-
-  const reqIdHex = ethers.hexlify(requestId);
-  const ctx = resolveCtx(req, reqIdHex);
-  if (!ctx) {
-    return res.status(400).json({ error: 'chain required (body.chain) — multiple chains running', chains: [...chains.keys()] });
-  }
-  console.log(`[${ctx.key}][HTTP] Received LP key for ${reqIdHex}`);
-
-  try {
-    // Kick off processing without blocking the response
-    res.json({
-      success: true,
-      requestId: reqIdHex,
-      message: 'Processing started. provideLPKey then setMintReady will follow.',
-    });
-
-    await processMint(ctx, reqIdHex, lpPublicSpendKey, lpPublicViewKey);
-  } catch (err) {
-    console.error(`[Error] Failed processing /mint/key for ${reqIdHex}:`, err.message || err);
-    if (!res.headersSent) {
-      res.status(500).json({ error: err.message || String(err), requestId: reqIdHex });
-    }
-  }
-});
-
-// List tracked mints — merged across chains (each entry tagged with `chain`),
-// or filtered with ?chain=<key>.
-app.get('/mints', (req, res) => {
-  const want = req.query.chain;
-  const list = [];
-  for (const c of chains.values()) {
-    if (want && want !== c.key) continue;
-    for (const m of c.pendingMints.values()) list.push({ chain: c.key, ...m });
-  }
-  res.json(JSON.parse(JSON.stringify({ mints: list, count: list.length }, (k, v) => typeof v === 'bigint' ? v.toString() : v)));
-});
-
-
-// Manually trigger deposit scan for a mint (useful when LP keys were already provided)
-app.post('/mint/scan', async (req, res) => {
-  const { requestId } = req.body;
-  if (!requestId) {
-    return res.status(400).json({ error: 'requestId required' });
-  }
-  const reqIdHex = ethers.hexlify(requestId);
-  const ctx = resolveCtx(req, reqIdHex);
-  if (!ctx) {
-    return res.status(400).json({ error: 'chain required (body.chain) — multiple chains running', chains: [...chains.keys()] });
-  }
-
-  try {
-    // Get on-chain status and LP keys
-    const mintReq = await ctx.hub.getMintRequest(reqIdHex);
-    const status = Number(mintReq.status);
-    if (status === 5 || status === 6) {
-      return res.json({ success: false, message: `Mint already ${status === 5 ? 'completed' : 'cancelled'}` });
-    }
-
-    const lpSpendKey = await ctx.hub.lpPublicKeys(reqIdHex);
-    const lpViewKey = await ctx.hub.lpPublicViewKeys(reqIdHex);
-    if (lpSpendKey === '0x0000000000000000000000000000000000000000000000000000000000000000') {
-      return res.status(400).json({ error: 'LP keys not yet provided for this mint' });
-    }
-
-    // Store in ctx.pendingMints if not already there
-    const mint = ctx.pendingMints.get(reqIdHex) || {
-      requestId: reqIdHex,
-      initiator: mintReq.initiator,
-      recipient: mintReq.recipient,
-      xmrAmount: mintReq.xmrAmount.toString(),
-      userPublicKey: ethers.hexlify(mintReq.userPublicKey),
-      timeoutBlock: Number(mintReq.timeout),
-    };
-    mint.lpPublicSpendKey = lpSpendKey;
-    mint.lpPublicViewKey = lpViewKey;
-    mint.keyPostedAt = mint.keyPostedAt || Date.now();
-    ctx.pendingMints.set(reqIdHex, mint);
-
-    res.json({
-      success: true,
-      requestId: reqIdHex,
-      message: 'Deposit scan started. Will call setMintReady when deposit is found.',
-      depositAddress: mint.depositAddress || 'computing...',
-      xmrAmount: mint.xmrAmount,
-    });
-
-    // Run processMint async (it will skip provideLPKey since status >= 2)
-    processMint(ctx, reqIdHex, lpSpendKey, lpViewKey).catch(err => {
-      console.error(`[Mint] Manual scan failed for ${reqIdHex}:`, err.message);
-    });
-  } catch (err) {
-    console.error(`[Error] /mint/scan failed for ${reqIdHex}:`, err.message);
-    res.status(500).json({ error: err.message, requestId: reqIdHex });
-  }
-});
-
-
-// ─── Chainlink Data Streams Report Proxy ────────────────────────────────────
-// Serves signed fullReport blobs to the frontend so the API secret never
-// reaches the browser. Mirrors frontend/report-proxy/server.js behaviour.
-
-const PROXY_DIR = path.join(__dirname, '..', 'frontend', 'report-proxy');
-
-function fetchReport(feedId) {
-  const out = execSync(`node "${path.join(PROXY_DIR, 'fetchReportHex.js')}" ${feedId}`, {
-    cwd: PROXY_DIR,
-    encoding: 'utf8',
-    env: { ...process.env, NODE_NO_WARNINGS: '1' }
+// ─── Event-Driven Co-LP Fulfillment (No HTTP) ───────────────────────────────
+async function xmrReferenceUsd() {
+  if (process.env.XMR_REFERENCE_PRICE_USD) return Number(process.env.XMR_REFERENCE_PRICE_USD);
+  const res = await fetch('https://api.coingecko.com/api/v3/simple/price?ids=monero&vs_currencies=usd', {
+    signal: AbortSignal.timeout(8000),
   });
-  return out.trim();
+  const j = await res.json();
+  const x = Number(j?.monero?.usd);
+  if (!Number.isFinite(x) || x <= 0) throw new Error('XMR reference price unavailable');
+  return x;
 }
 
-app.options('/reports', (_req, res) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-  res.sendStatus(204);
-});
+async function collateralReferenceUsd(ctx, collateralAddress) {
+  if (process.env.COLLATERAL_REFERENCE_PRICE_USD) return Number(process.env.COLLATERAL_REFERENCE_PRICE_USD);
+  const token = new ethers.Contract(collateralAddress, ['function symbol() view returns (string)'], ctx.provider);
+  const sym = await token.symbol().catch(() => '');
+  if (['USDC', 'USDe', 'DAI'].includes(sym)) return 1;
+  throw new Error(`COLLATERAL_REFERENCE_PRICE_USD required for non-stable collateral symbol ${sym || '(unknown)'}`);
+}
 
-app.get('/reports', async (req, res) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+function queueCoLPFulfillment(ctx, reqIdHex, attempt = 1) {
+  if (!AUTO_PROCESS_COLP || ctx.processedCoLPRequests.has(reqIdHex)) return;
+  ctx.processedCoLPRequests.add(reqIdHex);
+  processCoLPRequest(ctx, reqIdHex).catch(err => {
+    ctx.processedCoLPRequests.delete(reqIdHex);
+    const msg = err.shortMessage || err.message || String(err);
+    console.warn(`[${ctx.key}][CoLP] Fulfillment attempt ${attempt}/10 skipped/failed for ${reqIdHex}: ${msg}`);
+    if (attempt < 10) {
+      const timer = setTimeout(() => queueCoLPFulfillment(ctx, reqIdHex, attempt + 1), 60000);
+      if (typeof timer.unref === 'function') timer.unref();
+    }
+  });
+}
 
-  const feedIDs = (req.query.feedIDs || '').split(',').filter(Boolean);
-  if (feedIDs.length === 0) {
-    return res.status(400).json({ error: 'Missing feedIDs query parameter' });
+async function processCoLPRequest(ctx, reqIdHex) {
+  const reqState = await ctx.hub.getCoLPRequest(reqIdHex);
+  const status = Number(reqState.status);
+  if (status !== 1) return; // Not REQUESTED
+  if (reqState.lpVault.toLowerCase() !== ctx.wallet.address.toLowerCase()) return;
+
+  // Co-LP deadlines are Unix timestamps, not EVM block numbers.
+  const latestBlock = await ctx.provider.getBlock('latest');
+  const now = BigInt(latestBlock.timestamp);
+  const deadline = BigInt(reqState.deadline);
+  if (now > deadline) {
+    console.log(`[${ctx.key}][CoLP] Request ${reqIdHex} already expired — skipping`);
+    return;
   }
 
+  const wsxmrAmount = BigInt(reqState.wsxmrAmount);
+  const vault = await ctx.hub.getVault(ctx.wallet.address);
+  if (!vault.active) throw new Error('LP vault is not active');
+
+  const scale = BigInt(await ctx.hub.collateralScale());
+  const poolAddress = ctx.deployment.pool || ctx.deployment.contracts?.pool;
+  if (!poolAddress) throw new Error('deployment manifest missing pool address');
+
+  const pool = new ethers.Contract(poolAddress, [
+    'function slot0() view returns (uint160 sqrtPriceX96, int24 tick, uint16 observationIndex, uint16 observationCardinality, uint16 observationCardinalityNext, uint8 feeProtocol, bool unlocked)'
+  ], ctx.provider);
+  const slot0 = await pool.slot0();
+
+  const maxDevBps = BigInt(process.env.COLP_MAX_SPOT_DEVIATION_BPS || '100');
+  const collateralAddress = ethers.getAddress(await ctx.hub.collateralToken());
+  const wsxmrAddress = ethers.getAddress(await ctx.hub.wsxmrToken());
+  const scaleDigits = scale.toString().length - 1;
+  const collateralDecimals = 18 - scaleDigits;
+  if (10n ** BigInt(scaleDigits) !== scale || collateralDecimals < 0 || collateralDecimals > 18) {
+    throw new Error('unexpected collateralScale; expected a power of 10');
+  }
+  const wsxmrDecimals = 8;
+  const decimalFactor = 10 ** (wsxmrDecimals - collateralDecimals);
+  const collateralIsToken0 = collateralAddress.toLowerCase() < wsxmrAddress.toLowerCase();
+
+  let referencePrice18;
+  let referenceSource;
   try {
-    const reports = await Promise.all(
-      feedIDs.map(async (id) => {
-        const fullReport = fetchReport(id);
-        return { feedID: id, fullReport };
-      })
-    );
-    res.json({ reports });
-  } catch (e) {
-    console.error('Report fetch failed:', e.message);
-    res.status(502).json({ error: e.message });
+    const risk = await ctx.hub.getEndogenousRisk();
+    if (risk.active && BigInt(risk.shortPrice) > 0n) {
+      referencePrice18 = BigInt(risk.shortPrice);
+      referenceSource = 'endogenous-short-price';
+    }
+  } catch {}
+  if (!referencePrice18) {
+    const [xmrUsd, collUsd] = await Promise.all([xmrReferenceUsd(), collateralReferenceUsd(ctx, collateralAddress)]);
+    referencePrice18 = referencePrice18FromHumanRatio(xmrUsd, collUsd);
+    referenceSource = 'external-reference';
   }
-});
 
-// ─── Burn Handler Routes ────────────────────────────────────────────────────
-// Each chain's burn routes are mounted at /chains/<key>/... when contexts are
-// built (see startup). With a single chain they're also mounted un-prefixed
-// for backward compatibility with existing clients.
+  const referenceCollateralPerWsxmr = Number(referencePrice18) / 1e18;
+  if (!Number.isFinite(referenceCollateralPerWsxmr) || referenceCollateralPerWsxmr <= 0) {
+    throw new Error('invalid collateral/wsXMR reference price');
+  }
 
-// ─── Start Server ─────────────────────────────────────────────────────────────
-app.listen(PORT, async () => {
-  console.log(`HTTP server listening on http://localhost:${PORT}`);
+  const referenceRawPrice = rawPoolPriceForFairQuote(
+    referenceCollateralPerWsxmr, 1, collateralDecimals, wsxmrDecimals, collateralAddress, wsxmrAddress
+  );
+  const referenceTick = tickFromRawPoolPrice(referenceRawPrice);
+  const collateralAmount = BigInt(await ctx.hub.getCoLPQuoteCollateralAmount(wsxmrAmount, referenceTick));
+  if (collateralAmount <= 0n) throw new Error('derived collateral amount rounds to zero');
+
+  const freeCollateralNorm = BigInt(vault.collateralShares) - BigInt(vault.lockedCollateral);
+  if (collateralAmount * scale > freeCollateralNorm) {
+    throw new Error('insufficient free LP collateral for Co-LP request');
+  }
+
+  const maxCollateral = process.env.COLP_MAX_COLLATERAL_RAW ? BigInt(process.env.COLP_MAX_COLLATERAL_RAW) : 0n;
+  if (maxCollateral > 0n && collateralAmount > maxCollateral) {
+    throw new Error(`request exceeds COLP_MAX_COLLATERAL_RAW (${collateralAmount} > ${maxCollateral})`);
+  }
+
+  const sqrt = Number(slot0.sqrtPriceX96);
+  const rawPrice = (sqrt / (2 ** 96)) ** 2;
+  const poolCollateralPerWsxmr = collateralIsToken0 ? decimalFactor / rawPrice : rawPrice * decimalFactor;
+  const deviationBps = BigInt(Math.floor(Math.abs(poolCollateralPerWsxmr / referenceCollateralPerWsxmr - 1) * 10000));
+  if (deviationBps > maxDevBps) {
+    throw new Error(`pool spot deviates ${deviationBps}bps > ${maxDevBps}bps from ${referenceSource}`);
+  }
+
+  const nonce = await ctx.nonce.getNextNonce();
+  console.log(`[${ctx.key}][CoLP] Fulfilling ${reqIdHex} (wsxmr=${wsxmrAmount}, coll=${collateralAmount}, tick=${referenceTick}, src=${referenceSource})`);
+  const tx = await ctx.hub.fulfillCoLP(reqIdHex, collateralAmount, referenceTick, { nonce, gasLimit: 2500000n });
+  const receipt = await tx.wait();
+  console.log(`[${ctx.key}][CoLP] Fulfilled ${reqIdHex} in block ${receipt.blockNumber} (tx: ${tx.hash})`);
+}
+
+async function startupRecoverCoLP(ctx) {
+  const currentBlock = await ctx.provider.getBlockNumber();
+  const fromBlock = Math.max(ctx.deployment.deployedAtBlock || 0, currentBlock - 9999);
+  let events = [];
+  try {
+    events = await queryFilterChunked(ctx, ctx.hub, ctx.hub.filters.CoLPRequested(), fromBlock, currentBlock);
+  } catch {
+    return;
+  }
+  for (const event of events) {
+    if (event.args.vault.toLowerCase() !== ctx.wallet.address.toLowerCase()) continue;
+    const reqIdHex = ethers.hexlify(event.args.requestId);
+    queueCoLPFulfillment(ctx, reqIdHex);
+  }
+}
+
+// ─── Start Headless LP Daemon (No HTTP Server) ──────────────────────────────
+(async () => {
+  console.log('Starting WrapSynth headless LP daemon (event-driven, zero HTTP endpoints)...');
 
   // Spawn dedicated deposit-scan monero-wallet-rpc — hosts ONLY per-mint
   // view-only wallets, so refresh+get_transfers can run every poll cycle
@@ -1871,14 +1819,20 @@ app.listen(PORT, async () => {
   try {
     fs.mkdirSync(DEPOSIT_WALLET_DIR, { recursive: true });
     const depositRpcLog = fs.openSync(path.join(__dirname, 'monero-wallet-rpc-deposit.log'), 'a');
+    const daemonAddr = process.env.MONERO_DAEMON_ADDRESS || '127.0.0.1:18081';
+    const daemonSsl = process.env.MONERO_DAEMON_SSL || null;
+    const daemonSslArgs = daemonSsl ? ['--daemon-ssl', daemonSsl] : [];
+    const allowAnyCertArgs = process.env.MONERO_DAEMON_SSL_ALLOW_ANY_CERT === 'true' ? ['--daemon-ssl-allow-any-cert'] : [];
+    const daemonIsLocal = /^(127\.0\.0\.1|localhost)(:|$)/.test(daemonAddr);
+    const trustedDaemonArgs = daemonIsLocal ? ['--trusted-daemon'] : [];
     const depositRpcProc = spawn('monero-wallet-rpc', [
       '--wallet-dir', DEPOSIT_WALLET_DIR,
       '--rpc-bind-port', String(DEPOSIT_RPC_PORT),
       '--rpc-bind-ip', '127.0.0.1',
-      '--daemon-address', process.env.MONERO_DAEMON_ADDRESS || 'xmr-node.cakewallet.com:18081',
-      '--trusted-daemon',
-      '--daemon-ssl', 'enabled',
-      '--daemon-ssl-allow-any-cert',
+      '--daemon-address', daemonAddr,
+      ...trustedDaemonArgs,
+      ...daemonSslArgs,
+      ...allowAnyCertArgs,
       '--disable-rpc-login',
       '--non-interactive',
     ], { stdio: ['ignore', 'ignore', depositRpcLog], detached: true });
@@ -1941,15 +1895,6 @@ app.listen(PORT, async () => {
     return;
   }
 
-  // Mount per-chain burn routes under /chains/<key>/…
-  for (const ctx of chains.values()) {
-    ctx.burns.registerRoutes(app, `/chains/${ctx.key}`);
-  }
-  // Legacy unprefixed routes when only one chain is running
-  if (chains.size === 1) {
-    chains.values().next().value.burns.registerRoutes(app);
-  }
-
   // Start each chain's listeners/recovery independently — a stalled chain
   // must not delay the others.
   for (const ctx of chains.values()) {
@@ -1957,5 +1902,8 @@ app.listen(PORT, async () => {
       console.error(`[${ctx.key}][Startup] Chain startup failed:`, err.message));
   }
 
-  console.log(`[Startup] ${chains.size} chain(s) active: ${[...chains.keys()].join(', ')}. Server is running.`);
+  console.log(`[Startup] ${chains.size} chain(s) active: ${[...chains.keys()].join(', ')}. LP daemon is running.`);
+})().catch(err => {
+  console.error('[FATAL] LP daemon startup failed:', err);
+  process.exit(1);
 });

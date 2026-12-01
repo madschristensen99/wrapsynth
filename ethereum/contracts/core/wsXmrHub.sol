@@ -33,19 +33,13 @@ contract wsXmrHub is wsXmrStorage, IwsXmrHub {
     /// @notice Diamond selector dispatch table: function selector => facet address
     mapping(bytes4 => address) private _selectorToFacet;
 
-    /// @notice Transient storage slot for delegate context flag (EIP-1153)
-    /// @dev WARNING: Per EIP-1153 spec, TSTORE fails in STATICCALL context
-    /// @dev This means view functions CANNOT be called through the hub's fallback
-    /// @dev Workaround: Expose view functions directly on hub, or use multicall pattern
-    /// @dev Slot 0x00 is used for the transient flag
-    uint256 private constant _DELEGATE_CONTEXT_SLOT = 0x00;
-
     // ========== EVENTS ==========
 
     /// @notice Emitted once when the deployment's collateral asset is wired.
     event ExternalAddressesSet(address collateralToken, uint256 collateralScale);
     event EndogenousRiskConfigSet(address pool, uint256 minLiquidity);
     event EndogenousMinDepthValueSet(uint256 minDepthValue);
+    event BootstrapDebtCapsSet(uint256 globalDebtCap, uint256 vaultDebtCap);
 
     // ========== MODIFIERS ==========
 
@@ -56,12 +50,10 @@ contract wsXmrHub is wsXmrStorage, IwsXmrHub {
 
     modifier onlyDelegateCall() {
         // C1: Origin check defeats reentrancy bypass. Legitimate calls always come from the hub calling itself.
+        // No contract can spoof msg.sender as the hub, and registered facets already control hub state when
+        // delegatecalled, so the hub self-call provenance check is sufficient. Avoiding TSTORE also keeps
+        // diamond-routed view functions usable under eth_call/staticcall (EIP-1153 forbids TSTORE there).
         if (msg.sender != address(this)) revert Unauthorized();
-        bool inContext;
-        assembly {
-            inContext := tload(_DELEGATE_CONTEXT_SLOT)
-        }
-        if (!inContext) revert Unauthorized();
         _;
     }
 
@@ -227,15 +219,27 @@ contract wsXmrHub is wsXmrStorage, IwsXmrHub {
     function setEndogenousRiskConfig(address pool, uint256 minLiquidity) external onlyDeployer {
         endogenousRiskPool = pool;
         endogenousMinLiquidity = minLiquidity;
+        _updateOracleSecurityCheckpoints();
         emit EndogenousRiskConfigSet(pool, minLiquidity);
     }
 
-    /// @notice Configure the dollar-denominated depth floor for endogenous activation.
-    /// @dev Callable only before deployer lock. Normalized collateral units; 0 disables
-    ///      the value floor. Complements the raw-L floor, which narrow positions can spoof.
+    /// @notice Configure the static minimum directional oracle-security floor.
+    /// @dev Callable only before deployer lock. Normalized collateral units; zero means
+    ///      no static floor, though debt-proportional security requirements still apply.
     function setEndogenousMinDepthValue(uint256 minDepthValue) external onlyDeployer {
         endogenousMinDepthValue = minDepthValue;
+        _updateOracleSecurityCheckpoints();
         emit EndogenousMinDepthValueSet(minDepthValue);
+    }
+
+    /// @notice Configure wsXMR-denominated fallback/bootstrap debt hard caps.
+    /// @dev Callable only before deployer lock. Zero caps pause fallback minting.
+    ///      These caps are intentionally dynamic system-debt limits even though the
+    ///      static collateral threshold itself is immutable.
+    function setBootstrapDebtCaps(uint256 globalDebtCap, uint256 vaultDebtCap) external onlyDeployer {
+        bootstrapGlobalDebtCap = globalDebtCap;
+        bootstrapVaultDebtCap = vaultDebtCap;
+        emit BootstrapDebtCapsSet(globalDebtCap, vaultDebtCap);
     }
 
     /// @dev Best-effort ERC-20 decimals() probe; defaults to 18 on failure.
@@ -312,10 +316,20 @@ contract wsXmrHub is wsXmrStorage, IwsXmrHub {
         uint256 freeCollateral =
             vault.collateralShares > vault.lockedCollateral ? vault.collateralShares - vault.lockedCollateral : 0;
         if (obligations == 0) return type(uint256).max;
-        uint256 backing = freeCollateral + vault.deployedCollateral;
-        uint256 required = (obligations * _coverageThreshold(vault)) / WSXMR_DECIMALS;
+        uint256 threshold = _coverageThreshold(vault);
+        uint256 backing = freeCollateral + _conservativeCoLPBackingCredit(vault, obligations, threshold);
+        uint256 required = (obligations * threshold) / WSXMR_DECIMALS;
         if (required == 0) return type(uint256).max;
         return (backing * RATIO_PRECISION) / required;
+    }
+
+    /// @notice Permissionless oracle-security checkpoint keeper hook.
+    /// @dev Capital-enter/exit paths update checkpoints deterministically; this poke
+    ///      lets keepers record price-only interruptions or continued health. The
+    ///      function is safe for anyone to call because checkpoints only make activation
+    ///      more conservative unless the current security measurement genuinely passes.
+    function pokeOracleSecurity() external {
+        _snapshotLastGoodRisk();
     }
 
     /// @notice Endogenous market-risk engine state, implemented directly on the
@@ -328,7 +342,7 @@ contract wsXmrHub is wsXmrStorage, IwsXmrHub {
     ///         liquidation coverage threshold. Direct hub implementation.
     function isVaultLiquidatable(address lpAddress) external view returns (bool) {
         EndogenousRisk memory risk = _endogenousRisk();
-        if (!risk.active) return false;
+        if (!risk.liquidationActive) return false;
         Vault memory vault = _vaults[lpAddress];
         uint256 obligations = _totalObligations(vault);
         if (obligations == 0) return false;
@@ -355,7 +369,7 @@ contract wsXmrHub is wsXmrStorage, IwsXmrHub {
     /// @return maxWsxmrAmount Maximum wsXMR (8 decimals) that can be minted
     function getMintCapacity(address lpVault) external view returns (uint256 maxWsxmrAmount) {
         Vault memory vault = _vaults[lpVault];
-        if (!vault.active) return 0;
+        if (!vault.active || vaultFrozen[lpVault] || vaultKicks[lpVault].active) return 0;
         uint256 threshold = _coverageThreshold(vault);
         if (threshold < minThreshold) return 0;
 
@@ -364,11 +378,17 @@ contract wsXmrHub is wsXmrStorage, IwsXmrHub {
         if (freeCollateral == 0) return 0;
 
         uint256 actualDebt = (vault.normalizedDebt * globalDebtIndex) / 1e18;
+        uint256 obligations = actualDebt + vault.pendingDebt + vault.interLPPayableTotal;
         uint256 headroom = freeCollateral * WSXMR_DECIMALS;
-        uint256 committed = threshold * (actualDebt + vault.pendingDebt + vault.interLPPayableTotal);
+        uint256 committed = threshold * obligations;
         if (headroom <= committed) return 0;
         maxWsxmrAmount = ((headroom - committed) * RATIO_PRECISION) / (threshold * MINT_LOCK_RATIO);
 
+        if (vault.maxDebtWsxmr > 0) {
+            if (obligations >= vault.maxDebtWsxmr) return 0;
+            uint256 debtRoom = vault.maxDebtWsxmr - obligations;
+            if (maxWsxmrAmount > debtRoom) maxWsxmrAmount = debtRoom;
+        }
         if (vault.maxMintWsxmr > 0 && maxWsxmrAmount > vault.maxMintWsxmr) {
             maxWsxmrAmount = vault.maxMintWsxmr;
         }
@@ -380,26 +400,18 @@ contract wsXmrHub is wsXmrStorage, IwsXmrHub {
     receive() external payable {}
 
     /// @notice Route function calls to appropriate facets via delegatecall
-    /// @dev Uses selector table for O(1) routing
-    /// @dev Uses EIP-1153 transient storage (TSTORE/TLOAD) for reentrancy protection
-    /// @dev LIMITATION: Per EIP-1153, TSTORE fails in STATICCALL, so view functions revert
-    /// @dev Solution: Important view functions are duplicated directly on this contract
+    /// @dev Uses selector table for O(1) routing. Privileged hub functions verify
+    ///      hub self-call provenance with msg.sender rather than EIP-1153 transient
+    ///      storage, so diamond-routed view functions remain usable under eth_call/staticcall.
     fallback() external payable {
         address facet = _selectorToFacet[msg.sig];
         if (facet == address(0)) revert("Function does not exist");
 
         assembly ("memory-safe") {
-            // C1: Save previous transient flag and restore after delegatecall.
-            // This prevents the flag from persisting across the entire transaction.
-            let prev := tload(_DELEGATE_CONTEXT_SLOT)
-            tstore(_DELEGATE_CONTEXT_SLOT, 1)
-
             let ptr := mload(0x40)
             calldatacopy(ptr, 0, calldatasize())
             let result := delegatecall(gas(), facet, ptr, calldatasize(), 0, 0)
             returndatacopy(ptr, 0, returndatasize())
-
-            tstore(_DELEGATE_CONTEXT_SLOT, prev)
 
             switch result
             case 0 { revert(ptr, returndatasize()) }

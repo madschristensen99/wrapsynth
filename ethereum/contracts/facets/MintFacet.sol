@@ -68,12 +68,15 @@ contract MintFacet is wsXmrStorage, IMintFacet {
         uint256 wsxmrAmount = xmrAmount / XMR_TO_WSXMR_DIVISOR;
         uint256 feeAmount = (wsxmrAmount * vault.mintFeeBps) / BPS_DENOMINATOR;
 
+        _snapshotLastGoodRisk();
+
         // LP-declared absolute per-mint cap
         if (vault.maxMintWsxmr > 0 && wsxmrAmount > vault.maxMintWsxmr) revert InvalidValue();
 
         uint256 actualDebt = _denormalizeDebt(vault.normalizedDebt);
         uint256 totalProjectedDebt = actualDebt + vault.pendingDebt + wsxmrAmount + vault.interLPPayableTotal;
         if (vault.maxDebtWsxmr > 0 && totalProjectedDebt > vault.maxDebtWsxmr) revert InvalidValue();
+        _enforceMintOracleAdmission(vault, wsxmrAmount);
 
         uint256 availableCollateral =
             vault.collateralShares > vault.lockedCollateral ? vault.collateralShares - vault.lockedCollateral : 0;
@@ -179,10 +182,13 @@ contract MintFacet is wsXmrStorage, IMintFacet {
 
         Vault storage vault = _vaults[request.lpVault];
         if (request.vaultMintNonce != vault.mintNonce) revert InvalidStatus();
+        _snapshotLastGoodRisk();
 
         // Reserve debt capacity now that the LP has engaged. Reverts if the vault
         // cannot plausibly serve this mint — prevents over-reservation.
+        _enforceMintOracleAdmission(vault, request.wsxmrAmount);
         vault.pendingDebt += request.wsxmrAmount;
+        _reservePendingMintWsxmr(request.wsxmrAmount);
         uint256 actualDebt = _denormalizeDebt(vault.normalizedDebt);
         uint256 projectedDebt = actualDebt + vault.pendingDebt + vault.interLPPayableTotal;
         if (vault.maxDebtWsxmr > 0 && projectedDebt > vault.maxDebtWsxmr) revert InvalidValue();
@@ -244,10 +250,12 @@ contract MintFacet is wsXmrStorage, IMintFacet {
 
         Vault storage vault = _vaults[request.lpVault];
         if (request.vaultMintNonce != vault.mintNonce) revert InvalidStatus();
+        _snapshotLastGoodRisk();
 
         uint256 actualDebt = _denormalizeDebt(vault.normalizedDebt);
         uint256 projectedDebt = actualDebt + vault.pendingDebt + vault.interLPPayableTotal;
         if (vault.maxDebtWsxmr > 0 && projectedDebt > vault.maxDebtWsxmr) revert InvalidValue();
+        _enforceMintOracleAdmission(vault, 0);
         uint256 availableCollateral =
             vault.collateralShares > vault.lockedCollateral ? vault.collateralShares - vault.lockedCollateral : 0;
 
@@ -357,10 +365,12 @@ contract MintFacet is wsXmrStorage, IMintFacet {
         } else {
             vault.pendingDebt = 0;
         }
+        _releasePendingMintWsxmr(request.wsxmrAmount);
         uint256 normalizedAmount = (request.wsxmrAmount * 1e18 + globalDebtIndex - 1) / globalDebtIndex;
         vault.normalizedDebt += normalizedAmount;
         request.normalizedDebtAmount = normalizedAmount;
         globalTotalDebt += request.wsxmrAmount;
+        _updateOracleSecurityCheckpoints();
 
         IwsXmrHub(address(this)).mintTokens(request.recipient, request.wsxmrAmount - request.feeAmount);
         if (request.feeAmount > 0) {
@@ -421,6 +431,7 @@ contract MintFacet is wsXmrStorage, IMintFacet {
             } else {
                 vault.pendingDebt -= request.wsxmrAmount;
             }
+            _releasePendingMintWsxmr(request.wsxmrAmount);
         }
 
         if (originalStatus == MintStatus.PENDING) {
@@ -483,6 +494,7 @@ contract MintFacet is wsXmrStorage, IMintFacet {
             } else {
                 vault.pendingDebt -= request.wsxmrAmount;
             }
+            _releasePendingMintWsxmr(request.wsxmrAmount);
         } else {
             // KEY_CANCELLED — must claim within the parked-deposit window.
             if (block.timestamp >= request.timeout) revert DeadlineExpired();
@@ -491,6 +503,10 @@ contract MintFacet is wsXmrStorage, IMintFacet {
         (uint256 px, uint256 py) = Ed25519.scalarMultBase(uint256(lpSecret));
         bytes32 computed = keccak256(abi.encodePacked(px, py));
         if (computed != request.lpCommitment) revert InvalidSecret();
+        bytes32 derivedPub = bytes32(Ed25519.compressPoint(px, py));
+        if (derivedPub != lpPublicKeys[requestId] || derivedPub != lpPublicViewKeys[requestId]) {
+            revert InvalidSecret();
+        }
 
         request.status = MintStatus.CANCELLED;
 
@@ -529,25 +545,24 @@ contract MintFacet is wsXmrStorage, IMintFacet {
 
         request.status = MintStatus.CANCELLED;
 
-        // Release the key bond reservation. If the vault was not liquidated, slash it to
-        // the user — LP never revealed lpSecret. If liquidated (nonce changed), release it
-        // back to the vault's free balance instead of leaving it locked forever.
         Vault storage vault = _vaults[request.lpVault];
-        if (request.lockedCollateral > 0) {
-            if (request.vaultMintNonce == vault.mintNonce) {
-                if (vault.lockedCollateral >= request.lockedCollateral) {
-                    vault.lockedCollateral -= request.lockedCollateral;
-                }
-                if (vault.collateralShares >= request.lockedCollateral) {
-                    uint256 rawOut = _rawFromNorm(request.lockedCollateral);
-                    vault.collateralShares -= request.lockedCollateral;
-                    pendingReturns[request.initiator][collateralToken] += rawOut;
-                    emit ReturnQueued(request.initiator, collateralToken, rawOut);
-                }
-                emit MintCollateralSlashed(requestId, request.lockedCollateral);
-            } else if (vault.lockedCollateral >= request.lockedCollateral) {
-                vault.lockedCollateral -= request.lockedCollateral;
+        uint256 locked = request.lockedCollateral;
+        if (locked > 0) {
+            request.lockedCollateral = 0;
+            if (vault.lockedCollateral >= locked) {
+                vault.lockedCollateral -= locked;
+            } else {
+                vault.lockedCollateral = 0;
             }
+            uint256 slashNorm = locked > vault.collateralShares ? vault.collateralShares : locked;
+            uint256 rawOut = _rawFromNorm(slashNorm);
+            uint256 deductNorm = _normFromRaw(rawOut);
+            if (deductNorm > 0) {
+                vault.collateralShares -= deductNorm;
+                pendingReturns[request.initiator][collateralToken] += rawOut;
+                emit ReturnQueued(request.initiator, collateralToken, rawOut);
+            }
+            emit MintCollateralSlashed(requestId, deductNorm);
         }
 
         if (request.griefingDeposit > 0) {
@@ -580,6 +595,10 @@ contract MintFacet is wsXmrStorage, IMintFacet {
         (uint256 px, uint256 py) = Ed25519.scalarMultBase(uint256(lpSecret));
         bytes32 computed = keccak256(abi.encodePacked(px, py));
         if (computed != request.lpCommitment) revert InvalidSecret();
+        bytes32 derivedPub = bytes32(Ed25519.compressPoint(px, py));
+        if (derivedPub != lpPublicKeys[requestId] || derivedPub != lpPublicViewKeys[requestId]) {
+            revert InvalidSecret();
+        }
 
         Vault storage vault = _vaults[request.lpVault];
         request.status = MintStatus.CANCELLED;
@@ -621,24 +640,23 @@ contract MintFacet is wsXmrStorage, IMintFacet {
         vault.pendingMintCount--;
         totalPendingMints--;
 
-        // Release the par-value lock. If the vault was not liquidated, slash it to the
-        // user — LP ghosted. If liquidated (nonce changed), release it back to the
-        // vault's free balance instead of leaving it locked forever.
-        if (request.lockedCollateral > 0) {
-            if (request.vaultMintNonce == vault.mintNonce) {
-                if (vault.lockedCollateral >= request.lockedCollateral) {
-                    vault.lockedCollateral -= request.lockedCollateral;
-                }
-                if (vault.collateralShares >= request.lockedCollateral) {
-                    uint256 rawOut = _rawFromNorm(request.lockedCollateral);
-                    vault.collateralShares -= request.lockedCollateral;
-                    pendingReturns[request.initiator][collateralToken] += rawOut;
-                    emit ReturnQueued(request.initiator, collateralToken, rawOut);
-                }
-                emit MintCollateralSlashed(requestId, request.lockedCollateral);
-            } else if (vault.lockedCollateral >= request.lockedCollateral) {
-                vault.lockedCollateral -= request.lockedCollateral;
+        uint256 locked = request.lockedCollateral;
+        if (locked > 0) {
+            request.lockedCollateral = 0;
+            if (vault.lockedCollateral >= locked) {
+                vault.lockedCollateral -= locked;
+            } else {
+                vault.lockedCollateral = 0;
             }
+            uint256 slashNorm = locked > vault.collateralShares ? vault.collateralShares : locked;
+            uint256 rawOut = _rawFromNorm(slashNorm);
+            uint256 deductNorm = _normFromRaw(rawOut);
+            if (deductNorm > 0) {
+                vault.collateralShares -= deductNorm;
+                pendingReturns[request.initiator][collateralToken] += rawOut;
+                emit ReturnQueued(request.initiator, collateralToken, rawOut);
+            }
+            emit MintCollateralSlashed(requestId, deductNorm);
         }
 
         // Return user's griefing deposit
@@ -652,78 +670,19 @@ contract MintFacet is wsXmrStorage, IMintFacet {
 
     // ========== VIEW FUNCTIONS ==========
 
-    /// @notice Get full mint request state
-    /// @param requestId The mint request ID
-    /// @return MintRequest struct with all fields
-    function getMintRequest(bytes32 requestId) external view returns (MintRequest memory) {
-        return mintRequests[requestId];
-    }
-
-    /// @notice Get all mint request IDs for a user
-    /// @param user Address to query
-    /// @return Array of mint request IDs
-    function getUserMintRequests(address user) external view returns (bytes32[] memory) {
-        return userMintRequests[user];
-    }
-
-    /// @notice Get all pending mint request IDs for a vault (PENDING, KEY_PROVIDED, READY, or EXPIRED_READY)
-    /// @param lpVault Vault address to query
-    /// @return Array of active mint request IDs
-    function getVaultPendingMints(address lpVault) external view returns (bytes32[] memory) {
-        bytes32[] storage vaultReqs = vaultMintRequests[lpVault];
-        uint256 count = 0;
-
-        // Count pending/ready requests
-        for (uint256 i = 0; i < vaultReqs.length; i++) {
-            MintRequest storage req = mintRequests[vaultReqs[i]];
-            if (
-                req.status == MintStatus.PENDING || req.status == MintStatus.KEY_PROVIDED
-                    || req.status == MintStatus.READY || req.status == MintStatus.SECRET_REVEALED
-                    || req.status == MintStatus.EXPIRED_READY || req.status == MintStatus.KEY_CANCELLED
-            ) {
-                count++;
-            }
-        }
-
-        // Fill array
-        bytes32[] memory result = new bytes32[](count);
-        uint256 index = 0;
-        for (uint256 i = 0; i < vaultReqs.length; i++) {
-            MintRequest storage req = mintRequests[vaultReqs[i]];
-            if (
-                req.status == MintStatus.PENDING || req.status == MintStatus.KEY_PROVIDED
-                    || req.status == MintStatus.READY || req.status == MintStatus.SECRET_REVEALED
-                    || req.status == MintStatus.EXPIRED_READY || req.status == MintStatus.KEY_CANCELLED
-            ) {
-                result[index] = vaultReqs[i];
-                index++;
-            }
-        }
-
-        return result;
-    }
-
-    /// @notice Calculate wsXMR amount from XMR amount
-    /// @param xmrAmount Amount of XMR in atomic units (1e12 = 1 XMR)
-    /// @return wsxmrAmount Equivalent wsXMR amount (8 decimals)
-    function calculateWsxmrAmount(uint256 xmrAmount) external pure returns (uint256 wsxmrAmount) {
-        return xmrAmount / XMR_TO_WSXMR_DIVISOR;
-    }
-
-    /// @notice Calculate mint fee for a given wsXMR amount and vault
-    /// @param lpVault The LP vault address (to get its mintFeeBps)
-    /// @param wsxmrAmount Amount of wsXMR to mint
-    /// @return feeAmount Fee amount in wsXMR
-    function calculateMintFee(address lpVault, uint256 wsxmrAmount) external view returns (uint256 feeAmount) {
-        Vault memory vault = _vaults[lpVault];
-        return (wsxmrAmount * vault.mintFeeBps) / BPS_DENOMINATOR;
-    }
+    // ========== SPLIT VIEW STUBS ==========
+    // Implementations live in MintViewFacet and these selectors are omitted below.
+    function getMintRequest(bytes32) external view returns (MintRequest memory) { revert(); }
+    function getUserMintRequests(address) external view returns (bytes32[] memory) { revert(); }
+    function getVaultPendingMints(address) external view returns (bytes32[] memory) { revert(); }
+    function calculateWsxmrAmount(uint256) external pure returns (uint256) { revert(); }
+    function calculateMintFee(address, uint256) external view returns (uint256) { revert(); }
 
     // ========== DIAMOND INTROSPECTION ==========
 
     /// @notice Returns all function selectors implemented by this facet
     function selectors() external pure returns (bytes4[] memory) {
-        bytes4[] memory sels = new bytes4[](15);
+        bytes4[] memory sels = new bytes4[](10);
         sels[0] = this.initiateMint.selector;
         sels[1] = this.provideLPKey.selector;
         sels[2] = this.setMintReady.selector;
@@ -734,11 +693,30 @@ contract MintFacet is wsXmrStorage, IMintFacet {
         sels[7] = this.sweepUnclaimedExpiredMint.selector;
         sels[8] = this.abandonKeyProvidedMint.selector;
         sels[9] = this.reclaimParkedDeposit.selector;
-        sels[10] = this.getMintRequest.selector;
-        sels[11] = this.getUserMintRequests.selector;
-        sels[12] = this.getVaultPendingMints.selector;
-        sels[13] = this.calculateWsxmrAmount.selector;
-        sels[14] = this.calculateMintFee.selector;
         return sels;
     }
+    /// @dev Oracle-state admission control for new mint risk. Post-reveal completion
+    ///      intentionally does not call this helper. DISABLED/BOOTSTRAP use hard
+    ///      fallback debt caps; MINT_ACTIVE/FULL_ACTIVE require projected system debt
+    ///      to remain inside measured directional manipulation-cost security.
+    function _enforceMintOracleAdmission(Vault memory vault, uint256 wsxmrAmount) internal view {
+        EndogenousRisk memory risk = _endogenousRisk();
+        if (risk.confidence == OracleConfidence.DEGRADED) revert OracleDegraded();
+
+        uint256 projectedVaultDebt = _denormalizeDebt(vault.normalizedDebt) + vault.pendingDebt
+            + vault.interLPPayableTotal + wsxmrAmount;
+        uint256 projectedSystemWsxmr = globalTotalDebt + globalPendingMintWsxmr + wsxmrAmount;
+        if (risk.confidence == OracleConfidence.DISABLED || risk.confidence == OracleConfidence.BOOTSTRAP) {
+            if (bootstrapGlobalDebtCap == 0 || bootstrapVaultDebtCap == 0) revert BootstrapDebtCapExceeded();
+            if (projectedSystemWsxmr > bootstrapGlobalDebtCap) revert BootstrapDebtCapExceeded();
+            if (projectedVaultDebt > bootstrapVaultDebtCap) revert BootstrapDebtCapExceeded();
+            return;
+        }
+
+        uint256 medianPrice = _median3(risk.shortPrice, risk.mediumPrice, risk.longPrice);
+        uint256 projectedSystemDebtValue = (projectedSystemWsxmr * medianPrice) / WSXMR_DECIMALS;
+        uint256 projectedRequirement = (projectedSystemDebtValue * MINT_SECURITY_MULTIPLE_BPS) / BPS_DENOMINATOR;
+        if (risk.oracleSecuritySystem < projectedRequirement) revert OracleSecurityInsufficient();
+    }
+
 }

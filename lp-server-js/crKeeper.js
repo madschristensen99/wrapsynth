@@ -55,6 +55,7 @@ export function createCrKeeper(ctx) {
     SPY: { yahoo: 'SPY', coingecko: 'spdr-s-p-500-etf-trust' },
     sDAI: { yahoo: null, coingecko: 'dai' },
     DAI: { yahoo: null, coingecko: 'dai' },
+    USDC: { fixedUsd: 1 },
   };
   const XMR_YAHOO = 'XMR-USD';
   const XMR_CG = 'monero';
@@ -122,6 +123,32 @@ export function createCrKeeper(ctx) {
     if (!sym) return null;
     const px = COLLATERAL_PROXIES[sym];
 
+    if (px.fixedUsd) {
+      // USD-stable collateral needs no collateral-leg price source. XMR still
+      // comes from the display-only Yahoo/CoinGecko path.
+      const attempts = [
+        ['yahoo', async () => ({ xmr: await yahooPrice(XMR_YAHOO), coll: px.fixedUsd })],
+        ['coingecko', async () => {
+          const j = await coingeckoPrices(XMR_CG);
+          const x = j[XMR_CG]?.usd;
+          if (!x) throw new Error('incomplete CoinGecko response');
+          return { xmr: x, coll: px.fixedUsd };
+        }],
+      ];
+      for (const [src, fn] of attempts) {
+        try {
+          const p = await fn();
+          if (p.xmr > 0 && p.coll > 0) {
+            priceCache = { ...p, src };
+            priceCacheAt = Date.now();
+            return priceCache;
+          }
+        } catch (e) { /* try next source */ }
+      }
+      console.warn(`${LTAG} price fetch failed — skipping scan`);
+      return null;
+    }
+
     // Yahoo first (both legs), CoinGecko fallback — same posture as pegBot.
     const attempts = [];
     if (px.yahoo) {
@@ -153,12 +180,13 @@ export function createCrKeeper(ctx) {
   }
 
   // ─── Chain helpers ──────────────────────────────────────────────────────
-  // Same L1-block domain rule as server.js contractBlockNumber().
+  // Contract cooldowns use block.timestamp (Unix seconds), not chain block numbers.
   async function contractBlockNumber() {
-    if (!ctx.usesL1BlockNumber) return provider.getBlockNumber();
-    const b = await provider.send('eth_getBlockByNumber', ['latest', false]);
-    if (b && b.l1BlockNumber) return parseInt(b.l1BlockNumber, 16);
-    throw new Error('l1BlockNumber unavailable on latest block');
+    const b = await provider.getBlock('latest');
+    if (!b || b.timestamp === undefined || b.timestamp === null) {
+      throw new Error('latest block timestamp unavailable');
+    }
+    return Number(b.timestamp);
   }
 
   // ─── Vault evaluation ───────────────────────────────────────────────────

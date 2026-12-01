@@ -75,20 +75,20 @@ export const CHAINS = {
         nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
         manifestUrl: './deployment.base.json',
         dexscreenerSlug: 'base',
-        // DexScreener doesn't index the tiny wsXMR/cbBTC UniV3 pool, so link
+        // DexScreener doesn't index the tiny wsXMR/USDC UniV3 pool, so link
         // the token page by token address instead of pool address.
         // {wsxmr} is replaced with CONTRACTS.wsxmrToken at render time.
         tradeUrl: 'https://dexscreener.com/base/{wsxmr}',
         collateral: {
-            symbol: 'cbBTC',
-            decimals: 8,
-            collateralScale: '10000000000',
-            name: 'Coinbase Wrapped BTC',
-            icon: 'assets/tokens/cbbtc.png',
-            priceProxy: { yahoo: 'BTC-USD', coingecko: 'bitcoin' },
-            address: '0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf',
-            whatItIs: 'Coinbase Wrapped BTC — Bitcoin held 1:1 by Coinbase',
-            note: null,
+            symbol: 'USDC',
+            decimals: 6,
+            collateralScale: '1000000000000',
+            name: 'USD Coin',
+            icon: null,
+            priceProxy: { fixedUsd: 1 },
+            address: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
+            whatItIs: 'Native USDC on Base — Circle-issued USD stablecoin',
+            note: 'USDC is issuer-controlled and can be frozen/blacklisted; beta vaults should size this risk explicitly.',
         },
         acquire: {
             gas: [
@@ -96,8 +96,8 @@ export const CHAINS = {
                 { label: 'Bridge to Base', url: 'https://bridge.base.org' },
             ],
             collateral: [
-                { label: 'Buy cbBTC on Uniswap', url: 'https://app.uniswap.org/swap?chain=base&outputCurrency=0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf' },
-                { label: 'Wrap BTC on Coinbase', url: 'https://www.coinbase.com/cbbtc' },
+                { label: 'Buy USDC on Uniswap', url: 'https://app.uniswap.org/swap?chain=base&outputCurrency=0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913' },
+                { label: 'Get USDC on Coinbase', url: 'https://www.coinbase.com/usdc' },
             ],
             wsxmr: [
                 { label: 'Buy wsXMR on Uniswap', url: 'https://app.uniswap.org/swap?chain=base&outputCurrency={wsxmr}' },
@@ -150,6 +150,7 @@ export const CHAINS = {
     },
     solana: {
         key: 'solana',
+        experimental: true,
         // Non-EVM chain: chainId is a sentinel string, evm:false tells the
         // app to route wallet/flow logic through js/solana/ instead of viem.
         chainId: 'solana',
@@ -162,16 +163,15 @@ export const CHAINS = {
         nativeCurrency: { name: 'Solana', symbol: 'SOL', decimals: 9 },
         manifestUrl: './deployment.solana.json',
         collateral: {
-            symbol: 'SOL',
-            decimals: 9,
+            symbol: 'dUSDC',
+            decimals: 6,
             collateralScale: '1',
-            name: 'Solana',
-            icon: 'assets/tokens/sol.png',
-            priceProxy: { yahoo: 'SOL-USD', coingecko: 'solana' },
-            // wSOL mint — native SOL wrapped for SPL accounting
-            address: 'So11111111111111111111111111111111111111112',
-            whatItIs: 'Native SOL — vault collateral is held as wrapped SOL',
-            note: 'Devnet deployment — tokens have no real-world value.',
+            name: 'Devnet USDC substitute',
+            icon: null,
+            priceProxy: { fixedUsd: 1 },
+            address: 'AzbtcKwopNvTiSEzLtQ4HaHCoq8dW8oBQTb1vWsTxVNm',
+            whatItIs: 'Valueless 6-decimal SPL collateral minted only for Solana devnet testing',
+            note: 'Experimental devnet deployment — collateral and wsXMR have no real-world value, while Monero swap addresses may still be mainnet XMR addresses. Hidden unless explicitly unlocked.',
         },
         acquire: {
             gas: [
@@ -179,17 +179,38 @@ export const CHAINS = {
             ],
             collateral: [],
             wsxmr: [],
-            gasHint: 'Devnet: get free SOL from the faucet. Collateral is native SOL.',
+            gasHint: 'Devnet: get free SOL from the faucet. Collateral is a valueless devnet USDC substitute distributed only by the test mint authority.',
         },
         // Solana-specific runtime config — consumed by js/solana/solanaApp.js
         solana: {
             cluster: 'devnet',
-            lpServer: 'http://localhost:3002',
         },
         blockTimeSec: 0.4,
         logChunkSize: 0
     }
 };
+
+
+/**
+ * Experimental chains (currently Solana devnet) are hidden from normal chain
+ * discovery. They are enabled only by an explicit ?chain=<experimental> deep
+ * link or ?experimental=1, which is then remembered in this browser. This
+ * prevents a production beta deployment from accidentally exposing unfinished
+ * devnet integrations just because their manifest files are present.
+ */
+export function experimentalChainsEnabled() {
+    try {
+        const params = new URLSearchParams(window.location.search);
+        if (params.get('experimental') === '1') {
+            localStorage.setItem('wrapsynth-show-experimental', '1');
+        }
+        const deepLinked = params.get('chain');
+        if (deepLinked && CHAINS[deepLinked]?.experimental) return true;
+        return localStorage.getItem('wrapsynth-show-experimental') === '1';
+    } catch {
+        return false;
+    }
+}
 
 // ─── Active chain state ─────────────────────────────────────────────────────
 
@@ -209,12 +230,68 @@ export function chainKeyForId(chainId) {
  * Fetch (once) and cache a chain's deployment manifest.
  * Returns null when the manifest doesn't exist yet (chain not deployed).
  */
+function _isNonzeroAddress(value) {
+    return typeof value === 'string'
+        && /^0x[0-9a-fA-F]{40}$/.test(value)
+        && value.toLowerCase() !== '0x0000000000000000000000000000000000000000';
+}
+
+/**
+ * Fail closed on stale pre-hardening manifests. The current ABI requires the
+ * split BurnSettlement facet and a manifest-recorded collateral token; older
+ * Base/BNB manifests point at deployments that predate the burn-solvency and
+ * key-binding fixes and must not be served to users.
+ */
+function _isBase58Key(value) {
+    return typeof value === 'string' && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(value);
+}
+
+export function validateDeploymentManifest(key, manifest) {
+    const cfg = CHAINS[key];
+    if (!manifest || typeof manifest !== 'object') return 'manifest is not an object';
+    if (manifest.network !== key) return `manifest network ${manifest.network} does not match ${key}`;
+    if (cfg.evm === false) {
+        // Solana-native manifest: base58 program/mint/pool keys instead of
+        // EVM facet addresses. The validator must fail closed on a manifest
+        // that does not match the configured devnet collateral mint.
+        for (const field of ['programId', 'globalState', 'wsxmrMint', 'collateralMint', 'programCollateralVault']) {
+            if (!_isBase58Key(manifest[field])) return `missing/invalid ${field}`;
+        }
+        for (const field of ['pool', 'collateralVault', 'wsxmrVault', 'coLpRequestEscrow']) {
+            if (!_isBase58Key(manifest.market?.[field])) return `missing/invalid market.${field}`;
+        }
+        if (manifest.collateralMint !== cfg.collateral.address) {
+            return `manifest collateralMint ${manifest.collateralMint} does not match ${cfg.collateral.symbol} ${cfg.collateral.address}`;
+        }
+        return null;
+    }
+    if (Number(manifest.chainId) !== cfg.chainId) return `manifest chainId ${manifest.chainId} does not match ${cfg.chainId}`;
+    if (manifest.riskModel !== 'endogenous-multi-window-twap-gated-cdp') return 'manifest is not from the endogenous-CDP hardened deployment';
+    for (const field of ['wsXMR', 'wsXmrHub', 'liquidityRouter', 'pool']) {
+        if (!_isNonzeroAddress(manifest[field])) return `missing/invalid ${field}`;
+    }
+    for (const facet of ['VaultFacet', 'MintFacet', 'BurnFacet', 'BurnSettlementFacet', 'LiquidationAuctionFacet', 'CoLPFacet']) {
+        if (!_isNonzeroAddress(manifest.facets?.[facet])) return `missing/invalid facets.${facet}`;
+    }
+    if (!_isNonzeroAddress(manifest.collateralAddress)) return 'missing/invalid collateralAddress';
+    if (manifest.collateralAddress.toLowerCase() !== cfg.collateral.address.toLowerCase()) {
+        return `manifest collateral ${manifest.collateralAddress} does not match ${cfg.collateral.symbol} ${cfg.collateral.address}`;
+    }
+    return null;
+}
+
 export async function loadDeployment(key) {
     if (!CHAINS[key]) throw new Error(`Unknown chain: ${key}`);
     if (_manifests[key]) return _manifests[key];
     const res = await fetch(CHAINS[key].manifestUrl + '?t=' + Date.now());
     if (!res.ok) return null;
-    _manifests[key] = await res.json();
+    const manifest = await res.json();
+    const invalid = validateDeploymentManifest(key, manifest);
+    if (invalid) {
+        console.warn(`[deployment] Refusing stale/invalid ${key} manifest: ${invalid}`);
+        return null;
+    }
+    _manifests[key] = manifest;
     return _manifests[key];
 }
 
@@ -265,15 +342,18 @@ export async function setActiveChain(key) {
     if (!CHAINS[key]) throw new Error(`Unknown chain: ${key}`);
     const manifest = await loadDeployment(key);
     if (!manifest) throw new Error(`Chain ${key} has no deployment manifest yet`);
+    const changed = _activeChainKey !== key;
     _activeChainKey = key;
     _applyDeployment(key);
-    window.dispatchEvent(new CustomEvent('wrapsynth:chainChanged', { detail: { chain: key } }));
+    if (changed) {
+        window.dispatchEvent(new CustomEvent('wrapsynth:chainChanged', { detail: { chain: key } }));
+    }
     return manifest;
 }
 
 /**
  * Asset labels for the active chain — use these for all user-visible
- * collateral/gas token strings (e.g. QQQB on BNB, cbBTC on Base, SPY on
+ * collateral/gas token strings (e.g. QQQB on BNB, USDC on Base, SPY on
  * Robinhood). Fallbacks keep pre-selection renders sane.
  */
 export const ASSET = {
@@ -325,7 +405,13 @@ export const MONERO_CONFIG = {
         // The browser WASM sweep was removed — XMR is claimed by importing keys
         // into a Monero wallet (GUI/Feather, "Restore from keys").
         mainnet: [
-            'https://xmr-node.cakewallet.com:18081'
+            // Independent operators. Burn auto-confirmation requires agreement
+            // across at least two endpoints; users handling size should prefer
+            // their own local monerod over any public node list.
+            'https://xmr-node.cakewallet.com:18081',
+            'https://xmr.nodely.dev:18089',
+            'https://xmr.triplebit.org:443',
+            'https://node.sethforprivacy.com:443'
         ],
         stagenet: [
             'http://stagenet.xmr-tw.org:38081',
@@ -340,7 +426,7 @@ export const MONERO_CONFIG = {
     refreshInterval: 10000, // 10 seconds
     
     // Transaction confirmation blocks
-    confirmations: 2
+    confirmations: 10
 };
 
 // Swap parameters
@@ -385,7 +471,10 @@ export const RAW_ABIS = {
                 { name: 'maxCoLPRangeBps', type: 'uint16' },
                 { name: 'mintTimeoutBlocks', type: 'uint256' },
                 { name: 'burnTimeoutBlocks', type: 'uint256' },
-                { name: 'pendingMintCount', type: 'uint256' }
+                { name: 'pendingMintCount', type: 'uint256' },
+                { name: 'maxDebtWsxmr', type: 'uint256' },
+                { name: 'interLPPayableTotal', type: 'uint256' },
+                { name: 'interLPReceivableTotal', type: 'uint256' }
             ],
             name: '',
             type: 'tuple'
@@ -467,11 +556,31 @@ export const RAW_ABIS = {
                 { name: 'vaultLiquidationNonce', type: 'uint256' },
                 { name: 'normalizedDebtAmount', type: 'uint256' },
                 { name: 'status', type: 'uint8' },
+                { name: 'issuerVault', type: 'address' },
                 { name: 'userClaimCommitment', type: 'bytes32' },
                 { name: 'userPublicKey', type: 'bytes32' },
                 { name: 'userViewKey', type: 'bytes32' },
                 { name: 'thresholdAtRequest', type: 'uint256' },
                 { name: 'revealedSecret', type: 'bytes32' }
+            ],
+            name: '',
+            type: 'tuple'
+        }],
+        stateMutability: 'view',
+        type: 'function'
+    },
+    getCoLPRequest: {
+        inputs: [{ name: 'requestId', type: 'bytes32' }],
+        name: 'getCoLPRequest',
+        outputs: [{
+            components: [
+                { name: 'requestId', type: 'bytes32' },
+                { name: 'lpVault', type: 'address' },
+                { name: 'user', type: 'address' },
+                { name: 'wsxmrAmount', type: 'uint256' },
+                { name: 'deadline', type: 'uint256' },
+                { name: 'tokenId', type: 'uint256' },
+                { name: 'status', type: 'uint8' }
             ],
             name: '',
             type: 'tuple'
@@ -516,6 +625,12 @@ export const ABIS = {
         'function claimSlashedCollateral(bytes32 requestId, bytes32 userSecret) external',
         'function refundCommittedBurn(bytes32 requestId, bytes32 userSecret) external',
         'function requestBurnWithIssuer(uint256 wsxmrAmount, address lpVault, address issuerVault, address user, bytes32 claimCommitment, bytes32 userPublicKey, bytes32 userViewKey) external returns (bytes32 requestId)',
+        'function settleInterLPClaim(bytes32 claimId) external',
+        'function confirmInterLPClaimSettled(bytes32 claimId) external',
+        'function claimInterLPCollateral(bytes32 claimId) external',
+        'function getInterLPClaim(bytes32 claimId) external view returns ((bytes32 claimId, address issuerVault, address claimantVault, uint256 wsxmrAmount, uint256 insuranceCollateral, uint256 deadline, bool settled, bool collateralClaimed))',
+        'function getIssuerInterLPClaims(address vault) external view returns (bytes32[])',
+        'function getClaimantInterLPClaims(address vault) external view returns (bytes32[])',
         'function getUserBurnRequests(address user) external view returns (bytes32[])',
         'function getVaultBurnRequests(address vault) external view returns (bytes32[])',
 
@@ -545,8 +660,15 @@ export const ABIS = {
         'function endogenousMinLiquidity() external view returns (uint256)',
         'function protocolCoLPLiquidity() external view returns (uint256)',
 
-        // Co-LP operations
+        // Co-LP operations (100% on-chain request/fulfill/cancel — no LP HTTP)
         'function userOpenCoLP(address lpVault, uint256 wsxmrAmount, uint256 collateralAmount, uint256 deadline) external returns (uint256 tokenId)',
+        'function requestCoLP(address lpVault, uint256 wsxmrAmount, uint256 deadline) external returns (bytes32 requestId)',
+        'function fulfillCoLP(bytes32 requestId, uint256 collateralAmount, int24 referenceTick) external returns (uint256 tokenId)',
+        'function cancelCoLPRequest(bytes32 requestId) external',
+        'function getCoLPQuoteCollateralAmount(uint256 wsxmrAmount, int24 referenceTick) external view returns (uint256)',
+        'event CoLPRequested(bytes32 indexed requestId, address indexed vault, address indexed user, uint256 wsxmrAmount, uint256 deadline)',
+        'event CoLPFulfilled(bytes32 indexed requestId, uint256 indexed tokenId)',
+        'event CoLPCancelled(bytes32 indexed requestId, address indexed user, uint256 wsxmrAmount)',
         'function unwindCoLP(uint256 tokenId, uint256 deadline) external',
         'function collectCoLPFees(uint256 tokenId) external',
         'function rebalanceCoLP(uint256 tokenId, uint16 newRangeBps, uint256 deadline) external',

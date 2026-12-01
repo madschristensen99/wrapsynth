@@ -96,4 +96,24 @@ pub enum WrapSynthError {
     MintNonceMismatch,
     #[msg("XMR amount too small (minimum 1e4 atomic units)")]
     XmrAmountTooSmall,
+    #[msg("Invalid collateral mint or token account")]
+    InvalidCollateralAccount,
+    #[msg("Invalid market pool or pool token account")]
+    InvalidMarketPool,
+    #[msg("Market pool is not initialized")]
+    MarketNotInitialized,
+    #[msg("Market liquidity or depth below activation floor")]
+    MarketNotActive,
+    #[msg("Co-LP request is invalid or expired")]
+    InvalidCoLPRequest,
+    #[msg("Co-LP amount does not match the pool-proportional requirement")]
+    CoLPAmountMismatch,
+    #[msg("Co-LP concentration cap exceeded")]
+    CoLPConcentrationCap,
+    #[msg("Insufficient idle redemption buffer")]
+    InsufficientLPBuffer,
+    #[msg("Swap output below minimum")]
+    SlippageExceeded,
+    #[msg("Vault is healthy under the active endogenous liquidation threshold")]
+    VaultHealthyEndogenous,
 }

@@ -215,6 +215,19 @@ contract AuctionLifecycleTest is BaseMockTestBase {
         LiquidationAuctionFacet(address(hub)).bid(lp);
     }
 
+    /// @notice Partial bids are reserved for objectively endogenous-triggered auctions;
+    ///         fallback bonded challenges retain whole-debt clearing semantics.
+    function test_Bid_PartialInFallback_Reverts() public {
+        _mintDebt(user, lp, MINT_XMR);
+        _fundBidder();
+        _kickVault(keeper, lp);
+
+        _advanceBlocks(DECAY_START + 1);
+        vm.prank(bidder);
+        vm.expectRevert(IErrors.InvalidValue.selector);
+        LiquidationAuctionFacet(address(hub)).bid(lp, DEBT_WSXMR / 2);
+    }
+
     /// @notice resolveKick before auctionEnd reverts AuctionNotEnded.
     function test_ResolveKick_TooEarly_Reverts() public {
         _mintDebt(user, lp, MINT_XMR);

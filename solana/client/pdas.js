@@ -21,8 +21,13 @@ export const SEEDS = {
   solEscrow: Buffer.from('sol_escrow'),
   coLpPosition: Buffer.from('co_lp_position'),
   coLpPositionMint: Buffer.from('co_lp_position_mint'),
+  coLpRequest: Buffer.from('co_lp_request'),
   auction: Buffer.from('auction'),
   auctionBond: Buffer.from('auction_bond'),
+  marketPool: Buffer.from('market_pool'),
+  marketCollateralVault: Buffer.from('market_collateral_vault'),
+  marketWsxmrVault: Buffer.from('market_wsxmr_vault'),
+  coLpRequestEscrow: Buffer.from('co_lp_request_escrow'),
 };
 
 export const findPda = (seeds, programId) =>
@@ -58,6 +63,12 @@ export function le64(v) {
   return b;
 }
 
+export function leI64(v) {
+  const b = Buffer.alloc(8);
+  b.writeBigInt64LE(BigInt(v));
+  return b;
+}
+
 /** Mint request ID — keccak(initiator, vault, xmr_amount, commitment, nonce). */
 export function mintRequestId(initiator, vault, xmrAmount, commitment, nonce) {
   return Buffer.from(
@@ -87,8 +98,35 @@ export function burnRequestId(user, vault, wsxmrAmount, nonce) {
   );
 }
 
+/** Co-LP request ID — keccak(user, vault, wsxmr_amount, min_collateral, deadline, nonce). */
+export function coLpRequestId(user, vault, wsxmrAmount, minCollateralAmount, deadline, nonce) {
+  return Buffer.from(
+    keccak_256(
+      Buffer.concat([
+        user.toBuffer(),
+        vault.toBuffer(),
+        le64(wsxmrAmount),
+        le64(minCollateralAmount),
+        leI64(deadline),
+        le64(nonce),
+      ])
+    )
+  );
+}
+
+export const coLpRequestPda = (requestId, pid) =>
+  findPda([SEEDS.coLpRequest, Buffer.from(requestId)], pid);
+export const coLpPositionPda = (vault, user, nonce, pid) =>
+  findPda([SEEDS.coLpPosition, vault.toBuffer(), user.toBuffer(), le64(nonce)], pid);
+
 /** Read global.request_nonce fresh — the value to hash is nonce + 1. */
 export async function nextRequestNonce(program, globalState) {
   const gs = await program.account.globalState.fetch(globalState);
   return BigInt(gs.requestNonce.toString()) + 1n;
 }
+
+
+export const marketPoolPda = (pid) => findPda([SEEDS.marketPool], pid);
+export const marketCollateralVaultPda = (pid) => findPda([SEEDS.marketCollateralVault], pid);
+export const marketWsxmrVaultPda = (pid) => findPda([SEEDS.marketWsxmrVault], pid);
+export const coLpRequestEscrowPda = (pid) => findPda([SEEDS.coLpRequestEscrow], pid);

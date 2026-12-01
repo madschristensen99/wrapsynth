@@ -7,6 +7,7 @@ import {wsXmrStorage} from "../contracts/core/wsXmrStorage.sol";
 import {VaultFacet} from "../contracts/facets/VaultFacet.sol";
 import {MintFacet} from "../contracts/facets/MintFacet.sol";
 import {LiquidationAuctionFacet} from "../contracts/facets/LiquidationAuctionFacet.sol";
+import {BurnSettlementFacet} from "../contracts/facets/BurnSettlementFacet.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Ed25519} from "../contracts/Ed25519.sol";
 import {IErrors} from "../contracts/interfaces/IErrors.sol";
@@ -129,7 +130,7 @@ contract BnbAtomicClearingTest is BnbMockTestBase {
         bytes32 claimId = _createSettledCrossLPClaim();
 
         vm.prank(lp2);
-        VaultFacet(address(hub)).confirmInterLPClaimSettled(claimId);
+        BurnSettlementFacet(address(hub)).confirmInterLPClaimSettled(claimId);
 
         wsXmrStorage.InterLPClaim memory claim = _getInterLPClaim(claimId);
         assertTrue(claim.settled, "claim should be settled");
@@ -144,7 +145,7 @@ contract BnbAtomicClearingTest is BnbMockTestBase {
         vm.warp(beforeClaim.deadline + 1);
         uint256 pendingBefore = _getPendingReturns(lp2, USDE);
         vm.prank(lp2);
-        VaultFacet(address(hub)).claimInterLPCollateral(claimId);
+        BurnSettlementFacet(address(hub)).claimInterLPCollateral(claimId);
         uint256 pendingAfter = _getPendingReturns(lp2, USDE);
 
         wsXmrStorage.InterLPClaim memory claim = _getInterLPClaim(claimId);
@@ -193,7 +194,7 @@ contract BnbAtomicClearingTest is BnbMockTestBase {
         (uint256 bpx, uint256 bpy) = Ed25519.scalarMultBase(uint256(burnSecret));
         bytes32 burnSecretHash = keccak256(abi.encodePacked(bpx, bpy));
         vm.prank(performer);
-        IBurnFacet(address(hub)).proposeHash(burnId, burnSecretHash, bytes32(uint256(0x1111)), bytes32(uint256(0x2222)));
+        IBurnFacet(address(hub)).proposeHash(burnId, burnSecretHash, bytes32(Ed25519.compressPoint(bpx, bpy)), bytes32(uint256(0x2222)));
         vm.prank(user);
         IBurnFacet(address(hub)).confirmMoneroLock(burnId);
     }

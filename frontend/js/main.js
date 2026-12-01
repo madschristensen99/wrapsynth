@@ -1111,7 +1111,7 @@ async function checkForActiveSwapOnChain(userAddress) {
         // so the user can recover XMR when the LP has revealed lpSecret, or
         // reclaim a parked griefing deposit after the LP claim window lapses.
         // Older dead mints are ignored to keep the banner clean.
-        const DEAD_MINT_WINDOW = 1000000n; // ~23 days on Base
+        const DEAD_MINT_WINDOW = 1987200n; // 23 days in timestamp seconds
         for (const { requestId, mintReq } of mintReqResults) {
             if (!mintReq) continue;
             const s = Number(mintReq.status);
@@ -2088,7 +2088,7 @@ async function handleResolveSwap(swap) {
                     const estSeconds = Math.round(blocksRemaining * getDeadlineBlockTimeSec());
                     const mins = Math.floor(estSeconds / 60);
                     const secs = estSeconds % 60;
-                    showResumeError(swap.requestId, `Mint timeout has not been reached. Please wait ~${mins}m ${secs}s more (${blocksRemaining} blocks) before you can cancel.`);
+                    showResumeError(swap.requestId, `Mint timeout has not been reached. Please wait ~${mins}m ${secs}s more (${blocksRemaining}s) before you can cancel.`);
                     return;
                 }
                 // For KEY_PROVIDED (status 2), userSecret must match claimCommitment.
@@ -2448,7 +2448,7 @@ export async function loadVaults() {
 
                     // Threshold-relative accounting (normalized 18-dec per 1e8
                     // wsXMR). Committed collateral = debt × threshold / 1e8 —
-                    // this IS the vault's own solvency line, no price feed.
+                    // this is the vault's own collateral-unit quote/floor, no price feed.
                     const threshold = BigInt(vaultData.thresholdSharesPerWsxmr?.toString?.() || '0');
                     const perWsxmrHuman = Number(threshold) / 1e18; // collateral per wsXMR
                     const usedCollateral = debtAmount * perWsxmrHuman;
@@ -2586,7 +2586,7 @@ export async function loadVaults() {
             const mintTimeoutBlocks = firstVault.mintTimeoutBlocks || 0;
             const burnTimeoutBlocks = firstVault.burnTimeoutBlocks || 0;
             if (mintTimeoutBlocks > 0) {
-                const timeoutHours = (mintTimeoutBlocks * (getActiveChain()?.deadlineBlockTimeSec || getActiveChain()?.blockTimeSec || 1)) / 3600;
+                const timeoutHours = (mintTimeoutBlocks) / 3600;
                 const mintTimeoutEl = document.getElementById('mint-timeout');
                 if (mintTimeoutEl) {
                     if (timeoutHours >= 1) {
@@ -2597,7 +2597,7 @@ export async function loadVaults() {
                 }
             }
             if (burnTimeoutBlocks > 0) {
-                const timeoutHours = (burnTimeoutBlocks * (getActiveChain()?.deadlineBlockTimeSec || getActiveChain()?.blockTimeSec || 1)) / 3600;
+                const timeoutHours = (burnTimeoutBlocks) / 3600;
                 const burnTimeoutEl = document.getElementById('burn-timeout');
                 if (burnTimeoutEl) {
                     if (timeoutHours >= 1) {
@@ -2621,7 +2621,8 @@ export async function loadVaults() {
                 const debt = firstVault.actualDebt ? Number(firstVault.actualDebt) / 1e8 : 0;
                 const t = firstVault.thresholdSharesPerWsxmr ? Number(firstVault.thresholdSharesPerWsxmr) / 1e18 : 0;
                 // coverage % = free collateral / (debt × threshold) — the
-                // vault's own declared solvency line, not a market CR.
+                // vault's own declared quote/floor, not a protocol-verified
+                // solvency line or market CR.
                 const required = debt * t;
                 const free = (firstVault.collateralAmount || 0) - required;
                 const cov = required > 0 ? Math.round((Math.max(0, free) / required) * 100) : 200;
@@ -2921,7 +2922,7 @@ async function handleVaultSelect(isMint) {
         // Update timeout window display (block time is per-chain)
         const timeoutBlocks = isMint ? (vault.mintTimeoutBlocks || 0) : (vault.burnTimeoutBlocks || 0);
         if (timeoutBlocks > 0) {
-            const timeoutHours = (timeoutBlocks * (getActiveChain()?.deadlineBlockTimeSec || getActiveChain()?.blockTimeSec || 1)) / 3600;
+            const timeoutHours = (timeoutBlocks) / 3600;
             const timeoutEl = document.getElementById(isMint ? 'mint-timeout' : 'burn-timeout');
             if (timeoutEl) {
                 if (timeoutHours >= 1) {
@@ -2959,7 +2960,7 @@ async function handleVaultSelect(isMint) {
             const mintTimeoutBlocks = Number(vaultData.mintTimeoutBlocks || 0);
             const timeoutBlocks = isMint ? mintTimeoutBlocks : burnTimeoutBlocks;
             if (timeoutBlocks > 0) {
-                const timeoutHours = (timeoutBlocks * (getActiveChain()?.deadlineBlockTimeSec || getActiveChain()?.blockTimeSec || 1)) / 3600;
+                const timeoutHours = (timeoutBlocks) / 3600;
                 const timeoutEl = document.getElementById(isMint ? 'mint-timeout' : 'burn-timeout');
                 if (timeoutEl) {
                     if (timeoutHours >= 1) {

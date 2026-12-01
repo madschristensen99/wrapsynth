@@ -155,6 +155,7 @@ export class MintPipeline {
             lp: lp.publicKey,
             vault: this.vault,
             globalState: this.client.globalState,
+            marketPool: this.client.marketPool,
             mintRequest: pda,
           }),
         []
@@ -246,6 +247,7 @@ export class MintPipeline {
         lp: this.client.payer.publicKey,
         vault: this.vault,
         globalState: this.client.globalState,
+        marketPool: this.client.marketPool,
         mintRequest: pda,
       }),
       []
@@ -293,6 +295,7 @@ export class MintPipeline {
             vaultLp: lp.publicKey,
             vault: this.vault,
             globalState: this.client.globalState,
+            marketPool: this.client.marketPool,
             mintRequest: pda,
             wsxmrMint: this.client.wsxmrMint,
             recipientWsxmrAta,

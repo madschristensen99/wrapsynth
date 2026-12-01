@@ -8,7 +8,7 @@ pub mod utils;
 
 use instructions::*;
 
-declare_id!("13yVZdDwtSYsfK4BsGHNPX9TwkYu4b1fm4gnaxN8cUm4");
+declare_id!("8avpPRoygFnvfxxXbSXvhhDxjVkybwzncuYk7o3cT7Em");
 
 #[program]
 pub mod wrapsynth_vault_manager {
@@ -29,7 +29,6 @@ pub mod wrapsynth_vault_manager {
     pub fn create_vault(ctx: Context<CreateVault>) -> Result<()> {
         vault_management::create_vault(ctx)
     }
-
 
     pub fn deposit_collateral(ctx: Context<DepositCollateral>, amount: u64) -> Result<()> {
         vault_management::deposit_collateral(ctx, amount)
@@ -301,17 +300,35 @@ pub mod wrapsynth_vault_manager {
         auction::backstop_vault(ctx)
     }
 
-    // ── Co-LP (Orca Whirlpools) ───────────────────────────────────────────────
+    // ── Solana-native endogenous market + co-LP ──────────────────────────────
 
-    /// LP sets the preferred max co-LP range width (basis points).
+    /// Create the program-owned wsXMR/collateral market and risk oracle.
+    pub fn initialize_market(
+        ctx: Context<InitializeMarket>,
+        short_window: u32,
+        medium_window: u32,
+        long_window: u32,
+        min_liquidity: u128,
+        min_depth_value: u64,
+    ) -> Result<()> {
+        co_lp::initialize_market(
+            ctx,
+            short_window,
+            medium_window,
+            long_window,
+            min_liquidity,
+            min_depth_value,
+        )
+    }
+
+    /// Legacy LP range preference, retained for compatibility; native positions are full-range.
     pub fn set_max_co_lp_range(ctx: Context<SetMaxCoLPRange>, bps: u16) -> Result<()> {
         co_lp::set_max_co_lp_range(ctx, bps)
     }
 
-    /// User pairs wsXMR with vault idle SOL collateral to open a position.
-    /// Both leg amounts are caller-supplied (EVM userOpenCoLP parity).
-    pub fn user_open_co_lp<'info>(
-        ctx: Context<'_, '_, '_, 'info, UserOpenCoLP<'info>>,
+    /// LP-only direct co-LP bootstrap/open.
+    pub fn user_open_co_lp(
+        ctx: Context<UserOpenCoLP>,
         wsxmr_amount: u64,
         collateral_amount: u64,
         nonce: u64,
@@ -319,24 +336,46 @@ pub mod wrapsynth_vault_manager {
         co_lp::user_open_co_lp(ctx, wsxmr_amount, collateral_amount, nonce)
     }
 
-    /// LP or user collects accrued fees from a co-LP position.
-    pub fn collect_co_lp_fees<'info>(
-        ctx: Context<'_, '_, '_, 'info, CollectCoLPFees<'info>>,
+    /// Third-party user escrows wsXMR on-chain for LP fulfillment.
+    pub fn request_co_lp(
+        ctx: Context<RequestCoLP>,
+        wsxmr_amount: u64,
+        min_collateral_amount: u64,
+        deadline: i64,
+        request_id: [u8; 32],
     ) -> Result<()> {
-        co_lp::collect_co_lp_fees(ctx)
+        co_lp::request_co_lp(
+            ctx,
+            wsxmr_amount,
+            min_collateral_amount,
+            deadline,
+            request_id,
+        )
     }
 
-    /// LP or user closes a co-LP position and distributes proceeds.
-    pub fn unwind_co_lp<'info>(ctx: Context<'_, '_, '_, 'info, UnwindCoLP<'info>>) -> Result<()> {
+    /// LP fulfills an escrowed co-LP request at exact pool proportionality.
+    pub fn fulfill_co_lp(ctx: Context<FulfillCoLP>, collateral_amount: u64) -> Result<()> {
+        co_lp::fulfill_co_lp(ctx, collateral_amount)
+    }
+
+    /// Cancel an unfulfilled request and refund escrowed wsXMR.
+    pub fn cancel_co_lp_request(ctx: Context<CancelCoLPRequest>) -> Result<()> {
+        co_lp::cancel_co_lp_request(ctx)
+    }
+
+    /// Close a co-LP position; permissionless while the vault is kicked.
+    pub fn unwind_co_lp(ctx: Context<UnwindCoLP>) -> Result<()> {
         co_lp::unwind_co_lp(ctx)
     }
 
-    /// Keeper drains a co-LP position for rebalancing (re-open via user_open_co_lp).
-    pub fn rebalance_co_lp<'info>(
-        ctx: Context<'_, '_, '_, 'info, RebalanceCoLP<'info>>,
-        new_range_bps: u16,
+    /// Exact-in swap in the endogenous market.
+    pub fn swap(
+        ctx: Context<Swap>,
+        collateral_in: bool,
+        amount_in: u64,
+        min_out: u64,
     ) -> Result<()> {
-        co_lp::rebalance_co_lp(ctx, new_range_bps)
+        co_lp::swap(ctx, collateral_in, amount_in, min_out)
     }
 
     // ── Withdrawals ───────────────────────────────────────────────────────────

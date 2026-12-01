@@ -1,6 +1,8 @@
 # WrapSynth — Embedded Wallet & PWA Strategy
 
 > Investigation of FOID Wallet's Safari-compatible Web3 approach and how to adapt it for WrapSynth, plus a PWA plan for LP activity notifications.
+>
+> **Architecture correction (current protocol):** any references below to Express LP endpoints are historical. Current LP daemons are headless and expose zero HTTP endpoints. Notification designs must use public chain events, local Monero verification, IndexedDB/local state, or an optional untrusted notification relay — never a trusted LP-server API.
 
 ---
 
@@ -228,7 +230,7 @@ The fundamental difference: MetaMask requires a browser extension to inject `win
 | `js/phantomAgent.js` | Monero key derivation (BIP-39 seed → Ed25519 keys) |
 | `js/seedStorage.js` | Two-layer encrypted seed storage (IndexedDB + wallet signature) |
 | `js/seedManager.js` | BIP-39 seed generation + key set derivation |
-| `js/lpClient.js` | HTTP client for LP server (quotes, mint status, burn status) |
+| `js/lpClient.js` | **Removed** — the frontend no longer has an LP HTTP client; mint/burn/Co-LP state is read on-chain |
 | `js/lpPanel.js` | LP operator panel (vault management, collateral, fees) |
 | `js/activityFeed.js` | On-chain event polling for recent mints/burns |
 | `js/mintFlowTimers.js` | Deadline countdown + status polling for active mints |
@@ -238,10 +240,10 @@ The fundamental difference: MetaMask requires a browser extension to inject `win
 
 ### LP Server (`lp-server-js/`)
 
-- Plain Express server with REST endpoints
-- Endpoints: `/health`, `/mint/key`, `/mints`, `/mint/scan`, `/mint/notify`, `/mint/:id/status`, `/burn/:id/status`, `/quote/mint`, `/quote/burn`, `/reports`
-- No WebSocket or SSE support currently
-- No push notification infrastructure
+- Headless event-driven daemon with **zero HTTP endpoints**
+- Watches `MintInitiated`, `BurnRequested`, `BurnCommitted`, `CoLPRequested`, and `KickStarted` on-chain
+- Never communicates directly with the website; users derive swap state and Monero addresses from chain data
+- No WebSocket, SSE, or push-notification infrastructure on the LP daemon
 
 ### Existing Crypto Infrastructure
 
@@ -397,57 +399,50 @@ Service worker responsibilities:
 
 ### 4.3 Notification Infrastructure
 
-#### Option A: Web Push API + VAPID (Server-side push)
+#### Option A: Chain polling + Notifications API (recommended baseline)
 
-- LP server generates VAPID key pair (`web-push` npm package)
-- Frontend calls `serviceWorkerRegistration.pushManager.subscribe()` with public VAPID key
-- Subscription endpoint sent to LP server for storage
-- LP server sends push when events detected
-- **Works on**: Chrome, Firefox, Edge, Android Chrome, macOS Safari 16+
-- **Does NOT work on iOS Safari** — Apple does not support Web Push API on iOS
-
-#### Option B: Polling + Notifications API (Client-side only)
-
-- Frontend or service worker polls LP server `/mints` endpoint every N seconds
+- Frontend/service worker polls the EVM chain for public mint/burn events involving locally stored request IDs
+- Monero receipt verification stays client-side through the existing daemon proof/scan flow
 - On status change, call `Notification.requestPermission()` then `new Notification()`
-- **Works on**: All browsers that support Notifications API
-- **iOS Safari**: Supports Notifications API since iOS 16.4 **but only for installed PWAs**
+- **Works on**: all browsers that support Notifications API
+- **iOS Safari**: supports Notifications API since iOS 16.4 **but only for installed PWAs**
+- Trustless: no LP server or relay can forge chain state, although users still need an honest EVM RPC endpoint
 
-#### Option C: SSE / WebSocket from LP server (Recommended)
+#### Option B: Optional untrusted notification relay
 
-- Add a `/events` SSE endpoint to the Express LP server
-- Stream LP activity events in real-time to connected clients
-- Frontend listens via `EventSource` and triggers notifications
-- More responsive than polling, less infrastructure than Web Push
-- **Works on all browsers including iOS Safari PWA**
+- A separate notification service (not the LP daemon) watches public chain events
+- Clients may subscribe only to request IDs they already know locally
+- The relay is a hinting/availability layer only: the frontend must still verify event inclusion and state directly on-chain before acting
+- Never send user secrets, LP secrets, private view keys, or spend keys to the relay
+- Web Push/VAPID can be used where available, but **iOS Safari does not support Web Push API**
 
-#### Recommended: Option C (SSE) + Option B (Notification API)
+#### Rejected: LP-server SSE/WebSocket endpoints
 
-SSE for real-time delivery when app is open, Notification API for display, polling fallback for when SSE disconnects.
+Adding `/events`, `/mints`, quote, or status endpoints to an LP server recreates a trusted website-to-LP communication path and expands the LP attack surface. LP daemons must remain headless; do not implement this design.
 
-### 4.4 SSE Endpoint Design (LP Server)
+#### Recommended
 
-Add to `lp-server-js/server.js`:
+Use chain polling + Notifications API as the baseline. Add an optional untrusted relay only if background delivery becomes important, and treat every relay message as an unauthenticated hint until verified on-chain.
+
+### 4.4 Event Design (No LP Endpoint)
+
+The notification indexer watches the same public contract events already emitted by the hub:
 
 ```
-GET /events
-
-Response: text/event-stream
-Events:
-  - mint:initiated      { requestId, xmrAmount, wsxmrAmount, lpVault }
-  - mint:key_provided   { requestId, lpPublicSpendKey, lpPublicViewKey }
-  - mint:ready          { requestId }
-  - mint:finalized      { requestId, secret }
-  - mint:cancelled      { requestId }
-  - burn:requested      { requestId, wsxmrAmount, xmrAmount, lpVault }
-  - burn:committed      { requestId, deadline }
-  - burn:finalized      { requestId, secret, reward }
-  - burn:slashed        { requestId, totalSeized }
-  - burn:cancelled      { requestId }
-  - vault:warning       { lp, healthRatio, message }
+MintInitiated      { requestId, xmrAmount, wsxmrAmount, lpVault }
+LPKeyProvided      { requestId, lpPublicSpendKey, lpPublicViewKey }
+MintReady          { requestId }
+MintFinalized      { requestId, secret }
+MintCancelled      { requestId }
+BurnRequested      { requestId, wsxmrAmount, xmrAmount, lpVault }
+HashProposed       { requestId, secretHash, lpPublicSpendKey }
+BurnCommitted      { requestId, deadline }
+BurnFinalized      { requestId, secret, reward }
+BurnSlashed        { requestId, totalSeized }
+BurnCancelled      { requestId }
 ```
 
-The SSE endpoint would hook into the existing event listener (`startEventListener()` in `server.js`) and broadcast events to all connected SSE clients.
+A service worker cannot use `localStorage`, so active request IDs should be mirrored into IndexedDB when a mint/burn is created. The foreground app can poll directly; the service worker can poll IndexedDB + public RPC while it remains alive. Any optional relay only compresses this public signal into a wake-up hint.
 
 ### 4.5 Frontend Notification Logic
 
@@ -455,9 +450,9 @@ The SSE endpoint would hook into the existing event listener (`startEventListene
 1. On app load:
    - Register service worker
    - Request notification permission (if not already granted)
-   - Open EventSource('/events') connection to LP server
+   - Start the chain-event notification poller (or connect to an optional untrusted relay)
    
-2. On SSE event received:
+2. On verified chain event / relay hint received:
    - If app is in foreground: show in-app slide-in notification (existing ui.js)
    - If app is in background: service worker shows native Notification
    
@@ -465,10 +460,10 @@ The SSE endpoint would hook into the existing event listener (`startEventListene
    - Focus app window
    - Navigate to relevant mint/burn detail view
    
-4. Fallback (SSE disconnected):
-   - Poll /mints every 30 seconds
+4. Fallback (relay unavailable or service worker restarted):
+   - Poll chain events every 30 seconds
    - Compare with last-known state
-   - Trigger notification on status change
+   - Trigger notification only after on-chain verification
 ```
 
 ### 4.6 LP Activities to Notify On
@@ -485,7 +480,7 @@ The SSE endpoint would hook into the existing event listener (`startEventListene
 | `BurnCommitted` | On-chain event | User: LP committed, confirm XMR receipt |
 | `BurnFinalized` | On-chain event | Both: burn completed |
 | `BurnSlashed` | On-chain event | LP: burn slashed (didn't commit in time) |
-| `Vault health warning` | LP server check | LP: collateral ratio dropping below threshold |
+| `Vault health warning` | On-chain vault read / LP local tooling | LP: collateral ratio dropping below threshold |
 | `Mint deadline approaching` | Timer | User: mint will timeout in N blocks |
 
 ---
@@ -504,7 +499,7 @@ User wants to mint but has no MetaMask
   → User initiates mint → signs tx via Web Worker → broadcasts to the EVM chain
   
 LP activity happens (deposit confirmed, burn committed, etc.)
-  → SSE stream from LP server pushes event to frontend
+  → frontend verifies the public chain event directly (or receives an untrusted relay hint)
   → If app is in foreground → in-app slide-in notification
   → If app is in background → service worker shows native Notification
   → User taps notification → app opens to relevant mint/burn detail
@@ -516,8 +511,8 @@ LP activity happens (deposit confirmed, burn committed, etc.)
 
 | Limitation | Impact | Mitigation |
 |---|---|---|
-| **No Web Push API** | Can't do true server-side push notifications on iOS | Use SSE + Notification API (requires app open or recently active) |
-| **Service worker lifecycle** | iOS aggressively kills background service workers | Can't rely on long-running background sync. Use foreground SSE instead. |
+| **No Web Push API** | Can't do true server-side push notifications on iOS | Use chain polling + Notification API (requires app open or recently active) |
+| **Service worker lifecycle** | iOS aggressively kills background service workers | Can't rely on long-running background sync. Use foreground chain polling instead. |
 | **Notifications API** | Only works for installed PWAs (added to home screen) | Must implement PWA manifest + prompt users to install |
 | **Storage eviction** | iOS may evict service worker cache and IndexedDB | Use `navigator.storage.persist()` to request persistent storage |
 | **No importmaps in service worker** | Can't use `esm.sh` imports in SW | Write SW in plain JS, no external dependencies |
@@ -534,20 +529,19 @@ LP activity happens (deposit confirmed, burn committed, etc.)
 2. Add manifest link + Apple PWA meta tags to `app.html` and `index.html`
 3. Write `sw.js` service worker (notification display + click handling)
 4. Replace service worker unregistration with registration in `app.html`
-5. Add `/events` SSE endpoint to LP server
-6. Add `EventSource` listener + notification trigger to frontend
+5. Add chain-event notification poller to the frontend/service worker
+6. Mirror active request IDs into IndexedDB for service-worker polling
 7. Add notification permission request flow
-8. Add polling fallback for when SSE disconnects
+8. Optionally add an untrusted relay client; always verify hints on-chain
 
 **Files to create:**
 - `frontend/manifest.json`
 - `frontend/sw.js`
-- `frontend/js/notifications.js` (SSE client + notification logic)
+- `frontend/js/notifications.js` (chain poller + notification logic)
 
 **Files to modify:**
 - `frontend/app.html` (manifest link, PWA meta tags, SW registration)
 - `frontend/index.html` (manifest link, PWA meta tags)
-- `lp-server-js/server.js` (SSE endpoint)
 
 ### Phase 2: Embedded Wallet (Bigger Project — ~3-5 days)
 

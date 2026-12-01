@@ -38,13 +38,13 @@ const getNextNonce = () => ctx.nonce.getNextNonce();
 const resetNonceCache = () => ctx.nonce.resetNonceCache();
 
 // ─── Config ─────────────────────────────────────────────────────────────────
-const AUTO_PROCESS_BURNS = (process.env.AUTO_PROCESS_BURNS || 'false').toLowerCase() === 'true';
+const AUTO_PROCESS_BURNS = (process.env.AUTO_PROCESS_BURNS || 'true').toLowerCase() !== 'false';
 const BURN_PROPOSE_DELAY_MS = parseInt(process.env.BURN_PROPOSE_DELAY_MS || '5000', 10);
 const BURN_FINALIZE_DELAY_MS = parseInt(process.env.BURN_FINALIZE_DELAY_MS || '30000', 10);
 const MONERO_WALLET_RPC_URL = process.env.MONERO_WALLET_RPC_URL || null;
 
 // Default LP Ed25519 public keys (hex, 32 bytes, 0x prefix optional)
-// If not set, keys must be supplied per-request via HTTP endpoints.
+// Random per-burn keys are generated when these are unset.
 const DEFAULT_LP_PUBLIC_SPEND_KEY = process.env.BURN_LP_PUBLIC_SPEND_KEY || null;
 const DEFAULT_LP_PUBLIC_VIEW_KEY = process.env.BURN_LP_PUBLIC_VIEW_KEY || null;
 const DEFAULT_LP_PRIVATE_SPEND_KEY = process.env.BURN_LP_PRIVATE_SPEND_KEY || null;
@@ -89,7 +89,8 @@ function loadBurnSecrets() {
 
 function saveBurnSecrets(secrets) {
   try {
-    fs.writeFileSync(BURN_SECRETS_FILE, JSON.stringify(secrets, null, 2));
+    fs.writeFileSync(BURN_SECRETS_FILE, JSON.stringify(secrets, null, 2), { mode: 0o600 });
+    try { fs.chmodSync(BURN_SECRETS_FILE, 0o600); } catch { /* best-effort on non-POSIX hosts */ }
   } catch (err) {
     console.warn(`[${CHAIN}][Burn] Could not save lp-burn-secrets.json:`, err.message);
   }
@@ -241,7 +242,7 @@ async function handleBurnRequest(requestId, user, lpVault, wsxmrAmount, xmrAmoun
   pendingBurns.set(reqIdHex, burn);
 
   if (!AUTO_PROCESS_BURNS) {
-    console.log(`[${CHAIN}][Burn] AUTO_PROCESS_BURNS is off — waiting for manual POST /burn/propose`);
+    console.log(`[${CHAIN}][Burn] AUTO_PROCESS_BURNS is off — skipping auto-propose`);
     return;
   }
 
@@ -420,7 +421,7 @@ async function handleBurnCommitted(requestId) {
   updateBurnSecretState(reqIdHex, 'committed');
 
   if (!AUTO_PROCESS_BURNS) {
-    console.log(`[${CHAIN}][Burn] AUTO_PROCESS_BURNS is off — waiting for manual POST /burn/finalize`);
+    console.log(`[${CHAIN}][Burn] AUTO_PROCESS_BURNS is off — skipping auto-finalize`);
     return;
   }
 
@@ -494,8 +495,8 @@ async function processFinalize(reqIdHex) {
 async function handleBurnFinalized(requestId, secret, rewardPaid) {
   const reqIdHex = ethers.hexlify(requestId);
   console.log(`[${CHAIN}][Burn] BurnFinalized ${reqIdHex}`);
-  console.log(`  Secret: ${secret.slice(0, 10)}...`);
-  console.log(`  Reward: ${ethers.formatEther(rewardPaid)} ETH`);
+  console.log(`  Secret: <redacted>`);
+  console.log(`  Reward: ${rewardPaid.toString()} raw collateral units`);
 
   const burn = pendingBurns.get(reqIdHex);
   if (burn) {
@@ -734,7 +735,7 @@ function attachEventListeners() {
     'function claimSlashedCollateral(bytes32 requestId, bytes32 userSecret) external',
   'function refundCommittedBurn(bytes32 requestId, bytes32 userSecret) external',
     'function resolveDeclinedProposal(bytes32 requestId, bytes32 userSecret) external',
-    'function getBurnRequest(bytes32 requestId) external view returns (tuple(bytes32 requestId, address user, address lpVault, uint256 wsxmrAmount, uint256 xmrAmount, uint256 lockedCollateral, uint256 rewardCollateral, bytes32 secretHash, uint256 deadline, uint256 vaultLiquidationNonce, uint256 normalizedDebtAmount, uint8 status, bytes32 userClaimCommitment, bytes32 userPublicKey, bytes32 userViewKey, uint256 thresholdAtRequest, bytes32 revealedSecret))',
+    'function getBurnRequest(bytes32 requestId) external view returns (tuple(bytes32 requestId, address user, address lpVault, uint256 wsxmrAmount, uint256 xmrAmount, uint256 lockedCollateral, uint256 rewardCollateral, bytes32 secretHash, uint256 deadline, uint256 vaultLiquidationNonce, uint256 normalizedDebtAmount, uint8 status, address issuerVault, bytes32 userClaimCommitment, bytes32 userPublicKey, bytes32 userViewKey, uint256 thresholdAtRequest, bytes32 revealedSecret))',
   ];
 
   const existingAbi = hub.interface.fragments.map(f => f.format('full'));
@@ -843,148 +844,6 @@ function attachEventListeners() {
 async function handleBurnRefunded(requestId, userSecret) {
   console.log(`[${CHAIN}][Burn] BurnRefunded ${ethers.hexlify(requestId)} — sweeping shared XMR like a slash reversal`);
   await handleBurnSlashed(requestId, userSecret);
-}
-
-// ─── HTTP Routes ────────────────────────────────────────────────────────────
-
-function registerRoutes(app, prefix = '') {
-  // List tracked burns
-  app.get(prefix + '/burns', (_req, res) => {
-    const list = Array.from(pendingBurns.values());
-    res.json({ burns: list, count: list.length });
-  });
-
-  // Get single burn
-  app.get(prefix + '/burns/:requestId', (req, res) => {
-    const burn = pendingBurns.get(req.params.requestId);
-    if (!burn) return res.status(404).json({ error: 'Burn not found' });
-    res.json(burn);
-  });
-
-  // Manually propose hash for a burn request
-  app.post(prefix + '/burn/propose', async (req, res) => {
-    const { requestId, lpPrivateSpendKey, lpPublicViewKey } = req.body;
-    if (!requestId) return res.status(400).json({ error: 'requestId required' });
-
-    const reqIdHex = ethers.hexlify(requestId);
-
-    try {
-      await processPropose(reqIdHex, { lpPrivateSpendKey, lpPublicViewKey });
-      res.json({
-        success: true,
-        requestId: reqIdHex,
-        state: pendingBurns.get(reqIdHex).state,
-        proposeTxHash: pendingBurns.get(reqIdHex).proposeTxHash,
-        moneroTxHash: pendingBurns.get(reqIdHex).moneroTxHash,
-        sharedAddress: pendingBurns.get(reqIdHex).sharedAddress,
-      });
-    } catch (err) {
-      console.error(`[${CHAIN}][Burn] POST /burn/propose error:`, err);
-      res.status(500).json({ error: err.message, requestId: reqIdHex });
-    }
-  });
-
-  // Manually finalize a burn
-  app.post(prefix + '/burn/finalize', async (req, res) => {
-    const { requestId } = req.body;
-    if (!requestId) return res.status(400).json({ error: 'requestId required' });
-
-    const reqIdHex = ethers.hexlify(requestId);
-
-    try {
-      await processFinalize(reqIdHex);
-      res.json({
-        success: true,
-        requestId: reqIdHex,
-        state: pendingBurns.get(reqIdHex).state,
-        finalizeTxHash: pendingBurns.get(reqIdHex).finalizeTxHash,
-      });
-    } catch (err) {
-      console.error(`[${CHAIN}][Burn] POST /burn/finalize error:`, err);
-      res.status(500).json({ error: err.message, requestId: reqIdHex });
-    }
-  });
-
-  // Refund a committed burn (requires the user's secret; revealing it lets the LP recover shared XMR)
-  app.post(prefix + '/burn/refund', async (req, res) => {
-    const { requestId, userSecret } = req.body;
-    if (!requestId) return res.status(400).json({ error: 'requestId required' });
-    if (!userSecret) return res.status(400).json({ error: 'userSecret required (user private spend key)' });
-
-    const reqIdHex = ethers.hexlify(requestId);
-    try {
-      console.log(`[${CHAIN}][Burn] Calling refundCommittedBurn(${reqIdHex}, userSecret...)`);
-      const refundNonce = await getNextNonce();
-      const tx = await hubContract.refundCommittedBurn(reqIdHex, userSecret, { nonce: refundNonce });
-      const receipt = await tx.wait();
-      const burn = pendingBurns.get(reqIdHex);
-      if (burn) burn.state = 'refunded';
-      updateBurnSecretState(reqIdHex, 'refunded', { userSecret: userSecret });
-      res.json({ success: true, requestId: reqIdHex, txHash: tx.hash, blockNumber: receipt.blockNumber });
-    } catch (err) {
-      console.error(`[${CHAIN}][Burn] POST /burn/refund error:`, err);
-      res.status(500).json({ error: err.message, requestId: reqIdHex });
-    }
-  });
-
-  // Claim slashed collateral (requires the user's secret — only the user knows it;
-  // revealing it on-chain lets the LP sweep the shared XMR)
-  app.post(prefix + '/burn/slash', async (req, res) => {
-    const { requestId, userSecret } = req.body;
-    if (!requestId) return res.status(400).json({ error: 'requestId required' });
-    if (!userSecret) return res.status(400).json({ error: 'userSecret required (user\'s private spend key)' });
-
-    const reqIdHex = ethers.hexlify(requestId);
-
-    try {
-      console.log(`[${CHAIN}][Burn] Calling claimSlashedCollateral(${reqIdHex}, userSecret...)`);
-      const slashNonce = await getNextNonce();
-      const tx = await hubContract.claimSlashedCollateral(reqIdHex, userSecret, { nonce: slashNonce });
-      console.log(`[${CHAIN}][Burn] claimSlashedCollateral tx: ${tx.hash}`);
-      const receipt = await tx.wait();
-
-      const burn = pendingBurns.get(reqIdHex);
-      if (burn) burn.state = 'slashed';
-      updateBurnSecretState(reqIdHex, 'slashed', { userSecret: userSecret });
-
-      res.json({
-        success: true,
-        requestId: reqIdHex,
-        txHash: tx.hash,
-        blockNumber: receipt.blockNumber,
-      });
-    } catch (err) {
-      console.error(`[${CHAIN}][Burn] POST /burn/slash error:`, err);
-      res.status(500).json({ error: err.message, requestId: reqIdHex });
-    }
-  });
-
-  // Resolve a declined proposal (requires userSecret — the user's private spend key)
-  app.post(prefix + '/burn/resolve-declined', async (req, res) => {
-    const { requestId, userSecret } = req.body;
-    if (!requestId) return res.status(400).json({ error: 'requestId required' });
-    if (!userSecret) return res.status(400).json({ error: 'userSecret required (user\'s private spend key)' });
-
-    const reqIdHex = ethers.hexlify(requestId);
-
-    try {
-      console.log(`[${CHAIN}][Burn] Calling resolveDeclinedProposal(${reqIdHex}, userSecret...)`);
-      const resolveNonce = await getNextNonce();
-      const tx = await hubContract.resolveDeclinedProposal(reqIdHex, userSecret, { nonce: resolveNonce });
-      console.log(`[${CHAIN}][Burn] resolveDeclinedProposal tx: ${tx.hash}`);
-      const receipt = await tx.wait();
-
-      res.json({
-        success: true,
-        requestId: reqIdHex,
-        txHash: tx.hash,
-        blockNumber: receipt.blockNumber,
-      });
-    } catch (err) {
-      console.error(`[${CHAIN}][Burn] POST /burn/resolve-declined error:`, err);
-      res.status(500).json({ error: err.message, requestId: reqIdHex });
-    }
-  });
 }
 
 // ─── Startup Recovery ─────────────────────────────────────────────────────
@@ -1173,5 +1032,5 @@ async function startupRecoverBurns() {
 }
 
 
-return { attachEventListeners, registerRoutes, startupRecoverBurns, pendingBurns, handleBurnRequest };
+return { attachEventListeners, startupRecoverBurns, pendingBurns, handleBurnRequest };
 }

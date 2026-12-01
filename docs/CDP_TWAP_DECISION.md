@@ -1,27 +1,34 @@
 # CDP + TWAP vs. Oracle-Free Thresholds — Decision Doc
 
-> **Status: implemented directionally, 2026-11-28.** The Ethereum, BNB
-> Chain/QQQB, and Base/cbBTC contract stacks now implement the security-gated
-> endogenous market-risk version of this design: 2h/6h/24h TWAP samples gate
-> minting/liquidation, protocol co-LP liquidity is intentionally counted as
-> trusted endogenous depth rather than excluded, current active liquidity caps
-> stale time-weighted samples, and auctions remain the sole
-> collateral-execution price mechanism. This is an explicit circularity
-> tradeoff: co-LP is expected to be the main pool, so the implementation does
-> not pretend that depth is independent manipulation resistance. BNB/Base
-> deployment scripts require an explicit nonzero `ENDOGENOUS_MIN_LIQUIDITY`
-> unless floor-only operation is deliberately acknowledged, and derive an
-> anti-dust static fallback floor at 150% of the $420 initial XMR input
-> (or `XMR_INITIAL_PRICE_USD`) when `MIN_THRESHOLD` is not explicitly supplied.
-> EVM wsXMR tokens are CREATE2-deployed to a mined `0xB00F…` vanity address.
+> **Status: decision record; direction implemented in hardened form on EVM,
+> updated 2026-11-30.** The current EVM working tree implements the
+> security-gated endogenous market-risk version of this design: 2h/6h/24h TWAP
+> samples gate minting/liquidation, oracle confidence states and bootstrap debt
+> caps constrain fallback behavior, and auctions remain the sole
+> collateral-execution price mechanism. Base collateral is now **native USDC**,
+> not cbBTC.
 >
-> **Not yet implemented:** partial liquidation/partial auction bids; a
-> debt-proportional liquidity requirement (the activation floor is currently
-> static and must be chosen for expected maximum system debt); live-pool
-> maturation or production deployment; Solana parity. See
-> `ENDOGENOUS_CDP_BNB_BASE.md` for the BNB/Base chain write-up.
+> Important correction to the initial implementation description: the current
+> hardened design does **not** count all protocol co-LP as trusted endogenous
+> depth. Ordinary pool liquidity and instant-exit/concentrated co-LP receive
+> zero oracle-security credit. Only protocol-mediated full-range direct oracle
+> liquidity and oracle-eligible full-range co-LP — both with unbonding-delayed
+> exit — receive weighted credit;
+> co-LP is heavily discounted, capped relative to direct liquidity, and a
+> vault's own co-LP is excluded when judging that vault. Activation/security
+> requirements also scale with system and vault debt rather than relying only
+> on a static liquidity floor. See `ENDOGENOUS_ORACLE_HARDENING_SPEC.md` and
+> `ENDOGENOUS_CDP_BNB_BASE.md`.
 >
-> **Recommendation in one line:** go back to a CDP *shape* — a price
+> **Not yet implemented / not production-complete:** live-pool maturation or
+> production deployment; production-proven competitive auction liquidity;
+> complete Solana parity. EVM partial-debt bids are now implemented for
+> objectively triggered `FULL_ACTIVE` endogenous auctions, while fallback
+> bonded challenges remain whole-debt. Solana has an experimental endogenous port, but it is simpler
+> than the hardened EVM model and its beta runbook/invariant documents must be
+> read separately.
+>
+> **Recommendation in one line (at the time of the decision):** go back to a CDP *shape* — a price
 > decides when a vault may mint and when it may be liquidated — but
 > keep the Dutch auction to decide the seizure price. Do not let a
 > TWAP of our own pool set a seizure price, and do not stay on the
@@ -153,7 +160,7 @@ live-but-insolvent gap and makes "CR" mean what it says.
 | Base | 0.00052975 cbBTC | 0.08498728 | 0.08498729 | 0.00143548 cbBTC | 1 | 64 |
 | BNB | 0.0684 QQQB | 0.1098 | 0.1351 | 0.1737 QQQB | 2 | 64 |
 
-These balances are tiny and will change. The argument below does not
+These balances were the pre-redeployment cbBTC-era Base pool and the then-current BNB pool. They are kept as a dated structural observation, not as current deployment parameters. The argument below does not
 depend on their size; it depends on the structure they reveal.
 
 - **Manipulation costs about the in-range liquidity.** With
@@ -196,8 +203,9 @@ cheaply movable number directly transfer collateral.
 **Strengths.** §2.7, plus settlement prices are discovered with real
 money, and it is already built and tested.
 
-**Weaknesses.** Everything in §2.2–2.6, plus: whole-debt bids only; a
-24-hour auction; a kicker needs a bond and an off-chain price opinion;
+**Weaknesses at the time of the decision.** Everything in §2.2–2.6, plus:
+whole-debt bids only (since improved for objectively triggered endogenous
+auctions); a 24-hour auction; a kicker needs a bond and an off-chain price opinion;
 users are paid at the LP's own quote when an LP is slashed; and it is
 hard to explain — which is the complaint that prompted this doc.
 
@@ -342,11 +350,19 @@ fallback — C's floor-plus-kick path is one.
 - Test plan, including manipulation scenarios.
 - Redeploy and migration of the live BNB and Base vaults.
 
-## 10. Corrections owed in existing docs
+## 10. Documentation corrections
 
-- `ORACLE_FREE_MIGRATION_SPEC.md` §1 and `AUCTION_LIQUIDATION.md` §2:
-  remove Liquity redemptions as oracle-free precedent.
-- `ORACLE_FREE_MIGRATION_SPEC.md` "Drivers": the no-keyless-XMR-feed
-  claim is chain-specific (§8).
-- `README.md`: the threshold is described as "the vault's solvency
-  line"; it is a self-declared quote, not a solvency measure.
+The corrections originally owed here have now been applied:
+
+- `ORACLE_FREE_MIGRATION_SPEC.md` and `AUCTION_LIQUIDATION.md` carry
+  status/correction banners: Liquity redemptions are not oracle-free
+  precedent (Liquity uses Chainlink with Tellor fallback).
+- `ORACLE_FREE_MIGRATION_SPEC.md` qualifies the no-keyless-XMR-feed claim
+  as chain-specific; §8 above records the live Arbitrum counterexample.
+- `README.md`, `lp-server-js/README.md`, and `docs/sequenceDiagrams.md`
+  no longer describe the LP threshold as a solvency line; it is a
+  self-declared collateral-unit quote/floor.
+
+Keep this section as a correction record. If new stale claims are found,
+fix the target document and record the correction here rather than leaving
+both versions in circulation.

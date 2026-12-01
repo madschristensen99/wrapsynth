@@ -30,7 +30,7 @@ const CHAIN_ID = deployment.chainId || 100;
 
 const HUB_ABI = [
   'function setMintReady(bytes32 requestId) external',
-  'function getVault(address lpAddress) external view returns (tuple(address lpAddress, uint256 collateralShares, uint256 lockedCollateral, uint256 normalizedDebt, uint256 pendingDebt, uint256 thresholdSharesPerWsxmr, uint256 maxMintWsxmr, uint256 mintGriefingDeposit, uint16 mintFeeBps, uint16 burnRewardBps, uint256 liquidationNonce, uint256 mintNonce, uint256 minBurnAmount, bool active, uint256 deployedCollateral, uint256 deployedWsxmr, uint16 maxCoLPRangeBps, uint256 mintTimeoutBlocks, uint256 burnTimeoutBlocks, uint256 pendingMintCount))',
+  'function getVault(address lpAddress) external view returns (tuple(address lpAddress, uint256 collateralShares, uint256 lockedCollateral, uint256 normalizedDebt, uint256 pendingDebt, uint256 thresholdSharesPerWsxmr, uint256 maxMintWsxmr, uint256 mintGriefingDeposit, uint16 mintFeeBps, uint16 burnRewardBps, uint256 liquidationNonce, uint256 mintNonce, uint256 minBurnAmount, bool active, uint256 deployedCollateral, uint256 deployedWsxmr, uint16 maxCoLPRangeBps, uint256 mintTimeoutBlocks, uint256 burnTimeoutBlocks, uint256 pendingMintCount, uint256 maxDebtWsxmr, uint256 interLPPayableTotal, uint256 interLPReceivableTotal))',
 ];
 
 const provider = new ethers.JsonRpcProvider(RPC_URL, CHAIN_ID);

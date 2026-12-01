@@ -9,6 +9,13 @@ import "../contracts/facets/BurnFacet.sol";
 import "../contracts/facets/BurnSettlementFacet.sol";
 import "../contracts/facets/LiquidationAuctionFacet.sol";
 import "../contracts/facets/CoLPFacet.sol";
+import "../contracts/facets/OracleLPFacet.sol";
+import "../contracts/facets/VaultViewFacet.sol";
+import "../contracts/facets/MintViewFacet.sol";
+import "../contracts/facets/CoLPPositionFacet.sol";
+import "../contracts/facets/CoLPRequestFacet.sol";
+import "../contracts/facets/LiquidationBackstopFacet.sol";
+import "../contracts/facets/LiquidationKickFacet.sol";
 import "../contracts/wsXMR.sol";
 import "./VanityWsxmrDeployer.sol";
 import "../contracts/router/wsXMRLiquidityRouter.sol";
@@ -18,14 +25,17 @@ import "../contracts/BaseAddresses.sol";
 
 /**
  * @title DeployBase
- * @notice Deploys the endogenous-CDP WrapSynth stack on Base with cbBTC
+ * @notice Deploys the endogenous-CDP WrapSynth stack on Base with native USDC
  *         held raw as vault collateral.
  *
  * Security model:
  *   - No trusted third-party oracle is read by protocol execution.
  *   - Atomic mint/burn completion and refund paths are cryptographically enforced.
- *   - Collateral risk is gated by the deployment's own cbBTC/wsXMR Uniswap V3
- *     multi-window TWAP once time-weighted total liquidity is sufficient. Protocol co-LP depth is trusted/circular and counts toward activation.
+ *   - Collateral risk is gated by the deployment's own USDC/wsXMR Uniswap V3
+ *     multi-window TWAP once raw readability liquidity, oracle-security weight, recovery,
+ *     and maturity requirements pass. Circular instant-exit co-LP receives no oracle-security
+ *     credit; discounted full-range co-LP and externally funded direct oracle LP are the
+ *     bounded oracle-liquidity classes.
  *   - The TWAP never sets a collateral seizure price. It can only gate minting
  *     and trigger liquidation; Dutch auctions remain the execution-price
  *     discovery mechanism.
@@ -45,12 +55,12 @@ contract DeployBase is VanityWsxmrDeployer {
 
         // Deployment floors (normalized collateral units, 18-dec). A zero
         // MIN_THRESHOLD means derive an anti-dust floor at 150% of the deploy-time
-        // XMR/cbBTC ratio below. Set it explicitly for production parameter control.
+        // XMR/USD ratio below. Set it explicitly for production parameter control.
         uint256 minThreshold = vm.envOr("MIN_THRESHOLD", uint256(0));
         uint256 kickBondMin = vm.envOr("KICK_BOND_MIN", uint256(0));
 
         console.log("============================================================");
-        console.log("Starting Base Deployment (endogenous CDP, cbBTC collateral)");
+        console.log("Starting Base Deployment (endogenous CDP, USDC collateral)");
         console.log("============================================================");
         console.log("Deployer:", deployer);
         console.log("Balance:", deployer.balance / 1e18, "ETH");
@@ -61,18 +71,14 @@ contract DeployBase is VanityWsxmrDeployer {
         uint256 xmrPrice = vm.envOr("XMR_INITIAL_PRICE_USD", uint256(420)) * 1e18;
         console.log("XMR initial price input (pool init/static floor only):", xmrPrice / 1e18, "USD");
 
-        string[] memory inputs = new string[](3);
-        inputs[0] = "bash";
-        inputs[1] = "-c";
-        bytes memory res;
-        inputs[2] =
-            "curl -s 'https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd' | jq -r '.bitcoin.usd | floor | tostring'";
-        res = vm.ffi(inputs);
-        uint256 cbbtcPrice = vm.parseUint(_trim(string(res))) * 1e18;
-        console.log("Fetched cbBTC price (pool init/static floor only):", cbbtcPrice / 1e18, "USD");
+        // Native USDC is the deployment collateral and is treated as the USD
+        // quote asset for deploy-time initialization. No external collateral
+        // price fetch is needed; XMR_INITIAL_PRICE_USD remains a deploy-time input.
+        uint256 collateralPrice = 1e18;
+        console.log("USDC price input (pool init/static floor only):", collateralPrice / 1e18, "USD");
 
         if (minThreshold == 0) {
-            uint256 spotCollateralPerWsxmr = (xmrPrice * 1e18) / cbbtcPrice;
+            uint256 spotCollateralPerWsxmr = (xmrPrice * 1e18) / collateralPrice;
             minThreshold = (spotCollateralPerWsxmr * 150 + 99) / 100;
             console.log("MIN_THRESHOLD auto-derived at 150% of deploy-time spot:", minThreshold);
         } else {
@@ -83,7 +89,7 @@ contract DeployBase is VanityWsxmrDeployer {
             // Use roughly $50 of collateral as the absolute anti-spam bond floor.
             // The percentage bond dominates for meaningful vaults; this only
             // prevents dust-sized vaults from being griefed for free.
-            kickBondMin = (50e18 * 1e18) / cbbtcPrice;
+            kickBondMin = (50e18 * 1e18) / collateralPrice;
             console.log("KICK_BOND_MIN auto-derived at approximately 50 USD:", kickBondMin);
         } else {
             console.log("KICK_BOND_MIN explicitly configured:", kickBondMin);
@@ -128,6 +134,28 @@ contract DeployBase is VanityWsxmrDeployer {
 
         CoLPFacet coLPFacet = new CoLPFacet(address(wsxmr), VERIFIER, minThreshold, kickBondMin);
         console.log("CoLPFacet deployed to:", address(coLPFacet));
+
+        OracleLPFacet oracleLPFacet = new OracleLPFacet(address(wsxmr), VERIFIER, minThreshold, kickBondMin);
+        console.log("OracleLPFacet deployed to:", address(oracleLPFacet));
+
+        VaultViewFacet vaultViewFacet = new VaultViewFacet(address(wsxmr), VERIFIER, minThreshold, kickBondMin);
+        console.log("VaultViewFacet deployed to:", address(vaultViewFacet));
+
+        MintViewFacet mintViewFacet = new MintViewFacet(address(wsxmr), VERIFIER, minThreshold, kickBondMin);
+        console.log("MintViewFacet deployed to:", address(mintViewFacet));
+
+        CoLPPositionFacet coLPPositionFacet = new CoLPPositionFacet(address(wsxmr), VERIFIER, minThreshold, kickBondMin);
+        console.log("CoLPPositionFacet deployed to:", address(coLPPositionFacet));
+
+        CoLPRequestFacet coLPRequestFacet = new CoLPRequestFacet(address(wsxmr), VERIFIER, minThreshold, kickBondMin);
+        console.log("CoLPRequestFacet deployed to:", address(coLPRequestFacet));
+
+        LiquidationBackstopFacet liquidationBackstopFacet =
+            new LiquidationBackstopFacet(address(wsxmr), VERIFIER, minThreshold, kickBondMin);
+        console.log("LiquidationBackstopFacet deployed to:", address(liquidationBackstopFacet));
+
+        LiquidationKickFacet liquidationKickFacet = new LiquidationKickFacet(address(wsxmr), VERIFIER, minThreshold, kickBondMin);
+        console.log("LiquidationKickFacet deployed to:", address(liquidationKickFacet));
         console.log("");
 
         console.log("============================================================");
@@ -141,6 +169,13 @@ contract DeployBase is VanityWsxmrDeployer {
             address(coLPFacet)
         );
         hub.addFacet(address(burnSettlementFacet));
+        hub.addFacet(address(oracleLPFacet));
+        hub.addFacet(address(vaultViewFacet));
+        hub.addFacet(address(mintViewFacet));
+        hub.addFacet(address(coLPPositionFacet));
+        hub.addFacet(address(coLPRequestFacet));
+        hub.addFacet(address(liquidationBackstopFacet));
+        hub.addFacet(address(liquidationKickFacet));
         console.log("All facets registered");
         console.log("");
 
@@ -150,22 +185,22 @@ contract DeployBase is VanityWsxmrDeployer {
         wsxmr.setHub(address(hub));
         console.log("Hub set as wsXMR minter");
 
-        // Collateral is raw cbBTC — no share adapter, no yield layer.
-        // collateralScale is derived from the token's decimals (8 → 1e10).
-        hub.setExternalAddresses(BaseAddresses.CBBTC);
-        console.log("External addresses set (raw cbBTC)");
+        // Collateral is raw native USDC — no share adapter, no yield layer.
+        // collateralScale is derived from the token's decimals (6 → 1e12).
+        hub.setExternalAddresses(BaseAddresses.USDC);
+        console.log("External addresses set (raw USDC)");
         console.log("");
 
         console.log("============================================================");
-        console.log("STEP 6: Creating/Checking wsXMR/cbBTC Uniswap V3 Pool");
+        console.log("STEP 6: Creating/Checking wsXMR/USDC Uniswap V3 Pool");
         console.log("============================================================");
-        address token0 = BaseAddresses.CBBTC < address(wsxmr) ? BaseAddresses.CBBTC : address(wsxmr);
-        address token1 = BaseAddresses.CBBTC < address(wsxmr) ? address(wsxmr) : BaseAddresses.CBBTC;
+        address token0 = BaseAddresses.USDC < address(wsxmr) ? BaseAddresses.USDC : address(wsxmr);
+        address token1 = BaseAddresses.USDC < address(wsxmr) ? address(wsxmr) : BaseAddresses.USDC;
         address pool =
             IUniswapV3Factory(BaseAddresses.UNI_V3_FACTORY).getPool(token0, token1, BaseAddresses.WSXMR_POOL_FEE);
 
         if (pool == address(0)) {
-            console.log("Creating Uniswap V3 pool (fee 500)...");
+            console.log("Creating Uniswap V3 pool (fee 3000)...");
             pool = IUniswapV3Factory(BaseAddresses.UNI_V3_FACTORY)
                 .createPool(token0, token1, BaseAddresses.WSXMR_POOL_FEE);
             console.log("Pool created:", pool);
@@ -180,7 +215,7 @@ contract DeployBase is VanityWsxmrDeployer {
         wsXMRLiquidityRouter router = new wsXMRLiquidityRouter(
             address(hub),
             BaseAddresses.UNI_V3_POSITION_MANAGER,
-            BaseAddresses.CBBTC, // router's "sDAI" quote token is cbBTC on Base
+            BaseAddresses.USDC, // router's quote token is native USDC on Base
             address(wsxmr),
             pool
         );
@@ -200,8 +235,8 @@ contract DeployBase is VanityWsxmrDeployer {
             uint160 sqrtPriceX96 = abi.decode(data, (uint160));
             if (sqrtPriceX96 == 0) {
                 console.log("Initializing pool at initial price inputs...");
-                bool cbbtcIsToken0 = BaseAddresses.CBBTC < address(wsxmr);
-                uint160 targetSqrtPriceX96 = _priceToSqrtPriceX96(xmrPrice, cbbtcPrice, cbbtcIsToken0);
+                bool usdcIsToken0 = BaseAddresses.USDC < address(wsxmr);
+                uint160 targetSqrtPriceX96 = _priceToSqrtPriceX96(xmrPrice, collateralPrice, usdcIsToken0);
                 (bool ok,) = pool.call(abi.encodeWithSignature("initialize(uint160)", targetSqrtPriceX96));
                 require(ok, "Pool initialization failed");
                 console.log("Pool initialized");
@@ -221,22 +256,49 @@ contract DeployBase is VanityWsxmrDeployer {
         require(endogenousMinLiquidity > 0 || allowEndogenousDisabled, "ENDOGENOUS_MIN_LIQUIDITY required");
         hub.setEndogenousRiskConfig(pool, endogenousMinLiquidity);
         uint256 endogenousMinDepthValue = vm.envOr("ENDOGENOUS_MIN_DEPTH_VALUE", uint256(0));
+        bool allowEndogenousZeroDepth = vm.envOr("ALLOW_ENDOGENOUS_ZERO_DEPTH", false);
+        require(
+            endogenousMinLiquidity == 0 || endogenousMinDepthValue > 0 || allowEndogenousZeroDepth,
+            "ENDOGENOUS_MIN_DEPTH_VALUE required"
+        );
         if (endogenousMinDepthValue > 0) {
             hub.setEndogenousMinDepthValue(endogenousMinDepthValue);
             console.log("Endogenous minimum depth value:", endogenousMinDepthValue);
         }
+        uint256 bootstrapGlobalDebtCap = vm.envOr("BOOTSTRAP_GLOBAL_DEBT_CAP", uint256(0));
+        uint256 bootstrapVaultDebtCap = vm.envOr("BOOTSTRAP_VAULT_DEBT_CAP", uint256(0));
+        bool allowBootstrapMintingDisabled = vm.envOr("ALLOW_BOOTSTRAP_MINTING_DISABLED", false);
+        require(
+            (bootstrapGlobalDebtCap > 0 && bootstrapVaultDebtCap > 0) || allowBootstrapMintingDisabled,
+            "bootstrap debt caps required"
+        );
+        require(
+            (bootstrapGlobalDebtCap == 0) == (bootstrapVaultDebtCap == 0),
+            "bootstrap caps must both be zero or both nonzero"
+        );
+        hub.setBootstrapDebtCaps(bootstrapGlobalDebtCap, bootstrapVaultDebtCap);
+        console.log("Bootstrap global debt cap:", bootstrapGlobalDebtCap);
+        console.log("Bootstrap vault debt cap:", bootstrapVaultDebtCap);
         console.log("Endogenous risk pool configured:", pool);
         console.log("Endogenous minimum liquidity:", endogenousMinLiquidity);
         console.log("");
 
         console.log("============================================================");
-        console.log("STEP 9: Locking Deployer Powers (IRREVERSIBLE)");
+        console.log("STEP 9: Locking Deployer Powers (IRREVERSIBLE unless skipped)");
         console.log("============================================================");
-        wsxmr.lockHub();
-        hub.lockDeployer();
+        // Mainnet production deployments should leave this unset/false. For an
+        // iterative beta, SKIP_FINAL_LOCK=true deliberately preserves deployer
+        // patching/tuning powers; that trust tradeoff must be disclosed to users.
+        bool skipFinalLock = vm.envOr("SKIP_FINAL_LOCK", false);
+        if (skipFinalLock) {
+            console.log("SKIP_FINAL_LOCK=true - deployer powers intentionally left unlocked for beta");
+        } else {
+            wsxmr.lockHub();
+            hub.lockDeployer();
+            console.log("Deployer powers permanently locked.");
+        }
         console.log("wsXMR.hubLocked():", wsxmr.hubLocked());
         console.log("wsXmrHub.deployerOperationsLocked():", hub.deployerOperationsLocked());
-        console.log("Deployer powers permanently locked.");
         console.log("");
 
         vm.stopBroadcast();
@@ -259,35 +321,44 @@ contract DeployBase is VanityWsxmrDeployer {
         console.log("  BurnSettlementFacet: ", address(burnSettlementFacet));
         console.log("  LiquidationAuction:", address(liquidationAuctionFacet));
         console.log("  CoLPFacet:        ", address(coLPFacet));
+        console.log("  OracleLPFacet:    ", address(oracleLPFacet));
+        console.log("  VaultViewFacet:   ", address(vaultViewFacet));
+        console.log("  MintViewFacet:    ", address(mintViewFacet));
+        console.log("  CoLPPositionFacet:", address(coLPPositionFacet));
+        console.log("  CoLPRequestFacet: ", address(coLPRequestFacet));
+        console.log("  LiquidationBackstop:", address(liquidationBackstopFacet));
+        console.log("  LiquidationKick:  ", address(liquidationKickFacet));
         console.log("");
         console.log("External Contracts:");
-        console.log("  cbBTC:            ", BaseAddresses.CBBTC);
-        console.log("  wsXMR/cbBTC pool: ", pool);
+        console.log("  USDC:             ", BaseAddresses.USDC);
+        console.log("  wsXMR/USDC pool:  ", pool);
         console.log("============================================================");
         console.log("");
         console.log("Next steps:");
         console.log("1. Verify contracts on BaseScan");
         console.log("2. Update frontend configuration with deployment.base.json");
         console.log("3. Configure LP server with deployed addresses");
-        console.log("4. Seed external wsXMR/cbBTC liquidity and monitor endogenous activation");
+        console.log("4. Seed external wsXMR/USDC liquidity and monitor endogenous activation");
     }
 
-    /// @dev sqrtPriceX96 for token1/token0 where the pair is cbBTC/wsXMR.
-    ///      Both tokens are 8-decimal so the raw price ratio equals the
-    ///      whole-token ratio: 1 wsXMR = xmrPrice/cbbtcPrice cbBTC.
-    function _priceToSqrtPriceX96(uint256 xmrPrice, uint256 cbbtcPrice, bool cbbtcIsToken0)
+    /// @dev sqrtPriceX96 for token1/token0 where the pair is USDC/wsXMR.
+    ///      USDC has 6 decimals and wsXMR has 8, so raw-unit prices differ from
+    ///      whole-token prices by sqrt(10^(8-6)) = 10.
+    function _priceToSqrtPriceX96(uint256 xmrPrice, uint256 collateralPrice, bool usdcIsToken0)
         internal
         pure
         returns (uint160)
     {
         uint256 sqrtXmrPrice = _sqrt(xmrPrice);
-        uint256 sqrtCbbtcPrice = _sqrt(cbbtcPrice);
+        uint256 sqrtCollateralPrice = _sqrt(collateralPrice);
         uint256 sqrtPriceX96;
 
-        if (cbbtcIsToken0) {
-            sqrtPriceX96 = (sqrtCbbtcPrice * (1 << 96)) / sqrtXmrPrice;
+        if (usdcIsToken0) {
+            // token1/token0 = raw wsXMR per raw USDC = 100 × collateralPrice/xmrPrice.
+            sqrtPriceX96 = (sqrtCollateralPrice * 10 * (1 << 96)) / sqrtXmrPrice;
         } else {
-            sqrtPriceX96 = (sqrtXmrPrice * (1 << 96)) / sqrtCbbtcPrice;
+            // token1/token0 = raw USDC per raw wsXMR = xmrPrice/(100 × collateralPrice).
+            sqrtPriceX96 = (sqrtXmrPrice * (1 << 96)) / (sqrtCollateralPrice * 10);
         }
 
         return uint160(sqrtPriceX96);
@@ -300,18 +371,5 @@ contract DeployBase is VanityWsxmrDeployer {
             y = z;
             z = (x / z + z) / 2;
         }
-    }
-
-    function _trim(string memory s) internal pure returns (string memory) {
-        bytes memory sb = bytes(s);
-        uint256 end = sb.length;
-        while (end > 0 && (sb[end - 1] == "\n" || sb[end - 1] == "\r" || sb[end - 1] == " ")) {
-            end--;
-        }
-        bytes memory out = new bytes(end);
-        for (uint256 i = 0; i < end; i++) {
-            out[i] = sb[i];
-        }
-        return string(out);
     }
 }

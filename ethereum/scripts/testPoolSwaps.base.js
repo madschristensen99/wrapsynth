@@ -1,14 +1,12 @@
 #!/usr/bin/env node
 /**
- * Test swaps on the live wsXMR/cbBTC Uniswap V3 pool (Base).
+ * Test swaps on the live wsXMR/USDC Uniswap V3 pool (Base).
  * Routes through Uniswap SwapRouter02 — the same path real users take.
  */
 
 require('dotenv').config({ path: require('path').join(__dirname, '../../.env') });
 const { ethers } = require('ethers');
-const { WSXMR_ADDRESS, QQQB_ADDRESS, POOL_ADDRESS, UNI_SWAP_ROUTER, RPC_URL, EXPLORER } = require('./deploymentConfig.base');
-
-const POOL_FEE = 500;
+const { WSXMR_ADDRESS, COLLATERAL_ADDRESS, POOL_ADDRESS, UNI_SWAP_ROUTER, POOL_FEE, RPC_URL, EXPLORER } = require('./deploymentConfig.base');
 
 async function main() {
     if (!process.env.PRIVATE_KEY) {
@@ -41,7 +39,7 @@ async function main() {
     ];
 
     const pool = new ethers.Contract(POOL_ADDRESS, poolAbi, provider);
-    const cbbtc = new ethers.Contract(QQQB_ADDRESS, erc20Abi, wallet);
+    const usdc = new ethers.Contract(COLLATERAL_ADDRESS, erc20Abi, wallet);
     const wsxmr = new ethers.Contract(WSXMR_ADDRESS, erc20Abi, wallet);
     const router = new ethers.Contract(UNI_SWAP_ROUTER, routerAbi, wallet);
 
@@ -58,10 +56,10 @@ async function main() {
     console.log('');
 
     const wsxmrBal = await wsxmr.balanceOf(wallet.address);
-    const cbbtcBal = await cbbtc.balanceOf(wallet.address);
+    const usdcBal = await usdc.balanceOf(wallet.address);
     const wsxmrDec = await wsxmr.decimals();
-    const cbbtcDec = await cbbtc.decimals();
-    console.log('Wallet:  wsXMR', ethers.utils.formatUnits(wsxmrBal, wsxmrDec), '| cbBTC', ethers.utils.formatUnits(cbbtcBal, cbbtcDec));
+    const usdcDec = await usdc.decimals();
+    console.log('Wallet:  wsXMR', ethers.utils.formatUnits(wsxmrBal, wsxmrDec), '| USDC', ethers.utils.formatUnits(usdcBal, usdcDec));
     console.log('');
 
     const MIN_LIQ = ethers.BigNumber.from('1000000');
@@ -69,19 +67,19 @@ async function main() {
         console.log('WARNING: pool liquidity is very low — swaps will move price heavily or revert.\n');
     }
 
-    // --- Swap 1: wsXMR -> cbBTC ---
+    // --- Swap 1: wsXMR -> USDC ---
     if (wsxmrBal.gt(1000)) {
         const amountIn = ethers.BigNumber.from('1000'); // 0.00001 wsXMR
-        console.log('Swap 1: wsXMR -> cbBTC, amount in:', ethers.utils.formatUnits(amountIn, wsxmrDec));
+        console.log('Swap 1: wsXMR -> USDC, amount in:', ethers.utils.formatUnits(amountIn, wsxmrDec));
         const allowance = await wsxmr.allowance(wallet.address, UNI_SWAP_ROUTER);
         if (allowance.lt(amountIn)) {
             await (await wsxmr.approve(UNI_SWAP_ROUTER, ethers.constants.MaxUint256)).wait();
             console.log('  Approved router for wsXMR');
         }
-        const cbbtcBefore = await cbbtc.balanceOf(wallet.address);
+        const usdcBefore = await usdc.balanceOf(wallet.address);
         const tx = await router.exactInputSingle({
             tokenIn: WSXMR_ADDRESS,
-            tokenOut: QQQB_ADDRESS,
+            tokenOut: COLLATERAL_ADDRESS,
             fee: POOL_FEE,
             recipient: wallet.address,
             amountIn,
@@ -89,32 +87,32 @@ async function main() {
             sqrtPriceLimitX96: 0
         }, { gasLimit: 1200000 });
         await tx.wait();
-        const cbbtcAfter = await cbbtc.balanceOf(wallet.address);
+        const usdcAfter = await usdc.balanceOf(wallet.address);
         console.log('  TX:', tx.hash);
         console.log('  ' + EXPLORER + '/tx/' + tx.hash);
-        console.log('  cbBTC received:', ethers.utils.formatUnits(cbbtcAfter.sub(cbbtcBefore), cbbtcDec));
+        console.log('  USDC received:', ethers.utils.formatUnits(usdcAfter.sub(usdcBefore), usdcDec));
         console.log('');
     } else {
         console.log('Skip swap 1: not enough wsXMR\n');
     }
 
-    // --- Swap 2: cbBTC -> wsXMR ---
-    const cbbtcBal2 = await cbbtc.balanceOf(wallet.address);
-    const cbbtcIn = ethers.utils.parseUnits('0.000005', cbbtcDec); // ~$0.40 cbBTC
-    if (cbbtcBal2.gte(cbbtcIn)) {
-        console.log('Swap 2: cbBTC -> wsXMR, amount in:', ethers.utils.formatUnits(cbbtcIn, cbbtcDec));
-        const allowance = await cbbtc.allowance(wallet.address, UNI_SWAP_ROUTER);
-        if (allowance.lt(cbbtcIn)) {
-            await (await cbbtc.approve(UNI_SWAP_ROUTER, ethers.constants.MaxUint256)).wait();
-            console.log('  Approved router for cbBTC');
+    // --- Swap 2: USDC -> wsXMR ---
+    const usdcBal2 = await usdc.balanceOf(wallet.address);
+    const usdcIn = ethers.utils.parseUnits('0.4', usdcDec); // $0.40 USDC
+    if (usdcBal2.gte(usdcIn)) {
+        console.log('Swap 2: USDC -> wsXMR, amount in:', ethers.utils.formatUnits(usdcIn, usdcDec));
+        const allowance = await usdc.allowance(wallet.address, UNI_SWAP_ROUTER);
+        if (allowance.lt(usdcIn)) {
+            await (await usdc.approve(UNI_SWAP_ROUTER, ethers.constants.MaxUint256)).wait();
+            console.log('  Approved router for USDC');
         }
         const wsxmrBefore = await wsxmr.balanceOf(wallet.address);
         const tx = await router.exactInputSingle({
-            tokenIn: QQQB_ADDRESS,
+            tokenIn: COLLATERAL_ADDRESS,
             tokenOut: WSXMR_ADDRESS,
             fee: POOL_FEE,
             recipient: wallet.address,
-            amountIn: cbbtcIn,
+            amountIn: usdcIn,
             amountOutMinimum: 0,
             sqrtPriceLimitX96: 0
         }, { gasLimit: 1200000 });
@@ -125,7 +123,7 @@ async function main() {
         console.log('  wsXMR received:', ethers.utils.formatUnits(wsxmrAfter.sub(wsxmrBefore), wsxmrDec));
         console.log('');
     } else {
-        console.log('Skip swap 2: not enough cbBTC\n');
+        console.log('Skip swap 2: not enough USDC\n');
     }
 
     console.log('Pool swap test complete');

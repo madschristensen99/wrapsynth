@@ -43,9 +43,9 @@ library BaseAddresses {
 
     // ========== PROTOCOL PARAMS ==========
 
-    /// @notice UniV3 fee tier for the wsXMR/cbBTC co-LP pool (0.05%, spacing 10)
-    uint24 public constant WSXMR_POOL_FEE = 500;
-    int24 public constant WSXMR_TICK_SPACING = 10;
+    /// @notice UniV3 fee tier for the wsXMR/USDC co-LP pool (0.3%, spacing 60)
+    uint24 public constant WSXMR_POOL_FEE = 3000;
+    int24 public constant WSXMR_TICK_SPACING = 60;
 
     /// @notice TWAP window for the collateral price (30 minutes)
     uint32 public constant COLLATERAL_TWAP_WINDOW = 1800;

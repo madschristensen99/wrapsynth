@@ -11,11 +11,13 @@ import {CoLPFacet} from "../contracts/facets/CoLPFacet.sol";
 import {wsXmrStorage} from "../contracts/core/wsXmrStorage.sol";
 import {Ed25519} from "../contracts/Ed25519.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {stdStorage, StdStorage} from "forge-std/StdStorage.sol";
 
 /// @notice Tests the security-gated endogenous market-risk engine.
 /// @dev The mock pool exposes independent multi-window TWAP/liquidity samples so
 ///      manipulation asymmetry can be tested without aging a real pool.
 contract EthereumEndogenousRiskTest is EthereumMockTestBase {
+    using stdStorage for StdStorage;
     MockEndogenousPool internal riskPool;
 
     uint32 internal SHORT;
@@ -50,9 +52,25 @@ contract EthereumEndogenousRiskTest is EthereumMockTestBase {
         riskPool.setSample(LONG, tick, liquidity);
     }
 
+    function _seedOracleSecurityCheckpoints() internal {
+        // Endogenous-confidence unit tests isolate current-window/security behavior.
+        // Recovery/maturity continuity is tested separately; seed aged checkpoints here
+        // so these tests do not need to warp hours or invalidate atomic-flow deadlines.
+        stdstore.target(address(hub)).sig("mintRecoveryStartedAt()")
+            .checked_write(block.timestamp - hub.MINT_RECOVERY_SECONDS() - 1);
+        stdstore.target(address(hub)).sig("fullRecoveryStartedAt()")
+            .checked_write(block.timestamp - hub.FULL_RECOVERY_SECONDS() - 1);
+        stdstore.target(address(hub)).sig("oracleSecuritySince()")
+            .checked_write(block.timestamp - hub.FULL_MATURITY_SECONDS() - 1);
+    }
+
     function _activate(int24 tick, uint128 liquidity, uint256 minLiquidity) internal {
         _setAllSamples(tick, liquidity);
         hub.setEndogenousRiskConfig(address(riskPool), minLiquidity);
+        // Seed oracle-eligible direct liquidity so these pool-manipulation tests
+        // exercise confidence behavior independently from bootstrap capital availability.
+        stdstore.target(address(hub)).sig("directOracleLiquidityTotal()").checked_write(uint256(1e16));
+        _seedOracleSecurityCheckpoints();
     }
 
     function _getUserMintRequests(address u) internal returns (bytes32[] memory) {
@@ -152,8 +170,11 @@ contract EthereumEndogenousRiskTest is EthereumMockTestBase {
         riskPool.setSample(MEDIUM, baseTick, 1000);
         riskPool.setSample(LONG, baseTick, 1000);
         hub.setEndogenousRiskConfig(address(riskPool), 1000);
+        stdstore.target(address(hub)).sig("directOracleLiquidityTotal()").checked_write(uint256(1e16));
+        _seedOracleSecurityCheckpoints();
 
         assertFalse(hub.isVaultLiquidatable(lp), "short-window pump must not liquidate");
+        hub.pokeOracleSecurity(); // keeper checkpoint records the degraded interruption
 
         (bool ok,) = address(hub).call(abi.encodeWithSelector(LiquidationAuctionFacet.kick.selector, lp));
         assertFalse(ok, "kick must revert when only the short window is manipulated");
@@ -161,7 +182,9 @@ contract EthereumEndogenousRiskTest is EthereumMockTestBase {
         // Once the price is sustained across every window, the same vault is
         // objectively below market-priced liquidation coverage and may be kicked.
         _setAllSamples(highTick, 1000);
-        assertTrue(hub.isVaultLiquidatable(lp), "sustained price move should liquidate");
+        assertFalse(hub.isVaultLiquidatable(lp), "recovery checkpoints must reset after the manipulated interruption");
+        _seedOracleSecurityCheckpoints();
+        assertTrue(hub.isVaultLiquidatable(lp), "sustained price move should liquidate after recovery evidence");
         _kickVault(makeAddr("kicker"), lp);
     }
 
@@ -179,7 +202,7 @@ contract EthereumEndogenousRiskTest is EthereumMockTestBase {
         assertGt(risk.mintThreshold, baseMintThreshold, "mint side must use the conservative highest window");
     }
 
-    function test_ProtocolCoLPLiquidityCountsTowardActivation() public {
+    function test_ConcentratedCoLPLiquidityDoesNotActivateOracle() public {
         _lpVaultWithCollateral(lp, 4 ether);
         _completeOneWsxmrMint(lp, user);
         _initializePool();
@@ -188,20 +211,21 @@ contract EthereumEndogenousRiskTest is EthereumMockTestBase {
         uint256 collateralLeg = 0.39 ether;
         vm.prank(user);
         wsxmr.approve(address(hub), coLpWsxmr);
-        vm.prank(user);
-        uint256 tokenId = CoLPFacet(address(hub)).userOpenCoLP(lp, coLpWsxmr, collateralLeg, block.timestamp + 1 hours);
+        uint256 tokenId = _openUserCoLP(coLpWsxmr, collateralLeg, block.timestamp + 1 hours);
 
         uint256 trackedLiquidity = hub.protocolCoLPLiquidity();
-        assertGt(trackedLiquidity, 0, "co-LP position must be tracked as trusted endogenous liquidity");
+        assertGt(trackedLiquidity, 0, "co-LP position must still be tracked for transparency");
 
-        // Model a pool whose entire measured depth is the co-LP position. Under
-        // the explicit trusted-co-LP model this is sufficient for activation.
+        // Concentrated instant-exit co-LP remains useful market-making capital, but
+        // it receives zero oracle-security credit. Even when it accounts for the
+        // pool's entire raw measured depth, it must not activate the oracle alone.
         int24 tick = _oneToOneTick();
         uint128 coLpLiquidity = uint128(trackedLiquidity);
         _activate(tick, coLpLiquidity, coLpLiquidity);
+        stdstore.target(address(hub)).sig("directOracleLiquidityTotal()").checked_write(uint256(0));
         wsXmrStorage.EndogenousRisk memory risk = hub.getEndogenousRisk();
-        assertTrue(risk.active, "trusted co-LP liquidity must count toward activation");
-        assertEq(risk.harmonicLiquidity, trackedLiquidity, "reported liquidity must not subtract co-LP");
+        assertFalse(risk.active, "instant-exit concentrated co-LP must not activate the oracle");
+        assertEq(risk.harmonicLiquidity, trackedLiquidity, "raw reported liquidity must not subtract co-LP");
 
         vm.prank(user);
         CoLPFacet(address(hub)).unwindCoLP(tokenId, block.timestamp + 1 hours);
@@ -261,7 +285,7 @@ contract EthereumEndogenousRiskTest is EthereumMockTestBase {
         (uint256 bpx, uint256 bpy) = Ed25519.scalarMultBase(uint256(burnSecret));
         bytes32 burnHash = keccak256(abi.encodePacked(bpx, bpy));
         vm.prank(lp);
-        IBurnFacet(address(hub)).proposeHash(burnId, burnHash, bytes32(uint256(0x1111)), bytes32(uint256(0x2222)));
+        IBurnFacet(address(hub)).proposeHash(burnId, burnHash, bytes32(Ed25519.compressPoint(bpx, bpy)), bytes32(uint256(0x2222)));
         vm.prank(user);
         IBurnFacet(address(hub)).confirmMoneroLock(burnId);
 

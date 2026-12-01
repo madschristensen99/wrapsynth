@@ -331,15 +331,12 @@ contract ConcurrencyDebtInvariantTestBase is BaseMockTestBase {
 
     // ========== Issue #68: claimSlashedCollateral uncapped debt reduction ==========
 
-    /// @notice Two committed burns can oversubscribe a vault's debt — requestBurn
-    ///         checks each burn against vaultActualDebt individually and reserves
-    ///         no debt, so B1+B2 > normalizedDebt is reachable. After B1 settles,
-    ///         B2's normalizedBurnAmount exceeds the remaining normalizedDebt;
-    ///         claimSlashedCollateral must cap (like _settleBurn/forceSettleBurn),
-    ///         not underflow-revert and lock the defaulted user's par collateral.
-    function test_ClaimSlashed_OversubscribedBurns_DoesNotRevert() public {
+    /// @notice Aggregate in-flight burns are bounded by issuer debt. Two 75%
+    ///         burns cannot both be opened against the same vault; the second
+    ///         request fails before collateral is locked or wsXMR is escrowed.
+    function test_RequestBurn_OversubscribedBurnsRevert() public {
         // lp vault debt: 2,000,000 wsXMR. The second mint on lp2 only exists to
-        // give `user` enough wsXMR to oversubscribe the lp vault's debt.
+        // give `user` enough wsXMR to attempt oversubscribing the lp vault's debt.
         _mintForUser(user, lp);
         _mintForUser(user, lp2);
 
@@ -347,36 +344,15 @@ contract ConcurrencyDebtInvariantTestBase is BaseMockTestBase {
         uint256 burnAmount = (vaultDebt * 3) / 4; // each burn = 75% of vault debt
 
         bytes32 burnId1 = _requestBurn(user, lp, burnAmount);
-        bytes32 burnId2 = _requestBurn(user, lp, burnAmount);
+        assertTrue(burnId1 != bytes32(0), "first 75% burn should be accepted");
 
-        _proposeHash(lp, burnId1);
-        _proposeHash(lp, burnId2);
-
+        (uint256 upkx, uint256 upky) = Ed25519.scalarMultBase(uint256(TEST_USER_SECRET));
+        bytes32 userPubKey = bytes32(Ed25519.compressPoint(upkx, upky));
         vm.startPrank(user);
-        IBurnFacet(address(hub)).confirmMoneroLock(burnId1);
-        IBurnFacet(address(hub)).confirmMoneroLock(burnId2);
-
-        // LP finalizes the first burn — vault debt drops to ~25% of original,
-        // below the second burn's wsxmrAmount.
-        IBurnFacet(address(hub)).finalizeBurn(burnId1, bytes32(uint256(0xcafebabe)));
+        wsxmr.approve(address(hub), burnAmount);
+        vm.expectRevert(IErrors.BurnExceedsVaultDebt.selector);
+        IBurnFacet(address(hub)).requestBurn(burnAmount, lp, user, bytes32(uint256(1)), userPubKey, bytes32(uint256(3)));
         vm.stopPrank();
-
-        assertLt(_getVaultNormalizedDebt(lp), burnAmount, "Remaining debt must be below the second burn");
-
-        // LP defaults on the second burn — deadline + finalize grace lapse.
-        vm.warp(block.timestamp + 7200 + 600 + 1);
-
-        vm.prank(user);
-        IBurnFacet(address(hub)).claimSlashedCollateral(burnId2, TEST_USER_SECRET);
-
-        wsXmrStorage.BurnRequest memory req = _getBurnRequest(burnId2);
-        assertEq(uint8(req.status), uint8(wsXmrStorage.BurnStatus.SLASHED), "Burn must be SLASHED");
-        assertEq(_getVaultNormalizedDebt(lp), 0, "Capped reduction must zero remaining vault debt");
-        assertGt(
-            wsXmrStorage(address(hub)).pendingReturns(user, address(stata)),
-            0,
-            "User must receive par collateral"
-        );
     }
 
     /// @notice A full repayDebt zeroes normalizedDebt while a committed burn is in
@@ -524,7 +500,7 @@ contract ConcurrencyDebtInvariantTestBase is BaseMockTestBase {
         vm.prank(_lp);
         IBurnFacet(address(hub)).proposeHash(
             burnId, secretHash,
-            bytes32(uint256(0x1111111111111111111111111111111111111111111111111111111111111111)),
+            bytes32(Ed25519.compressPoint(px, py)),
             bytes32(uint256(0x2222222222222222222222222222222222222222222222222222222222222222))
         );
     }

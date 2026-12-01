@@ -27,8 +27,8 @@ const COLP_EVENT_TOPICS = COLP_EVENT_ABI.map(item => toEventSelector(item));
 // The hub keeps this index in sync on open/unwind/rebalance, so reading the
 // array via eth_getStorageAt enumerates a user's live positions exactly — no
 // block-window event scan required. Verified against the deployed hub's
-// storage layout (slot 43). Sanity-bound the length before trusting it.
-const USER_POSITIONS_SLOT = 43n;
+// storage layout (slot 32). Sanity-bound the length before trusting it.
+const USER_POSITIONS_SLOT = 32n;
 const MAX_POSITIONS_ENUM = 500;
 
 export class CoLPFlow {
@@ -70,29 +70,14 @@ export class CoLPFlow {
      * @param {number} deadline - Unix timestamp deadline
      * @returns {Promise<Object>} transaction receipt with tokenId
      */
-    /**
-     * Negotiated collateral leg for a co-LP open. Endogenous-market priced: the vault's
-     * declared threshold IS the rate — collateralNorm = wsxmr × threshold/1e8,
-     * converted back to raw token units. The caller may pass its own
-     * collateralAmountRaw to override.
-     */
-    async negotiatedCollateral(lpVault, wsxmrAtomic, chain) {
-        const vault = await this.getVault(lpVault);
-        const norm = wsxmrAtomic * vault.thresholdSharesPerWsxmr / BigInt(1e8);
-        const scale = BigInt(chain?.collateral.collateralScale || '1');
-        return norm / scale; // raw collateral units
+    async cancelCoLPRequest(requestId) {
+        return await writeHub('cancelCoLPRequest', [requestId]);
     }
 
     async userOpenCoLP(lpVault, wsxmrAmount, deadline, onStep, collateralAmountRaw = null) {
         const step = typeof onStep === 'function' ? onStep : () => {};
-        const chain = getActiveChain();
         const amount = parseUnits(wsxmrAmount, DECIMALS.wsXMR);
-
-        // The collateral leg is negotiated terms, not an oracle match —
-        // default to the vault's threshold par (collateral per wsXMR).
-        if (collateralAmountRaw === null) {
-            collateralAmountRaw = await this.negotiatedCollateral(lpVault, amount, chain);
-        }
+        const caller = (this.userAddress || getUserAddress() || '').toLowerCase();
 
         // Run pre-flight diagnostics
         step('Step 1 of 3: Checking vault capacity, balance and allowance…');
@@ -109,18 +94,64 @@ export class CoLPFlow {
             step('Step 1 of 3: wsXMR spend approved ✓');
         }
 
-        // userOpenCoLP mints a UniV3 NFT — needs high gas limit
-        step('Step 2 of 3: Opening Co-LP position — approve the "userOpenCoLP" transaction in your wallet…');
-        const receipt = await writeHub('userOpenCoLP', [lpVault, amount, collateralAmountRaw, BigInt(deadline)], 0n, 2000000n);
-        console.log('Co-LP position opened, tx:', receipt.transactionHash);
-
-        // Try to extract tokenId from event logs
-        const tokenId = this._extractTokenIdFromLogs(receipt.logs);
-        if (tokenId !== null) {
-            console.log('Co-LP tokenId:', tokenId);
+        // LP opening against its own vault executes in a single on-chain transaction.
+        if (caller && caller === lpVault.toLowerCase()) {
+            let collLeg = collateralAmountRaw;
+            if (collLeg === null || collLeg === undefined) {
+                collLeg = await readHub('getCoLPQuoteCollateralAmount', [amount, Number(preflight.data.poolTick)]);
+            }
+            step('Step 2 of 2: Opening self-owned Co-LP position on-chain…');
+            const receipt = await writeHub('userOpenCoLP', [
+                lpVault,
+                amount,
+                BigInt(collLeg),
+                BigInt(deadline),
+            ], 0n, 2000000n);
+            const tokenId = this._extractTokenIdFromLogs(receipt.logs);
+            return { receipt, tokenId };
         }
 
-        return { receipt, tokenId };
+        // Third-party Co-LP: 100% on-chain event-driven request -> LP fulfillment (zero HTTP).
+        step('Step 2 of 3: Submitting on-chain Co-LP request — approve "requestCoLP" in your wallet…');
+        const receipt = await writeHub('requestCoLP', [
+            lpVault,
+            amount,
+            BigInt(deadline),
+        ], 0n, 500000n);
+
+        const reqTopic = keccak256(toHex('CoLPRequested(bytes32,address,address,uint256,uint256)'));
+        const reqLog = receipt.logs.find(l => l.topics && l.topics[0] === reqTopic);
+        if (!reqLog) {
+            throw new Error('Could not extract CoLP requestId from transaction logs');
+        }
+        const requestId = reqLog.topics[1];
+        console.log('Co-LP requested on-chain:', requestId, 'tx:', receipt.transactionHash);
+
+        step('Step 3 of 3: Waiting for LP node to fulfill Co-LP request on-chain…');
+        const waitDeadlineMs = Math.max(Date.now() + 60000, Number(deadline) * 1000 + 15000);
+        while (Date.now() < waitDeadlineMs) {
+            await new Promise(r => setTimeout(r, 4000));
+            try {
+                const reqState = await readHub('getCoLPRequest', [requestId]);
+                const status = Number(reqState.status);
+                if (status === 2) {
+                    const tokenId = reqState.tokenId.toString();
+                    console.log('Co-LP fulfilled on-chain, tokenId:', tokenId);
+                    return { receipt, tokenId, requestId };
+                }
+                if (status === 3) {
+                    throw new Error('Co-LP request was cancelled on-chain and your wsXMR was refunded.');
+                }
+            } catch (pollErr) {
+                if (pollErr.message?.includes('cancelled on-chain')) throw pollErr;
+                console.warn('[CoLP] Poll warning:', pollErr.message);
+            }
+        }
+
+        // Deadline elapsed without LP fulfillment — cancel on-chain to immediately refund user wsXMR
+        step('LP did not fulfill before deadline — cancelling request on-chain to refund your wsXMR…');
+        await this.cancelCoLPRequest(requestId);
+        throw new Error('LP did not fulfill the Co-LP request before deadline; your wsXMR was refunded.');
     }
 
     /**
@@ -139,8 +170,8 @@ export class CoLPFlow {
 
     /**
      * @notice Collect accrued UniV3 fees from a co-LP position.
-     *         Fees land in pendingReturns: collateral -> LP vault,
-     *         wsXMR -> position user. Callable by vault owner or user.
+     *         Fees are split 50/50 in both tokens between vault and user
+     *         through pendingReturns. Callable by vault owner or user.
      * @param {string|number} tokenId - V3 NFT token ID
      * @returns {Promise<Object>} transaction receipt
      */
@@ -155,7 +186,7 @@ export class CoLPFlow {
      *         Stateless eth_call on nfpm.collect() with the router spoofed as
      *         caller — the router owns the NFT, and eth_call doesn't verify
      *         signatures so the from-field satisfies isApprovedOrOwner.
-     *         Pool token0 = collateral (vault owner's leg), token1 = wsXMR (user's).
+     *         Return labels are normalized from the actual pool token ordering.
      * @param {string|number} tokenId - V3 NFT token ID
      * @returns {Promise<{wsxmr: bigint, collateral: bigint}>} accrued unclaimed fees
      */
@@ -174,7 +205,8 @@ export class CoLPFlow {
                 data
             });
             const [amount0, amount1] = decodeFunctionResult({ abi: collectAbi, functionName: 'collect', data: res });
-            return { collateral: amount0, wsxmr: amount1 };
+            const collateralIsToken0 = CONTRACTS.collateralToken.toLowerCase() < CONTRACTS.wsxmrToken.toLowerCase();
+            return collateralIsToken0 ? { collateral: amount0, wsxmr: amount1 } : { collateral: amount1, wsxmr: amount0 };
         } catch (err) {
             console.warn(`getClaimableFees(${tokenId}) failed:`, err.shortMessage || err.message);
             return { collateral: 0n, wsxmr: 0n };

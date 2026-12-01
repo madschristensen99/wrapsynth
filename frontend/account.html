@@ -113,7 +113,7 @@
   <div class="account-page">
     <a href="app.html" class="account-back">← Back to app</a>
 
-    <div id="connect-prompt" class="account-card" style="text-align:center">
+    <div id="connect-prompt" class="account-card hidden" style="text-align:center">
       <h2 class="account-title" style="margin-bottom:12px">Connect your wallet</h2>
       <p style="color:var(--muted);font-size:14px;margin-bottom:20px">Connect to view your account and transaction history.</p>
       <button class="connect" id="connect-wallet">Connect wallet</button>
@@ -159,18 +159,6 @@
   </div>
 </div>
 
-<script type="module">
-  const { bootChain } = await import('./js/chainPicker.js?v=3.66');
-  const { getActiveChain } = await import('./js/config.js?v=3.66');
-  const key = await bootChain();
-  const cfg = getActiveChain();
-  if (cfg) {
-    document.getElementById('chain-pill').textContent = cfg.name;
-    document.getElementById('acct-gas-label').textContent = `${cfg.nativeCurrency.symbol} Balance`;
-  } else {
-    document.getElementById('chain-pill').textContent = 'No chain';
-  }
-</script>
 <script type="module" src="./js/account.js?v=3.66"></script>
 </body>
 </html>

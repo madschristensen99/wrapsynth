@@ -174,7 +174,7 @@ contract SecurityGuardTestBase is BaseMockTestBase {
 
         vm.prank(attacker);
         vm.expectRevert(IErrors.Unauthorized.selector);
-        IBurnFacet(address(hub)).proposeHash(burnId, secretHash, bytes32(uint256(0x1111)), bytes32(uint256(0x2222)));
+        IBurnFacet(address(hub)).proposeHash(burnId, secretHash, bytes32(Ed25519.compressPoint(px, py)), bytes32(uint256(0x2222)));
     }
 
     /// @notice Non-user cannot call confirmMoneroLock
@@ -747,7 +747,7 @@ contract SecurityGuardTestBase is BaseMockTestBase {
         vm.prank(_lp);
         IBurnFacet(address(hub)).proposeHash(
             burnId, secretHash,
-            bytes32(uint256(0x1111111111111111111111111111111111111111111111111111111111111111)),
+            bytes32(Ed25519.compressPoint(px, py)),
             bytes32(uint256(0x2222222222222222222222222222222222222222222222222222222222222222))
         );
     }

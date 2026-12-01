@@ -2,22 +2,24 @@
 
 ## Overview
 
-`wsXMRLiquidityRouter` is the protocol's V3 concentrated-liquidity arm. The hub's **CoLPFacet** calls it to deploy a vault's collateral leg paired against a user's wsXMR leg into the chain's wsXMR/collateral pool (PancakeSwap V3 on BNB, Uniswap V3 on Base/Robinhood).
+`wsXMRLiquidityRouter` is the protocol's V3 concentrated-liquidity arm. The hub's **CoLPFacet** calls it to deploy a vault's collateral leg paired against a user's wsXMR leg into the chain's wsXMR/collateral pool (PancakeSwap V3 on BNB, Uniswap V3 on Base/Robinhood/Ethereum).
 
-The router is **only callable by the diamond** (`onlyDiamond`) — users and LPs never touch it directly. All co-LP negotiation happens in CoLPFacet (`userOpenCoLP(vault, wsxmrAmount, collateralAmount, deadline)`); the router just executes the position.
+The router is **only callable by the diamond** (`onlyDiamond`) — users and LPs never touch it directly. All co-LP authorization happens in CoLPFacet: direct `userOpenCoLP` is LP-only, while third parties escrow wsXMR through on-chain `requestCoLP` and the LP fulfills the request with `fulfillCoLP`. There are no HTTP or off-chain quote channels. The router just executes the position.
 
-**Oracle-free**: the router reads no external price. Range bounds and slippage floors are computed from the pool's own `slot0.sqrtPriceX96` — the pool's live market state is the only "price" used, and only for pool-native mechanics.
+**No trusted external oracle**: the router reads no external price feed. Range bounds and slippage floors are computed from the pool's own `slot0.sqrtPriceX96` — the pool's live market state is the only "price" used, and only for pool-native mechanics.
+
+Third-party Co-LP fulfillments are value commitments: the LP-supplied collateral amount must approximately match the escrowed wsXMR amount at the LP-supplied reference tick, and pool spot must be near that tick. This is required because unwind and fee proceeds are co-owned 50/50 in both tokens; mismatched initial legs would donate value from one party to the other.
 
 ## Architecture
 
 ```
 CoLPFacet (in diamond context)
-  │  userOpenCoLP / lpDeployCollateral / unwind / rebalance
+  │  userOpenCoLP / requestCoLP / fulfillCoLP / unwind / rebalance
   ▼
 wsXMRLiquidityRouter (immutable, onlyDiamond)
   │  mintConcentratedPosition — NFT LP position, ±rangeBps ticks around current tick
   │  drainPosition — full withdraw, spot-derived slippage floor
-  │  collectFees — fee harvest, collateral leg → LP, wsXMR leg → user
+  │  collectFees — fee harvest, both token legs split 50/50 between LP vault and user
   │  isPositionOutOfRange / getPositionAmountsAtSpot — pool-native views
   ▼
 Uniswap/PancakeSwap V3 NonfungiblePositionManager → pool (collateral ↔ wsXMR)
@@ -44,7 +46,7 @@ The router handles raw token units; CoLPFacet normalizes to 18-dec units at the 
 | Function | Caller | Purpose |
 |---|---|---|
 | `initializePool(initialXmrPrice)` | diamond (deploy only) | Create + initialize the pool at a deploy-time market price |
-| `initializePoolWithPrice(xmrPrice, collateralPrice)` | diamond (deploy only) | Same, with an explicit collateral quote — needed when collateral isn't ~$1 (QQQB, SPY, cbBTC) |
+| `initializePoolWithPrice(xmrPrice, collateralPrice)` | diamond (deploy only) | Same, with an explicit collateral quote — needed when collateral isn't ~$1 (QQQB, SPY; legacy cbBTC harnesses) |
 | `mintConcentratedPosition(collateralAmount, wsxmrAmount, rangeBps, deadline, slippageBps)` | diamond | Open ±rangeBps position around the pool's current tick; returns `tokenId, collateralConsumed, wsxmrConsumed` |
 | `drainPosition(tokenId, slippageBps)` | diamond | Withdraw all liquidity + fees; slippage floor derived from `slot0` |
 | `collectFees(tokenId)` | diamond | Harvest accrued fees → `(collFees, wsxmrFees)` |
@@ -63,10 +65,10 @@ The router handles raw token units; CoLPFacet normalizes to 18-dec units at the 
 
 ## Deployment
 
-The router is deployed by `script/Deploy{Bnb,Base,Robinhood}.s.sol` — constructed with the chain's collateral token, wsXMR, position manager, and pool; then `initializePoolWithPrice` is called once by the deployer-diamond to seed the pool's starting tick from live off-chain quotes (a deploy-time market price, not a protocol oracle).
+The router is deployed by `script/Deploy{Bnb,Base,Robinhood,Ethereum}.s.sol` — constructed with the chain's collateral token, wsXMR, position manager, and pool; then `initializePoolWithPrice` is called once by the deployer-diamond to seed the pool's starting tick from live off-chain quotes (a deploy-time market price, not a protocol oracle).
 
 ## Known limitations
 
-- **One position per open call** — each `userOpenCoLP`/`lpDeployCollateral` mints a fresh NFT position
+- **One position per open call** — each Co-LP open/fulfillment mints a fresh NFT position
 - **Wei-rounding floor** — positions pairing <~500 wei of collateral revert on the slippage floor; keep deposits above dust
 - **No partial drain** — `drainPosition` withdraws the full position; partial liquidity management isn't supported

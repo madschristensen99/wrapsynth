@@ -425,7 +425,7 @@ export class MintFlow {
             if (error.message && error.message.includes('TimeoutNotReached')) {
                 const blocksRemaining = await this._getBlocksRemaining();
                 const timeMsg = blocksRemaining !== null
-                    ? ` You need to wait ~${Math.ceil(blocksRemaining * (getActiveChain()?.deadlineBlockTimeSec || getActiveChain()?.blockTimeSec || 1) / 60)} more minutes (${blocksRemaining} blocks) before you can cancel.`
+                    ? ` You need to wait ~${Math.ceil(blocksRemaining / 60)} more minutes (${blocksRemaining}s) before you can cancel.`
                     : ' The mint timeout period has not been reached yet.';
                 showError('Cannot Cancel Yet', 'The mint timeout has not been reached.' + timeMsg);
                 return;
@@ -443,11 +443,11 @@ export class MintFlow {
     async _checkTimeoutReached() {
         const blocksRemaining = await this._getBlocksRemaining();
         if (blocksRemaining !== null && blocksRemaining > 0) {
-            const minutes = Math.ceil(blocksRemaining * (getActiveChain()?.deadlineBlockTimeSec || getActiveChain()?.blockTimeSec || 1) / 60);
+            const minutes = Math.ceil(blocksRemaining / 60);
             const { showError } = await import('./ui.js?v=3.66');
             showError(
                 'Cannot Cancel Yet',
-                `The mint timeout has not been reached. You must wait ~${minutes} more minutes (${blocksRemaining} blocks) before cancelling.`
+                `The mint timeout has not been reached. You must wait ~${minutes} more minutes (${blocksRemaining}s) before cancelling.`
             );
             return false;
         }
@@ -734,6 +734,26 @@ export class MintFlow {
     }
     
     /**
+     * Validate the LP's posted keys against the on-chain lpCommitment before ever
+     * showing or using a deposit address. The contract enforces this binding when
+     * the LP reveals, but client-side validation is what prevents the user from
+     * sending XMR to a bad shared address in the first place.
+     */
+    async validateLPKeyBinding(lpPublicSpendKey, lpPublicViewKey) {
+        const zero = '0x0000000000000000000000000000000000000000000000000000000000000000';
+        if (!lpPublicSpendKey || lpPublicSpendKey === zero || !lpPublicViewKey || lpPublicViewKey === zero) {
+            throw new Error('LP keys not yet posted on-chain for this mint.');
+        }
+        const mintReq = await readHub('getMintRequest', [this.requestId]);
+        const { verifyPubkeyMatchesCommitment } = await import('./moneroCrypto.js?v=3.66');
+        const sameKeys = lpPublicSpendKey.toLowerCase() === lpPublicViewKey.toLowerCase();
+        const bound = sameKeys && await verifyPubkeyMatchesCommitment(lpPublicSpendKey, mintReq.lpCommitment);
+        if (!bound) {
+            throw new Error('SECURITY: LP public keys do not match on-chain lpCommitment — do NOT send XMR. Wait for timeout to cancel and reclaim your deposit.');
+        }
+    }
+
+    /**
      * Poll on-chain for LP's public spend/view keys (provideLPKey event).
      * Checks for timeout expiry on each poll iteration.
      * @returns {Promise<{spendKey: string, viewKey: string}|null>} LP keys or null if expired
@@ -770,6 +790,7 @@ export class MintFlow {
                 
                 if (lpPublicSpendKey && lpPublicSpendKey !== '0x0000000000000000000000000000000000000000000000000000000000000000' &&
                     lpPublicViewKey && lpPublicViewKey !== '0x0000000000000000000000000000000000000000000000000000000000000000') {
+                    await this.validateLPKeyBinding(lpPublicSpendKey, lpPublicViewKey);
                     return { spendKey: lpPublicSpendKey, viewKey: lpPublicViewKey };
                 }
                 
@@ -780,6 +801,7 @@ export class MintFlow {
                 await new Promise(resolve => setTimeout(resolve, 5000));
                 attempt++;
             } catch (error) {
+                if (error.message?.startsWith('SECURITY:')) throw error;
                 console.error('Error checking for LP key:', error);
                 await new Promise(resolve => setTimeout(resolve, 5000));
                 attempt++;
@@ -867,7 +889,7 @@ export class MintFlow {
         updateSwapState({
             requestId: this.requestId,
             state: 'lp-verifying',
-            message: 'LP is scanning for your XMR deposit...'
+            message: 'LP is scanning for your XMR deposit. Mints finalize after the configured Monero confirmation threshold (default 10 confirmations, roughly 20 minutes)...'
         });
         showLPVerificationStatus();
 
@@ -1287,11 +1309,11 @@ export class MintFlow {
                         }
                     } else {
                         const blocksRemaining = claimWindowEnd - Number(currentBlock);
-                        const minutes = Math.ceil(blocksRemaining * (getActiveChain()?.deadlineBlockTimeSec || getActiveChain()?.blockTimeSec || 1) / 60);
+                        const minutes = Math.ceil(blocksRemaining / 60);
                         const { showError } = await import('./ui.js?v=3.66');
                         showError(
                             'Waiting for LP Claim Window',
-                            `This mint was cancelled. The LP has ~${minutes} minutes (${blocksRemaining} blocks) to claim the griefing deposit by revealing their key — which also lets you recover any XMR sent. If the LP does not claim, you can reclaim your deposit plus slashed collateral after the window expires.`
+                            `This mint was cancelled. The LP has ~${minutes} minutes (${blocksRemaining}s) to claim the griefing deposit by revealing their key — which also lets you recover any XMR sent. If the LP does not claim, you can reclaim your deposit plus slashed collateral after the window expires.`
                         );
                         return;
                     }
@@ -1319,11 +1341,11 @@ export class MintFlow {
                         }
                     } else {
                         const blocksRemaining = claimWindowEnd - Number(currentBlock);
-                        const minutes = Math.ceil(blocksRemaining * (getActiveChain()?.deadlineBlockTimeSec || getActiveChain()?.blockTimeSec || 1) / 60);
+                        const minutes = Math.ceil(blocksRemaining / 60);
                         const { showError } = await import('./ui.js?v=3.66');
                         showError(
                             'Waiting for LP Claim Window',
-                            `This mint expired without finalization. The LP has ~${minutes} minutes (${blocksRemaining} blocks) to claim the griefing deposit by revealing their secret. If the LP does not claim, you can sweep your deposit back after the window expires.`
+                            `This mint expired without finalization. The LP has ~${minutes} minutes (${blocksRemaining}s) to claim the griefing deposit by revealing their secret. If the LP does not claim, you can sweep your deposit back after the window expires.`
                         );
                         return;
                     }
@@ -1331,7 +1353,7 @@ export class MintFlow {
                     // Check timeout before calling cancelMint to avoid TimeoutNotReached revert
                     const blocksRemaining = await this._getBlocksRemaining();
                     if (blocksRemaining !== null && blocksRemaining > 0) {
-                        const minutes = Math.ceil(blocksRemaining * (getActiveChain()?.deadlineBlockTimeSec || getActiveChain()?.blockTimeSec || 1) / 60);
+                        const minutes = Math.ceil(blocksRemaining / 60);
                         console.warn(`Cannot cancel yet: timeout not reached (${blocksRemaining} blocks, ~${minutes} min remaining)`);
                         return;
                     }
@@ -1561,8 +1583,10 @@ export class MintFlow {
                     this.depositAddress = savedState.depositAddress;
                     console.log('Restored Monero Deposit Address:', this.depositAddress);
                 } else if (savedState.lpPublicSpendKey && savedState.lpPublicViewKey) {
-                    // Derive from saved LP public keys locally
+                    // Derive from saved LP public keys locally, but revalidate the
+                    // on-chain commitment binding — localStorage is not a trust root.
                     console.log('Deriving deposit address from saved LP public keys...');
+                    await this.validateLPKeyBinding(savedState.lpPublicSpendKey, savedState.lpPublicViewKey);
                     this.depositAddress = await this.agent.deriveSharedMoneroAddress(savedState.lpPublicSpendKey, savedState.lpPublicViewKey);
                     console.log('Derived Monero Deposit Address:', this.depositAddress);
                 } else {
@@ -1572,6 +1596,7 @@ export class MintFlow {
                         const lpPublicSpendKey = await readHub('lpPublicKeys', [this.requestId]);
                         const lpPublicViewKey = await readHub('lpPublicViewKeys', [this.requestId]);
                         if (lpPublicSpendKey && lpPublicSpendKey !== '0x0000000000000000000000000000000000000000000000000000000000000000') {
+                            await this.validateLPKeyBinding(lpPublicSpendKey, lpPublicViewKey);
                             this.lpPublicSpendKey = lpPublicSpendKey;
                             this.lpPublicViewKey = lpPublicViewKey;
                             this.depositAddress = await this.agent.deriveSharedMoneroAddress(lpPublicSpendKey, lpPublicViewKey);
@@ -1642,6 +1667,10 @@ export class MintFlow {
                     } catch (e) {
                         console.error('Failed to fetch LP keys from contract:', e);
                     }
+                }
+
+                if (this.lpPublicSpendKey && this.lpPublicViewKey) {
+                    await this.validateLPKeyBinding(this.lpPublicSpendKey, this.lpPublicViewKey);
                 }
                 
                 // If deposit address is missing, re-derive it from LP keys

@@ -6,8 +6,8 @@ use crate::constants::MAX_WHITELISTED_MINTERS;
 pub struct Vault {
     /// LP owner of this vault
     pub lp_address: Pubkey,
-    /// Raw lamport collateral held — TOTAL model: includes locked_collateral, so
-    /// available = collateral_amount - locked_collateral - deployed_collateral
+    /// Idle collateral base units held by the vault escrow — includes locked_collateral.
+    /// Deployed co-LP collateral is tracked separately in deployed_collateral.
     pub collateral_amount: u64,
     /// Collateral reserved for pending burns/mints (still inside collateral_amount)
     pub locked_collateral: u64,
@@ -46,8 +46,14 @@ pub struct Vault {
     pub whitelisted_minters: [Pubkey; MAX_WHITELISTED_MINTERS],
     /// Number of entries in whitelisted_minters
     pub whitelisted_minter_count: u32,
-    /// Collateral (lamports, deployed as wSOL) in co-LP positions (excluded from liquid balance)
+    /// Collateral base units currently deployed in co-LP positions. In the
+    /// deployed-vs-idle model this is NOT included in collateral_amount.
     pub deployed_collateral: u64,
+    /// wsXMR leg currently deployed in co-LP positions (owned by position users,
+    /// tracked for transparency; never netted against debt before unwind).
+    pub deployed_wsxmr: u64,
+    /// Aggregate pool shares attributable to this vault's co-LP positions.
+    pub co_lp_shares: u128,
     /// LP's preferred max co-LP range width in basis points (EVM maxCoLPRangeBps parity)
     pub max_co_lp_range_bps: u16,
     /// A kick/auction is live on this vault — new mints/burns/withdrawals revert
@@ -65,7 +71,7 @@ pub struct Vault {
 
 impl Vault {
     /// 8 disc + 32 + 8*5 + 16 (threshold) + 2*2 + 3*4 + 2*8 (timeouts)
-    /// + 32*32 (whitelist) + 8 (deployed) + 2 (max range)
-    /// + 4*1 (flags) + 8 (last_kick) + 1 + 1 = 1217 → pad to 1224
-    pub const LEN: usize = 1224;
+    /// + 32*32 (whitelist) + 8+8+16 (deployed/shares) + 2 (max range)
+    /// + flags + slack
+    pub const LEN: usize = 1280;
 }

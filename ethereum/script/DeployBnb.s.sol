@@ -9,6 +9,13 @@ import "../contracts/facets/BurnFacet.sol";
 import "../contracts/facets/BurnSettlementFacet.sol";
 import "../contracts/facets/LiquidationAuctionFacet.sol";
 import "../contracts/facets/CoLPFacet.sol";
+import "../contracts/facets/OracleLPFacet.sol";
+import "../contracts/facets/VaultViewFacet.sol";
+import "../contracts/facets/MintViewFacet.sol";
+import "../contracts/facets/CoLPPositionFacet.sol";
+import "../contracts/facets/CoLPRequestFacet.sol";
+import "../contracts/facets/LiquidationBackstopFacet.sol";
+import "../contracts/facets/LiquidationKickFacet.sol";
 import "../contracts/wsXMR.sol";
 import "./VanityWsxmrDeployer.sol";
 import "../contracts/router/wsXMRLiquidityRouter.sol";
@@ -25,7 +32,10 @@ import "../contracts/BnbAddresses.sol";
  *   - No trusted third-party oracle is read by protocol execution.
  *   - Atomic mint/burn completion and refund paths are cryptographically enforced.
  *   - Collateral risk is gated by the deployment's own QQQB/wsXMR PancakeSwap V3
- *     multi-window TWAP once time-weighted total liquidity is sufficient. Protocol co-LP depth is trusted/circular and counts toward activation.
+ *     multi-window TWAP once raw readability liquidity, oracle-security weight, recovery,
+ *     and maturity requirements pass. Circular instant-exit co-LP receives no oracle-security
+ *     credit; discounted full-range co-LP and externally funded direct oracle LP are the
+ *     bounded oracle-liquidity classes.
  *   - The TWAP never sets a collateral seizure price. It can only gate minting
  *     and trigger liquidation; Dutch auctions remain the execution-price
  *     discovery mechanism.
@@ -129,6 +139,28 @@ contract DeployBnb is VanityWsxmrDeployer {
 
         CoLPFacet coLPFacet = new CoLPFacet(address(wsxmr), VERIFIER, minThreshold, kickBondMin);
         console.log("CoLPFacet deployed to:", address(coLPFacet));
+
+        OracleLPFacet oracleLPFacet = new OracleLPFacet(address(wsxmr), VERIFIER, minThreshold, kickBondMin);
+        console.log("OracleLPFacet deployed to:", address(oracleLPFacet));
+
+        VaultViewFacet vaultViewFacet = new VaultViewFacet(address(wsxmr), VERIFIER, minThreshold, kickBondMin);
+        console.log("VaultViewFacet deployed to:", address(vaultViewFacet));
+
+        MintViewFacet mintViewFacet = new MintViewFacet(address(wsxmr), VERIFIER, minThreshold, kickBondMin);
+        console.log("MintViewFacet deployed to:", address(mintViewFacet));
+
+        CoLPPositionFacet coLPPositionFacet = new CoLPPositionFacet(address(wsxmr), VERIFIER, minThreshold, kickBondMin);
+        console.log("CoLPPositionFacet deployed to:", address(coLPPositionFacet));
+
+        CoLPRequestFacet coLPRequestFacet = new CoLPRequestFacet(address(wsxmr), VERIFIER, minThreshold, kickBondMin);
+        console.log("CoLPRequestFacet deployed to:", address(coLPRequestFacet));
+
+        LiquidationBackstopFacet liquidationBackstopFacet =
+            new LiquidationBackstopFacet(address(wsxmr), VERIFIER, minThreshold, kickBondMin);
+        console.log("LiquidationBackstopFacet deployed to:", address(liquidationBackstopFacet));
+
+        LiquidationKickFacet liquidationKickFacet = new LiquidationKickFacet(address(wsxmr), VERIFIER, minThreshold, kickBondMin);
+        console.log("LiquidationKickFacet deployed to:", address(liquidationKickFacet));
         console.log("");
 
         console.log("============================================================");
@@ -142,6 +174,13 @@ contract DeployBnb is VanityWsxmrDeployer {
             address(coLPFacet)
         );
         hub.addFacet(address(burnSettlementFacet));
+        hub.addFacet(address(oracleLPFacet));
+        hub.addFacet(address(vaultViewFacet));
+        hub.addFacet(address(mintViewFacet));
+        hub.addFacet(address(coLPPositionFacet));
+        hub.addFacet(address(coLPRequestFacet));
+        hub.addFacet(address(liquidationBackstopFacet));
+        hub.addFacet(address(liquidationKickFacet));
         console.log("All facets registered");
         console.log("");
 
@@ -221,10 +260,29 @@ contract DeployBnb is VanityWsxmrDeployer {
         require(endogenousMinLiquidity > 0 || allowEndogenousDisabled, "ENDOGENOUS_MIN_LIQUIDITY required");
         hub.setEndogenousRiskConfig(pool, endogenousMinLiquidity);
         uint256 endogenousMinDepthValue = vm.envOr("ENDOGENOUS_MIN_DEPTH_VALUE", uint256(0));
+        bool allowEndogenousZeroDepth = vm.envOr("ALLOW_ENDOGENOUS_ZERO_DEPTH", false);
+        require(
+            endogenousMinLiquidity == 0 || endogenousMinDepthValue > 0 || allowEndogenousZeroDepth,
+            "ENDOGENOUS_MIN_DEPTH_VALUE required"
+        );
         if (endogenousMinDepthValue > 0) {
             hub.setEndogenousMinDepthValue(endogenousMinDepthValue);
             console.log("Endogenous minimum depth value:", endogenousMinDepthValue);
         }
+        uint256 bootstrapGlobalDebtCap = vm.envOr("BOOTSTRAP_GLOBAL_DEBT_CAP", uint256(0));
+        uint256 bootstrapVaultDebtCap = vm.envOr("BOOTSTRAP_VAULT_DEBT_CAP", uint256(0));
+        bool allowBootstrapMintingDisabled = vm.envOr("ALLOW_BOOTSTRAP_MINTING_DISABLED", false);
+        require(
+            (bootstrapGlobalDebtCap > 0 && bootstrapVaultDebtCap > 0) || allowBootstrapMintingDisabled,
+            "bootstrap debt caps required"
+        );
+        require(
+            (bootstrapGlobalDebtCap == 0) == (bootstrapVaultDebtCap == 0),
+            "bootstrap caps must both be zero or both nonzero"
+        );
+        hub.setBootstrapDebtCaps(bootstrapGlobalDebtCap, bootstrapVaultDebtCap);
+        console.log("Bootstrap global debt cap:", bootstrapGlobalDebtCap);
+        console.log("Bootstrap vault debt cap:", bootstrapVaultDebtCap);
         console.log("Endogenous risk pool configured:", pool);
         console.log("Endogenous minimum liquidity:", endogenousMinLiquidity);
         console.log("");
@@ -259,6 +317,13 @@ contract DeployBnb is VanityWsxmrDeployer {
         console.log("  BurnSettlementFacet: ", address(burnSettlementFacet));
         console.log("  LiquidationAuction:", address(liquidationAuctionFacet));
         console.log("  CoLPFacet:        ", address(coLPFacet));
+        console.log("  OracleLPFacet:    ", address(oracleLPFacet));
+        console.log("  VaultViewFacet:   ", address(vaultViewFacet));
+        console.log("  MintViewFacet:    ", address(mintViewFacet));
+        console.log("  CoLPPositionFacet:", address(coLPPositionFacet));
+        console.log("  CoLPRequestFacet: ", address(coLPRequestFacet));
+        console.log("  LiquidationBackstop:", address(liquidationBackstopFacet));
+        console.log("  LiquidationKick:  ", address(liquidationKickFacet));
         console.log("");
         console.log("External Contracts:");
         console.log("  QQQB:             ", BnbAddresses.QQQB);

@@ -17,6 +17,7 @@
 
 import { SystemProgram, ComputeBudgetProgram, Transaction } from '@solana/web3.js';
 import {
+  TOKEN_PROGRAM_ID,
   TOKEN_2022_PROGRAM_ID,
   getAssociatedTokenAddressSync,
   createAssociatedTokenAccountInstruction,
@@ -119,6 +120,70 @@ export class Cranks {
       }
     }
 
+    // ── Co-LP requests: fulfill live requests and cancel expired ones ───────
+    // No off-chain approval is involved: the user's wsXMR is already escrowed,
+    // and the program enforces the exact pool-proportional collateral amount.
+    try {
+      const colpReqs = await this.client.scanCoLpRequests(this.vault, new Set(['requested']));
+      for (const { pubkey, account: req } of colpReqs) {
+        const id = hex(req.requestId).slice(0, 8);
+        const deadline = Number(req.deadline.toString());
+        try {
+          if (now > deadline) {
+            await this.client.rpcIx(
+              this.client.program.methods.cancelCoLpRequest().accounts({
+                caller: this.client.payer.publicKey,
+                vault: this.vault,
+                coLpRequest: pubkey,
+                marketPool: this.client.marketPool,
+                wsxmrMint: this.client.wsxmrMint,
+                userWsxmrAta: this.wsxmrAta(req.user),
+                colpRequestEscrow: this.client.coLpRequestEscrow,
+                tokenProgram: TOKEN_2022_PROGRAM_ID,
+              }),
+              []
+            );
+            this.log(`[crank] cancelled expired co-LP request ${id}`);
+            continue;
+          }
+
+          const pool = await this.client.fetchRetry(() =>
+            this.client.program.account.marketPool.fetch(this.client.marketPool));
+          const wr = BigInt(pool.wsxmrReserve.toString());
+          const cr = BigInt(pool.collateralReserve.toString());
+          if (!wr || !cr) continue;
+          const w = BigInt(req.wsxmrAmount.toString());
+          const exact = (w * cr + wr - 1n) / wr;
+          const pos = this.client.coLpPositionPda(this.vault, req.user, BigInt(req.positionNonce.toString()));
+          await this.client.rpcIx(
+            this.client.program.methods.fulfillCoLp(exact.toString()).preInstructions([CU(400_000)]).accounts({
+              lp: this.client.payer.publicKey,
+              vault: this.vault,
+              globalState: this.client.globalState,
+              marketPool: this.client.marketPool,
+              coLpRequest: pubkey,
+              coLpPosition: pos,
+              collateralMint: this.client.collateralMint,
+              wsxmrMint: this.client.wsxmrMint,
+              vaultCollateralEscrow: this.client.vaultCollateralEscrow(this.vault),
+              marketCollateralVault: this.client.marketCollateralVault,
+              marketWsxmrVault: this.client.marketWsxmrVault,
+              colpRequestEscrow: this.client.coLpRequestEscrow,
+              collateralTokenProgram: TOKEN_PROGRAM_ID,
+              tokenProgram: TOKEN_2022_PROGRAM_ID,
+              systemProgram: SystemProgram.programId,
+            }),
+            []
+          );
+          this.log(`[crank] fulfilled co-LP request ${id} with ${exact} collateral units`);
+        } catch (e) {
+          this.log(`[crank] co-LP request ${id} processing failed: ${e.message}`);
+        }
+      }
+    } catch (e) {
+      this.log(`[crank] co-LP scan failed: ${e.message}`);
+    }
+
     // ── Global debt reconciliation (authority only) ────────────────────────
     if (this.tickCount % RECONCILE_EVERY_TICKS === 0) {
       try {
@@ -159,6 +224,7 @@ export class Cranks {
         caller: this.client.payer.publicKey,
         vault: this.vault,
         globalState: this.client.globalState,
+        marketPool: this.client.marketPool,
         mintRequest: pda,
         initiatorReturns,
         lpReturns,
@@ -191,6 +257,7 @@ export class Cranks {
         lp: this.client.payer.publicKey,
         vault: this.vault,
         globalState: this.client.globalState,
+        marketPool: this.client.marketPool,
         mintRequest: pda,
         lpReturns: this.client.pendingReturns(this.client.payer.publicKey),
         systemProgram: SystemProgram.programId,

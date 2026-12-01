@@ -3,6 +3,8 @@
 
 import crypto from 'crypto';
 import { spawn } from 'child_process';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import { setTimeout as sleep } from 'timers/promises';
 import * as ed from '@noble/ed25519';
 import { keccak_256 } from '@noble/hashes/sha3';
@@ -13,6 +15,8 @@ if (!ed.etc.sha512Sync) {
 }
 
 // ─── Config ─────────────────────────────────────────────────────────────────
+const LP_SERVER_DIR = path.dirname(fileURLToPath(import.meta.url));
+const EVM_LP_SERVER_DIR = path.resolve(LP_SERVER_DIR, '../../lp-server-js');
 const WALLET_RPC_URL = process.env.MONERO_WALLET_RPC_URL || null;
 const WALLET_RPC_USER = process.env.MONERO_WALLET_RPC_USER || null;
 const WALLET_RPC_PASSWORD = process.env.MONERO_WALLET_RPC_PASSWORD || null;
@@ -25,19 +29,14 @@ const WALLET_RPC_HOST = WALLET_RPC_URL ? new URL(WALLET_RPC_URL).hostname : '127
 // wallet is never evicted, and cache corruption on reopen can't block the
 // primary path (stale deposit wallets are disposable — regenerate at will).
 const DEPOSIT_RPC_URL = process.env.DEPOSIT_WALLET_RPC_URL || 'http://127.0.0.1:18083';
-const DEPOSIT_WALLET_DIR = process.env.DEPOSIT_WALLET_DIR || '/home/remsee/wsFrontendOverhaul/lp-server-js/monero-wallets-deposit';
+const DEPOSIT_WALLET_DIR = process.env.DEPOSIT_WALLET_DIR || path.join(EVM_LP_SERVER_DIR, 'monero-wallets-deposit');
 
 // Fallback Monero daemon URLs for getDaemonHeight()
 // Used in order until one succeeds
 const DAEMON_URLS = (
   process.env.MONERO_DAEMON_URLS
     ? process.env.MONERO_DAEMON_URLS.split(',').map(s => s.trim()).filter(Boolean)
-    : [
-      'https://xmr-node.cakewallet.com:18081',
-      'https://node.moneroworld.com:18081',
-      'https://xmr-node-eu.cakewallet.com:18081',
-      'https://monero.stackotus.com:18081',
-    ]
+    : ['http://127.0.0.1:18081']
 );
 
 // ─── Wallet Mutex ───────────────────────────────────────────────────────────
@@ -849,13 +848,13 @@ async function _sweepMintDeposit({ userSecretHex, lpSecretHex, lpMainAddress, re
   const depositAddress = base58Encode(Buffer.concat([addrData, checksum]));
 
   console.log(`[Monero] Sweep: deposit address ${depositAddress}`);
-  console.log(`[Monero] Sweep: combined spend key (LE) = ${combinedSpendHex}`);
+  console.log(`[Monero] Sweep: combined spend key derived (redacted)`);
 
   // Create wallet from keys
   const walletName = 'sweep-tmp';
   const walletPass = 'sweep';
   const fs = await import('fs');
-  const walletDir = process.env.MONERO_WALLET_DIR || '/home/remsee/wsFrontendOverhaul/lp-server-js/monero-wallets';
+  const walletDir = process.env.MONERO_WALLET_DIR || path.join(EVM_LP_SERVER_DIR, 'monero-wallets');
 
   // Compute restore height for wallet scanning.
   // depositHeight is the Monero block height where the deposit was found — use it
@@ -928,8 +927,8 @@ async function _sweepMintDeposit({ userSecretHex, lpSecretHex, lpMainAddress, re
     if (txs.length === 0) {
       console.log(`[Monero] No deposit found in sweep wallet (current height: ${currentHeight}, restore height: ${moneroRestoreHeight})`);
       console.log(`[Monero]   Watching address: ${depositAddress}`);
-      console.log(`[Monero]   Combined spend key (LE): ${combinedSpendHex}`);
-      console.log(`[Monero]   View key (LE): ${lpViewKeyLe.slice(0, 16)}...`);
+      console.log(`[Monero]   Combined spend key derived (redacted)`);
+      console.log(`[Monero]   View key derived (redacted)`);
       return { swept: false, txHashes: [], amount: 0n, balance };
     }
 
@@ -1068,14 +1067,14 @@ async function _sweepBurnShared({ userSecretHex, lpSecretHex, lpMainAddress, res
   const userViewKeyLeHex = userPrivateViewKey.toString(16).padStart(64, '0');
 
   console.log(`[Monero] Burn Sweep: shared address ${sharedAddress}`);
-  console.log(`[Monero] Burn Sweep: combined spend key (LE) = ${combinedSpendHex}`);
-  console.log(`[Monero] Burn Sweep: user view key (LE) = ${userViewKeyLeHex}`);
+  console.log(`[Monero] Burn Sweep: combined spend key derived (redacted)`);
+  console.log(`[Monero] Burn Sweep: user view key derived (redacted)`);
 
   // Create wallet from keys
   const walletName = 'burn-sweep-tmp';
   const walletPass = 'sweep';
   const fs = await import('fs');
-  const walletDir = process.env.MONERO_WALLET_DIR || '/home/remsee/wsFrontendOverhaul/lp-server-js/monero-wallets';
+  const walletDir = process.env.MONERO_WALLET_DIR || path.join(EVM_LP_SERVER_DIR, 'monero-wallets');
 
   // Compute restore height
   let moneroRestoreHeight = 0;
@@ -1300,6 +1299,11 @@ async function checkWalletRpcReachable() {
 }
 
 async function startWalletRpc() {
+  const loopbackHosts = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+  if (!loopbackHosts.has(WALLET_RPC_HOST)) {
+    console.error(`[Monero] Refusing to auto-start wallet-rpc for non-loopback host ${WALLET_RPC_HOST}; run the remote wallet-rpc deliberately with authentication/firewalling`);
+    return false;
+  }
   if (_walletRpcProcess) {
     // Process already spawned — check if it's still alive
     if (_walletRpcProcess.exitCode === null && _walletRpcProcess.killed === false) {
@@ -1308,22 +1312,27 @@ async function startWalletRpc() {
     _walletRpcProcess = null;
   }
 
-  const walletDir = process.env.MONERO_WALLET_DIR || '/home/remsee/wsFrontendOverhaul/lp-server-js/monero-wallets';
-  const daemonAddr = process.env.MONERO_DAEMON_ADDRESS || DAEMON_URLS[0].replace('https://', '').replace('http://', '');
+  const walletDir = process.env.MONERO_WALLET_DIR || path.join(EVM_LP_SERVER_DIR, 'monero-wallets');
+  const daemonAddr = process.env.MONERO_DAEMON_ADDRESS || '127.0.0.1:18081';
 
   console.log(`[Monero] Starting monero-wallet-rpc on ${WALLET_RPC_HOST}:${WALLET_RPC_PORT}...`);
   console.log(`[Monero]   wallet-dir: ${walletDir}`);
   console.log(`[Monero]   daemon:     ${daemonAddr}`);
 
   try {
+    const daemonSsl = process.env.MONERO_DAEMON_SSL || null;
+    const daemonSslArgs = daemonSsl ? ['--daemon-ssl', daemonSsl] : [];
+    const allowAnyCertArgs = process.env.MONERO_DAEMON_SSL_ALLOW_ANY_CERT === 'true' ? ['--daemon-ssl-allow-any-cert'] : [];
+    const daemonIsLocal = /^(127\.0\.0\.1|localhost)(:|$)/.test(daemonAddr);
+    const trustedDaemonArgs = daemonIsLocal ? ['--trusted-daemon'] : [];
     _walletRpcProcess = spawn('monero-wallet-rpc', [
       '--wallet-dir', walletDir,
       '--rpc-bind-port', String(WALLET_RPC_PORT),
       '--rpc-bind-ip', WALLET_RPC_HOST,
       '--daemon-address', daemonAddr,
-      '--trusted-daemon',
-      '--daemon-ssl', 'enabled',
-      '--daemon-ssl-allow-any-cert',
+      ...trustedDaemonArgs,
+      ...daemonSslArgs,
+      ...allowAnyCertArgs,
       '--disable-rpc-login',
       '--non-interactive',
     ], {
@@ -1379,7 +1388,7 @@ async function _ensureWalletOpen() {
   if (!walletPass) {
     throw new Error('MONERO_WALLET_PASSWORD not configured — refusing to use the old public default');
   }
-  const walletDir = process.env.MONERO_WALLET_DIR || '/home/remsee/wsFrontendOverhaul/lp-server-js/monero-wallets';
+  const walletDir = process.env.MONERO_WALLET_DIR || path.join(EVM_LP_SERVER_DIR, 'monero-wallets');
 
   // If wallet RPC is not reachable, try to start it automatically
   if (!(await checkWalletRpcReachable())) {

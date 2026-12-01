@@ -999,7 +999,8 @@ function copyAddr(btn){
       messages:[
         {from:0,to:1,label:"createVault() + depositCollateral()",type:"call"},
         {from:0,to:1,label:"setMaxCoLPRange(maxBps)",type:"call"},
-        {from:2,to:1,label:"userOpenCoLP(vault, wsxmrAmt, collAmt, deadline)",type:"call"},
+        {from:2,to:1,label:"requestCoLP(vault, wsxmrAmount, deadline)",type:"call"},
+        {from:0,to:1,label:"fulfillCoLP(requestId, collateralLeg, refTick)",type:"call"},
         {from:1,to:1,label:"pair vault collateral + Co-LP wsXMR",type:"note"},
         {from:1,to:3,label:"mint concentrated position",type:"call"},
         {from:3,to:1,label:"tokenId, liquidity, amounts",type:"return"},

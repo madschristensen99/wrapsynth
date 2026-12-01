@@ -19,11 +19,13 @@ export const cfg = {
   globalState: new PublicKey(cfgJson.globalState),
   wsxmrMint: new PublicKey(cfgJson.wsxmrMint),
   collateralMint: new PublicKey(cfgJson.collateralMint),
-  programCollateralAta: new PublicKey(cfgJson.programCollateralAta ?? cfgJson.collateralEscrow),
-  solEscrow: new PublicKey(cfgJson.solEscrow),
+  programCollateralVault: new PublicKey(cfgJson.programCollateralVault),
+  programCollateralAta: new PublicKey(cfgJson.programCollateralVault), // legacy alias
+  marketPool: new PublicKey(cfgJson.market.pool),
+  market: cfgJson.market,
 };
 
-export const conn = new Connection(cfg.rpc, 'confirmed');
+export const conn = conn_.makeConnection(cfg.rpc);
 export const confirm = (sig, t) => conn_.confirm(conn, sig, t);
 export const fetchRetry = conn_.fetchRetry;
 export const program = new anchor.Program(idl, makeProvider());
@@ -63,10 +65,15 @@ export const pendingReturns = (o) => pdas.pendingReturnsPda(o, programId);
 export const vaultCollateralAta = (v) => pdas.vaultCollateralAtaPda(v, programId);
 export const auctionPda = (v) => pdas.auctionPda(v, programId);
 export const auctionBondEscrow = (v) => pdas.auctionBondEscrowPda(v, programId);
+export const marketCollateralVault = new PublicKey(cfgJson.market.collateralVault);
+export const marketWsxmrVault = new PublicKey(cfgJson.market.wsxmrVault);
+export const coLpRequestEscrow = new PublicKey(cfgJson.market.coLpRequestEscrow);
+export const coLpPositionPda = (vault, user, nonce) => pdas.coLpPositionPda(vault, user, nonce, programId);
+export const coLpRequestPda = (id) => pdas.coLpRequestPda(id, programId);
 export const collateralAccounts = (v) => ({
   collateralMint: cfg.collateralMint,
-  vaultCollateralAta: vaultCollateralAta(v),
-  programCollateralAta: cfg.programCollateralAta,
+  vaultCollateralEscrow: vaultCollateralAta(v),
+  collateralEscrow: cfg.programCollateralVault,
 });
 export const nextNonce = () => pdas.nextRequestNonce(program, cfg.globalState);
 export const listVaults = () => fetchRetry(() => program.account.vault.all());

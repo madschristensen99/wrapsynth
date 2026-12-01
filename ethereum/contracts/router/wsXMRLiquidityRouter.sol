@@ -133,6 +133,43 @@ contract wsXMRLiquidityRouter is IwsXmrLiquidityRouter {
         uint256 collateralConsumed,
         uint256 wsxmrConsumed
     ) {
+        return _mintPosition(collateralAmount, wsxmrAmount, rangeBps, deadline, slippageBps, false);
+    }
+
+    /// @notice Mint an effectively full-range V3 position for oracle-eligible liquidity.
+    /// @dev Uses the widest spacing-aligned ticks supported by the pool. Oracle credit is
+    ///      meaningful only for protocol-mediated positions whose range is known.
+    function mintFullRangePosition(
+        uint256 collateralAmount,
+        uint256 wsxmrAmount,
+        uint256 deadline,
+        uint16 slippageBps
+    ) external onlyDiamond returns (
+        uint256 tokenId,
+        uint128 liquidity,
+        int24 tickLower,
+        int24 tickUpper,
+        uint256 collateralConsumed,
+        uint256 wsxmrConsumed
+    ) {
+        return _mintPosition(collateralAmount, wsxmrAmount, 0, deadline, slippageBps, true);
+    }
+
+    function _mintPosition(
+        uint256 collateralAmount,
+        uint256 wsxmrAmount,
+        uint16 rangeBps,
+        uint256 deadline,
+        uint16 slippageBps,
+        bool fullRange
+    ) internal returns (
+        uint256 tokenId,
+        uint128 liquidity,
+        int24 tickLower,
+        int24 tickUpper,
+        uint256 collateralConsumed,
+        uint256 wsxmrConsumed
+    ) {
         if (block.timestamp > deadline) revert DeadlineExpired();
         if (slippageBps >= BPS_DENOMINATOR) revert SlippageExceeded();
 
@@ -140,31 +177,38 @@ contract wsXMRLiquidityRouter is IwsXmrLiquidityRouter {
         (uint160 sqrtPriceX96, , , , , , ) = IUniswapV3Pool(pool).slot0();
         int24 centerTick = TickMath.getTickAtSqrtRatio(sqrtPriceX96);
 
-        int24 halfWidth = int24(int256(uint256(rangeBps) / 2));
-        
-        // Calculate tick bounds, ensuring we don't exceed MAX_TICK or MIN_TICK
-        // Use int256 to avoid overflow in intermediate calculations
-        int256 lowerCandidate = int256(centerTick) - int256(halfWidth);
-        int256 upperCandidate = int256(centerTick) + int256(halfWidth);
-        
-        tickLower = lowerCandidate < int256(MIN_TICK) ? MIN_TICK : int24(lowerCandidate);
-        tickUpper = upperCandidate > int256(MAX_TICK) ? MAX_TICK : int24(upperCandidate);
+        if (fullRange) {
+            // Solidity integer division truncates toward zero; these are the widest
+            // spacing-aligned ticks inside the V3 boundary.
+            tickLower = (MIN_TICK / TICK_SPACING) * TICK_SPACING;
+            tickUpper = (MAX_TICK / TICK_SPACING) * TICK_SPACING;
+        } else {
+            int24 halfWidth = int24(int256(uint256(rangeBps) / 2));
 
-        // Snap to tick spacing - ensure we stay within bounds
-        if (tickLower < MIN_TICK) {
-            tickLower = MIN_TICK;
+            // Calculate tick bounds, ensuring we don't exceed MAX_TICK or MIN_TICK
+            // Use int256 to avoid overflow in intermediate calculations
+            int256 lowerCandidate = int256(centerTick) - int256(halfWidth);
+            int256 upperCandidate = int256(centerTick) + int256(halfWidth);
+
+            tickLower = lowerCandidate < int256(MIN_TICK) ? MIN_TICK : int24(lowerCandidate);
+            tickUpper = upperCandidate > int256(MAX_TICK) ? MAX_TICK : int24(upperCandidate);
+
+            // Snap to tick spacing - ensure we stay within bounds
+            if (tickLower < MIN_TICK) {
+                tickLower = MIN_TICK;
+            }
+            if (tickUpper > MAX_TICK) {
+                tickUpper = MAX_TICK;
+            }
+
+            tickLower = (tickLower / TICK_SPACING) * TICK_SPACING;
+            tickUpper = (tickUpper / TICK_SPACING) * TICK_SPACING;
+
+            // Double-check bounds after snapping
+            if (tickLower < MIN_TICK) tickLower = MIN_TICK;
+            if (tickUpper > MAX_TICK) tickUpper = MAX_TICK;
+            if (tickLower >= tickUpper) revert InvalidRange();
         }
-        if (tickUpper > MAX_TICK) {
-            tickUpper = MAX_TICK;
-        }
-        
-        tickLower = (tickLower / TICK_SPACING) * TICK_SPACING;
-        tickUpper = (tickUpper / TICK_SPACING) * TICK_SPACING;
-        
-        // Double-check bounds after snapping
-        if (tickLower < MIN_TICK) tickLower = MIN_TICK;
-        if (tickUpper > MAX_TICK) tickUpper = MAX_TICK;
-        if (tickLower >= tickUpper) revert InvalidRange();
 
         // Final validation: ensure ticks are within absolute bounds
         require(tickLower >= MIN_TICK && tickLower <= MAX_TICK, "tickLower out of bounds");
@@ -222,9 +266,11 @@ contract wsXMRLiquidityRouter is IwsXmrLiquidityRouter {
             
             // Calculate exact amounts for this liquidity using the same sqrtDiff values
             if (sqrtDiff0 > 0) {
-                // Use FullMath to avoid overflow: amount0 = L * (1 << 96) * sqrtDiff0 / (sqrtUpper * sqrtPrice)
-                uint256 numerator = FullMath.mulDiv(uint256(targetLiq), 1 << 96, uint256(sqrtUpper));
-                amount0Desired = FullMath.mulDiv(numerator, sqrtDiff0, uint256(sqrtPriceX96));
+                // amount0 = L * (1 << 96) * sqrtDiff0 / (sqrtUpper * sqrtPrice).
+                // Divide by sqrtUpper before introducing the Q96 factor; dividing the
+                // Q96-scaled numerator first rounds wide-range positions to zero.
+                uint256 upperShare = FullMath.mulDiv(uint256(targetLiq), sqrtDiff0, uint256(sqrtUpper));
+                amount0Desired = FullMath.mulDiv(upperShare, 1 << 96, uint256(sqrtPriceX96));
             } else {
                 amount0Desired = 0;
             }
@@ -299,7 +345,12 @@ contract wsXMRLiquidityRouter is IwsXmrLiquidityRouter {
         (, , , , , , , uint128 liq, , , , ) =
             INonfungiblePositionManager(positionManager).positions(tokenId);
 
+        uint256 expectedCollateral;
+        uint256 expectedWsxmr;
         if (liq > 0) {
+            (uint160 sqrtPriceX96, , , , , , ) = IUniswapV3Pool(pool).slot0();
+            (expectedCollateral, expectedWsxmr) = _getAmountsAtSqrtPrice(tokenId, sqrtPriceX96);
+
             // D1: For a full drain of our own liquidity, Uniswap's internal slippage check
             // on decreaseLiquidity is not needed — no MEV can steal liquidity we own.
             // We verify the final collected amounts against the pool's spot price AFTER collect().
@@ -330,17 +381,12 @@ contract wsXMRLiquidityRouter is IwsXmrLiquidityRouter {
             : (amount1, amount0);
 
         // D2: Post-collect spot sanity check — verify returned amounts are within
-        // slippage tolerance of what the pool's current price predicts.
-        {
-            (uint160 sqrtPriceX96, , , , , , ) = IUniswapV3Pool(pool).slot0();
-            (uint256 expectedCollateral, uint256 expectedWsxmr) = _getAmountsAtSqrtPrice(tokenId, sqrtPriceX96);
-
-            if (expectedCollateral > 0 && collOut < (expectedCollateral * (BPS_DENOMINATOR - slippageBps)) / BPS_DENOMINATOR) {
-                revert SlippageExceeded();
-            }
-            if (expectedWsxmr > 0 && wsxmrOut < (expectedWsxmr * (BPS_DENOMINATOR - slippageBps)) / BPS_DENOMINATOR) {
-                revert SlippageExceeded();
-            }
+        // slippage tolerance of what the pool's price predicted before decreaseLiquidity.
+        if (expectedCollateral > 0 && collOut < (expectedCollateral * (BPS_DENOMINATOR - slippageBps)) / BPS_DENOMINATOR) {
+            revert SlippageExceeded();
+        }
+        if (expectedWsxmr > 0 && wsxmrOut < (expectedWsxmr * (BPS_DENOMINATOR - slippageBps)) / BPS_DENOMINATOR) {
+            revert SlippageExceeded();
         }
 
         INonfungiblePositionManager(positionManager).burn(tokenId);

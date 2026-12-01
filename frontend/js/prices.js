@@ -1,9 +1,10 @@
 // Display-only market prices (XMR-USD, collateral-USD).
 //
-// The protocol is oracle-free: no transaction path, capacity check, or
-// settlement ever reads these values. They exist purely for UI context —
-// vault cards, peg displays, preview math. LP-declared thresholds and
-// market-discovered prices are the only rates the contracts honor.
+// The protocol reads no trusted third-party oracle: no transaction path,
+// capacity check, or settlement ever reads these values. They exist purely
+// for UI context — vault cards, peg displays, preview math. LP-declared
+// threshold floors, the endogenous market-risk engine, and auction-discovered
+// execution prices are the only rates the contracts honor.
 //
 // Sources (in order): Yahoo Finance quote endpoints, then CoinGecko.
 // Per-chain collateral tickers live in CHAINS[key].collateral.priceProxy.
@@ -18,6 +19,7 @@ const DEFAULT_PROXIES = {
     SPY: { yahoo: 'SPY', coingecko: null },
     sDAI: { yahoo: null, coingecko: 'dai' },
     DAI: { yahoo: null, coingecko: 'dai' },
+    USDC: { fixedUsd: 1 },
 };
 const XMR_PROXIES = { yahoo: 'XMR-USD', coingecko: 'monero' };
 
@@ -34,6 +36,7 @@ function proxies() {
         xmrCg: XMR_PROXIES.coingecko,
         collYahoo: override.yahoo ?? def.yahoo ?? null,
         collCg: override.coingecko ?? def.coingecko ?? null,
+        collFixedUsd: override.fixedUsd ?? def.fixedUsd ?? null,
     };
 }
 
@@ -83,7 +86,29 @@ async function cgPrices(ids) {
  */
 export async function fetchDisplayPrices() {
     if (_cache && Date.now() - _cacheAt < CACHE_MS) return _cache;
-    const { xmrYahoo, xmrCg, collYahoo, collCg } = proxies();
+    const { xmrYahoo, xmrCg, collYahoo, collCg, collFixedUsd } = proxies();
+    if (collFixedUsd) {
+        // Stable USD collateral: no collateral-leg market call needed. Still
+        // fetch XMR normally; the fixed leg is display-only, never consensus.
+        try {
+            const xmr = await yahooPrice(xmrYahoo);
+            if (xmr) {
+                _cache = { xmr, coll: collFixedUsd, src: 'fixed-usd' };
+                _cacheAt = Date.now();
+                return _cache;
+            }
+        } catch { /* fall through */ }
+        try {
+            const [xmr] = await cgPrices([xmrCg]);
+            if (xmr) {
+                _cache = { xmr, coll: collFixedUsd, src: 'fixed-usd+coingecko' };
+                _cacheAt = Date.now();
+                return _cache;
+            }
+        } catch { /* exhausted */ }
+        _cache = null;
+        return null;
+    }
 
     // Yahoo: one call per symbol.
     try {

@@ -238,10 +238,12 @@ export async function updateEndogenousRiskUI() {
         const long = thresholdX(risk.longPrice);
         const coLP = compactNumber(coLPLiquidity || 0n);
         const minimum = compactNumber(minimumLiquidity || 0n);
+        const security = compactNumber(risk.oracleSecuritySystem || 0n);
+        const securityRequirement = compactNumber(risk.fullSecurityRequirement || risk.mintSecurityRequirement || 0n);
         detailEl.textContent = active
-            ? `TWAP windows ${short}/${medium}/${long}; co-LP liquidity ${coLP} counted (circular)`
-            : `market pricing inactive until time-weighted and current liquidity ≥ ${minimum}`;
-        detailEl.title = 'Prices are collateral units per wsXMR across short/medium/long windows. Co-LP liquidity is counted as endogenous depth; because it is backed by vault collateral, it is circular rather than independent manipulation resistance. Current active liquidity caps historical samples so withdrawn depth cannot activate the engine. The pool oracle only gates risk creation and liquidation triggers; auctions execute collateral settlement.';
+            ? `TWAP windows ${short}/${medium}/${long}; oracle security ${security}/${securityRequirement}; tracked co-LP ${coLP}`
+            : `market pricing inactive until readability and oracle-security floors pass (raw liquidity floor ${minimum})`;
+        detailEl.title = "Prices are collateral units per wsXMR across short/medium/long windows. Raw pool liquidity is only a readability floor; activation also requires weighted oracle security from direct oracle LP and discounted eligible co-LP. Instant-exit/concentrated co-LP receives no oracle-security credit, and a vault's own co-LP is excluded when judging that vault. Current active liquidity caps historical samples so withdrawn depth cannot activate the engine. The pool oracle only gates risk creation and liquidation triggers; auctions execute collateral settlement.";
     } catch (err) {
         modeEl.textContent = 'Unavailable';
         modeEl.style.color = 'var(--muted)';

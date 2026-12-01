@@ -14,7 +14,14 @@ interface ILiquidationAuctionFacet is IErrors {
 
     event KickStarted(address indexed vault, address indexed kicker, uint256 bond, uint256 auctionEnd);
     event ReauctionStarted(address indexed vault, address indexed kicker, uint256 bond, uint256 auctionEnd);
-    event AuctionOpened(address indexed vault, uint256 offeredCollateral);
+    event AuctionPartiallySettled(
+        address indexed vault,
+        address indexed bidder,
+        uint256 debtCleared,
+        uint256 clearingXBps,
+        uint256 bidderCollateral,
+        uint256 kickerChip
+    );
     event AuctionSettled(
         address indexed vault,
         address indexed bidder,
@@ -24,7 +31,6 @@ interface ILiquidationAuctionFacet is IErrors {
         uint256 kickerPayout,
         bool wrongfulKick
     );
-    event VaultFrozen(address indexed vault);
     event VaultBackstopped(
         address indexed oldVault,
         address indexed newVault,
@@ -45,6 +51,10 @@ interface ILiquidationAuctionFacet is IErrors {
 
     /// @notice Bid on an active auction — pay full debt, receive X(t)% of offered collateral.
     function bid(address lpVault) external;
+
+    /// @notice Bid a partial amount of remaining debt. Enabled only for auctions
+    ///         whose kick used FULL_ACTIVE endogenous confidence.
+    function bid(address lpVault, uint256 wsxmrAmount) external;
 
     /// @notice Resolve a no-bid auction — freeze the vault, return the bond.
     function resolveKick(address lpVault) external;

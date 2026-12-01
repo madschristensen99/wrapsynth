@@ -26,10 +26,18 @@ let currentFilter = 'all';
 async function init() {
   const chainKey = await bootChain();
   if (!chainKey) return;
+  const cfg = getActiveChain();
+  if (cfg) {
+    document.getElementById('chain-pill').textContent = cfg.name;
+    document.getElementById('acct-gas-label').textContent = `${cfg.nativeCurrency.symbol} Balance`;
+  }
   await initChainPicker(document.getElementById('chain-select'));
   // Simplest correct behavior for this read-only page: a chain switch
   // re-boots everything (fresh clients, fresh history scan).
-  window.addEventListener('wrapsynth:chainChanged', () => location.reload());
+  window.addEventListener('wrapsynth:chainChanged', (event) => {
+    const nextChain = event.detail?.chain;
+    if (nextChain && nextChain !== chainKey) location.reload();
+  });
   if (getActiveChain()?.evm === false) {
     // Non-EVM chain — account history lives in the Solana workspace on app.html
     const prompt = document.getElementById('connect-prompt');
@@ -47,12 +55,21 @@ async function init() {
   }
 
   // Listen for account changes
+  let disconnectTimer = null;
   onAccountsChanged(async (newAddr) => {
     if (newAddr) {
+      clearTimeout(disconnectTimer);
       await loadAccount(newAddr);
-    } else {
-      showConnectPrompt();
+      return;
     }
+    clearTimeout(disconnectTimer);
+    disconnectTimer = setTimeout(async () => {
+      try {
+        const accounts = await window.ethereum?.request({ method: 'eth_accounts' });
+        if (accounts && accounts.length > 0) return;
+      } catch { /* provider busy; fall through to disconnected UI */ }
+      showConnectPrompt();
+    }, 600);
   });
 
   // Connect button

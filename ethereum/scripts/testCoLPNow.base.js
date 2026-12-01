@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Test Co-LP positions on Base mainnet.
- * Opens a real co-LP position against the wsXMR/cbBTC pool and unwinds it.
+ * Opens a real co-LP position against the wsXMR/USDC pool and unwinds it.
  *
  * Oracle-free: no price pushes anywhere. The vault's declared
  * thresholdSharesPerWsxmr is the mint bound and par-settlement rate.
@@ -9,11 +9,11 @@
 
 require('dotenv').config({ path: require('path').join(__dirname, '../../.env') });
 const { ethers } = require('ethers');
-const { HUB_ADDRESS, WSXMR_ADDRESS, QQQB_ADDRESS, ED25519_HELPER, RPC_URL, EXPLORER } = require('./deploymentConfig.base');
+const { HUB_ADDRESS, WSXMR_ADDRESS, COLLATERAL_ADDRESS, ED25519_HELPER, RPC_URL, EXPLORER } = require('./deploymentConfig.base');
 
 // Vault threshold: normalized collateral (18-dec) per 1e8 wsXMR.
-// ~150% coverage at XMR=$390, BTC=$100k → 0.00585 cbBTC per wsXMR.
-const THRESHOLD = ethers.utils.parseUnits('0.00585', 18);
+// ~150% coverage at XMR=$420 → 630 USDC per wsXMR (normalized units).
+const THRESHOLD = ethers.utils.parseUnits('630', 18);
 
 const VAULT_TUPLE =
     'tuple(address lpAddress, uint256 collateralShares, uint256 lockedCollateral, ' +
@@ -22,7 +22,8 @@ const VAULT_TUPLE =
     'uint16 burnRewardBps, uint256 liquidationNonce, uint256 mintNonce, ' +
     'uint256 minBurnAmount, bool active, uint256 deployedCollateral, ' +
     'uint256 deployedWsxmr, uint16 maxCoLPRangeBps, uint256 mintTimeoutBlocks, ' +
-    'uint256 burnTimeoutBlocks, uint256 pendingMintCount)';
+    'uint256 burnTimeoutBlocks, uint256 pendingMintCount, uint256 maxDebtWsxmr, ' +
+    'uint256 interLPPayableTotal, uint256 interLPReceivableTotal)';
 
 async function main() {
     if (!process.env.PRIVATE_KEY) {
@@ -79,7 +80,7 @@ async function main() {
 
     const hub = new ethers.Contract(HUB_ADDRESS, hubAbi, wallet);
     const wsxmr = new ethers.Contract(WSXMR_ADDRESS, erc20Abi, wallet);
-    const cbbtc = new ethers.Contract(QQQB_ADDRESS, erc20Abi, wallet);
+    const usdc = new ethers.Contract(COLLATERAL_ADDRESS, erc20Abi, wallet);
     const ed25519Helper = new ethers.Contract(ED25519_HELPER, ed25519HelperAbi, provider);
 
     console.log('Hub liquidityRouter:', await hub.liquidityRouter());
@@ -104,20 +105,20 @@ async function main() {
         ? vault.collateralShares.sub(vault.lockedCollateral) : ethers.BigNumber.from(0);
     console.log('  Vault idle collateral (normalized):', ethers.utils.formatEther(idle));
 
-    // idle is normalized 18-dec; deposits are raw cbBTC (8-dec, scale 1e10).
-    const wantRaw = ethers.utils.parseUnits('0.0005', 8); // ~$40 cbBTC
-    const wantNorm = wantRaw.mul(ethers.BigNumber.from(10).pow(10));
+    // idle is normalized 18-dec; deposits are raw USDC (6-dec, scale 1e12).
+    const wantRaw = ethers.utils.parseUnits('40', 6); // 40 USDC
+    const wantNorm = wantRaw.mul(ethers.BigNumber.from(10).pow(12));
     if (idle.lt(wantNorm)) {
-        const cbbtcBalance = await cbbtc.balanceOf(wallet.address);
-        if (cbbtcBalance.gte(wantRaw)) {
-            await (await cbbtc.approve(HUB_ADDRESS, wantRaw)).wait();
+        const usdcBalance = await usdc.balanceOf(wallet.address);
+        if (usdcBalance.gte(wantRaw)) {
+            await (await usdc.approve(HUB_ADDRESS, wantRaw)).wait();
             await (await hub.depositCollateral(wantRaw, { gasLimit: 500000 })).wait();
-            console.log('  Deposited', ethers.utils.formatUnits(wantRaw, 8), 'cbBTC');
+            console.log('  Deposited', ethers.utils.formatUnits(wantRaw, 6), 'USDC');
         } else {
-            console.log('  cbBTC balance', ethers.utils.formatUnits(cbbtcBalance, 8), '— depositing what is available');
-            if (cbbtcBalance.gt(0)) {
-                await (await cbbtc.approve(HUB_ADDRESS, cbbtcBalance)).wait();
-                await (await hub.depositCollateral(cbbtcBalance, { gasLimit: 500000 })).wait();
+            console.log('  USDC balance', ethers.utils.formatUnits(usdcBalance, 6), '— depositing what is available');
+            if (usdcBalance.gt(0)) {
+                await (await usdc.approve(HUB_ADDRESS, usdcBalance)).wait();
+                await (await hub.depositCollateral(usdcBalance, { gasLimit: 500000 })).wait();
             }
         }
     }
@@ -165,7 +166,7 @@ async function main() {
 
     // Collateral leg sized generously against the wsXMR leg — the pool's
     // spot decides the actual deployment ratio.
-    const collateralForCoLP = ethers.utils.parseUnits('0.0005', 8); // ~$40 cbBTC
+    const collateralForCoLP = ethers.utils.parseUnits('40', 6); // 40 USDC
 
     await (await wsxmr.approve(HUB_ADDRESS, wsxmrToDeposit)).wait();
 

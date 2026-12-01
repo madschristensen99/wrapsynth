@@ -45,13 +45,6 @@ abstract contract BurnFacetBase is wsXmrStorage, IErrors {
     event BurnForceSettled(bytes32 indexed requestId, uint256 collateralPayout);
     event BurnProposalDeclined(bytes32 indexed requestId, bytes32 userSecret);
     event BurnRefunded(bytes32 indexed requestId, bytes32 userSecret);
-    event InterLPClaimCreated(
-        bytes32 indexed claimId,
-        address indexed issuerVault,
-        address indexed claimantVault,
-        uint256 wsxmrAmount,
-        bytes32 burnRequestId
-    );
     event BurnSecretRevealed(bytes32 indexed requestId, bytes32 secret);
     event BurnRequestsCleanedUp(address indexed vault, uint256 removed);
 

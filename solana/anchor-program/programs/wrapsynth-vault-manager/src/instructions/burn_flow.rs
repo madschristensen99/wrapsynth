@@ -1,4 +1,5 @@
 use anchor_lang::prelude::*;
+use anchor_spl::token::{Mint as CollateralMint, Token, TokenAccount as CollateralTokenAccount};
 use anchor_spl::token_2022::{burn as burn_tokens, mint_to, Burn as BurnCpi, MintTo, Token2022};
 use anchor_spl::token_interface::{Mint, TokenAccount};
 
@@ -7,10 +8,8 @@ use crate::errors::WrapSynthError;
 use crate::instructions::vault_management::slash_to_pool;
 use crate::state::{BurnRequest, BurnStatus, GlobalState, PendingReturns, Vault};
 use crate::utils::{
-    math::{
-        free_collateral, get_actual_debt, normalize_debt, par_lamports,
-        required_lamports,
-    },
+    market::coverage_threshold,
+    math::{free_collateral, get_actual_debt, normalize_debt, par_lamports, required_lamports},
     mul_verify, verify_public_key,
 };
 
@@ -92,9 +91,9 @@ fn _request_burn(
     require!(!vault.kick_active, WrapSynthError::KickActive);
     require!(!vault.frozen, WrapSynthError::VaultFrozen);
 
-    let threshold = vault.threshold_lamports_per_wsxmr;
+    let threshold = coverage_threshold(&mut ctx.accounts.market_pool, vault)?;
     require!(
-        threshold >= MIN_THRESHOLD_LAMPORTS,
+        threshold >= MIN_THRESHOLD_COLLATERAL,
         WrapSynthError::BelowMinThreshold
     );
 
@@ -341,6 +340,7 @@ pub fn reveal_burn_secret(ctx: Context<RevealBurnSecret>, secret: [u8; 32]) -> R
 // ─── settle_burn ──────────────────────────────────────────────────────────────
 
 pub fn settle_burn(ctx: Context<SettleBurn>) -> Result<()> {
+    let vault_account_info = ctx.accounts.vault.to_account_info();
     let request = &mut ctx.accounts.burn_request;
     require!(
         request.status == BurnStatus::Committed,
@@ -355,9 +355,11 @@ pub fn settle_burn(ctx: Context<SettleBurn>) -> Result<()> {
         request,
         &mut ctx.accounts.vault,
         &mut *ctx.accounts.global_state.load_mut()?,
-        &ctx.accounts.vault_collateral_escrow,
-        &ctx.accounts.collateral_escrow,
-        &ctx.accounts.system_program,
+        &vault_account_info,
+        &ctx.accounts.vault_collateral_escrow.to_account_info(),
+        &ctx.accounts.collateral_mint.to_account_info(),
+        &ctx.accounts.collateral_escrow.to_account_info(),
+        &ctx.accounts.collateral_token_program,
         &mut ctx.accounts.user_pending_returns,
     )
 }
@@ -366,6 +368,7 @@ pub fn settle_burn(ctx: Context<SettleBurn>) -> Result<()> {
 
 pub fn finalize_burn(ctx: Context<FinalizeBurn>, secret: [u8; 32]) -> Result<()> {
     require!(secret != [0u8; 32], WrapSynthError::InvalidSecret);
+    let vault_account_info = ctx.accounts.vault.to_account_info();
     let request = &mut ctx.accounts.burn_request;
     require!(
         request.status == BurnStatus::Committed,
@@ -389,9 +392,11 @@ pub fn finalize_burn(ctx: Context<FinalizeBurn>, secret: [u8; 32]) -> Result<()>
         request,
         &mut ctx.accounts.vault,
         &mut *ctx.accounts.global_state.load_mut()?,
-        &ctx.accounts.vault_collateral_escrow,
-        &ctx.accounts.collateral_escrow,
-        &ctx.accounts.system_program,
+        &vault_account_info,
+        &ctx.accounts.vault_collateral_escrow.to_account_info(),
+        &ctx.accounts.collateral_mint.to_account_info(),
+        &ctx.accounts.collateral_escrow.to_account_info(),
+        &ctx.accounts.collateral_token_program,
         &mut ctx.accounts.user_pending_returns,
     )
 }
@@ -404,9 +409,11 @@ fn settle_burn_internal<'a>(
     request: &mut BurnRequest,
     vault: &mut Vault,
     global: &mut GlobalState,
+    vault_account: &AccountInfo<'a>,
     vault_collateral_escrow: &AccountInfo<'a>,
+    collateral_mint: &AccountInfo<'a>,
     collateral_escrow: &AccountInfo<'a>,
-    system_program: &Program<'a, System>,
+    collateral_token_program: &Program<'a, Token>,
     user_pending_returns: &mut PendingReturns,
 ) -> Result<()> {
     // EVM _settleBurn parity: the reward is paid as locked at request time —
@@ -455,10 +462,13 @@ fn settle_burn_internal<'a>(
         // outstanding global borrow is fine.
         slash_to_pool(
             vault,
+            vault_account,
             vault_collateral_escrow,
+            collateral_mint,
             collateral_escrow,
-            &system_program.to_account_info(),
+            collateral_token_program,
             safe_reward,
+            COLLATERAL_TOKEN_DECIMALS,
         )?;
     }
 
@@ -510,6 +520,7 @@ pub fn claim_slashed_collateral(
         WrapSynthError::InvalidUserSecret
     );
 
+    let vault_account_info = ctx.accounts.vault.to_account_info();
     let vault = &mut ctx.accounts.vault;
     let global = &mut ctx.accounts.global_state.load_mut()?;
 
@@ -566,10 +577,13 @@ pub fn claim_slashed_collateral(
             .ok_or(WrapSynthError::MathOverflow)?;
         slash_to_pool(
             vault,
-            &ctx.accounts.vault_collateral_escrow,
-            &ctx.accounts.collateral_escrow,
-            &ctx.accounts.system_program.to_account_info(),
+            &vault_account_info,
+            &ctx.accounts.vault_collateral_escrow.to_account_info(),
+            &ctx.accounts.collateral_mint.to_account_info(),
+            &ctx.accounts.collateral_escrow.to_account_info(),
+            &ctx.accounts.collateral_token_program,
             user_payout,
+            COLLATERAL_TOKEN_DECIMALS,
         )?;
     }
 
@@ -613,17 +627,21 @@ pub fn abort_burn(ctx: Context<AbortBurn>) -> Result<()> {
         vault.locked_collateral -= total_lock;
     }
 
-    let global = &mut ctx.accounts.global_state.load_mut()?;
-    if global.global_pending_burn_debt < request.wsxmr_amount {
-        global.global_pending_burn_debt = 0;
-    } else {
-        global.global_pending_burn_debt -= request.wsxmr_amount;
-    }
+    // Scope the zero-copy mutable borrow: the same GlobalState account is the
+    // mint authority in the CPI below and must not still be borrowed there.
+    let gs_bump = {
+        let global = &mut ctx.accounts.global_state.load_mut()?;
+        if global.global_pending_burn_debt < request.wsxmr_amount {
+            global.global_pending_burn_debt = 0;
+        } else {
+            global.global_pending_burn_debt -= request.wsxmr_amount;
+        }
+        global.bump
+    };
 
     vault.active_burn_count = vault.active_burn_count.saturating_sub(1);
 
     // Restore wsXMR to holder
-    let gs_bump = global.bump;
     let gs_info = ctx.accounts.global_state.to_account_info();
     let seeds: &[&[u8]] = &[GLOBAL_STATE_SEED, &[gs_bump]];
     let signer_seeds = &[seeds];
@@ -662,6 +680,7 @@ pub fn force_settle_burn(ctx: Context<ForceSettleBurn>) -> Result<()> {
         WrapSynthError::DeadlineNotExpired
     );
 
+    let vault_account_info = ctx.accounts.vault.to_account_info();
     let vault = &mut ctx.accounts.vault;
     let global = &mut ctx.accounts.global_state.load_mut()?;
 
@@ -712,10 +731,13 @@ pub fn force_settle_burn(ctx: Context<ForceSettleBurn>) -> Result<()> {
             .ok_or(WrapSynthError::MathOverflow)?;
         slash_to_pool(
             vault,
-            &ctx.accounts.vault_collateral_escrow,
-            &ctx.accounts.collateral_escrow,
-            &ctx.accounts.system_program.to_account_info(),
+            &vault_account_info,
+            &ctx.accounts.vault_collateral_escrow.to_account_info(),
+            &ctx.accounts.collateral_mint.to_account_info(),
+            &ctx.accounts.collateral_escrow.to_account_info(),
+            &ctx.accounts.collateral_token_program,
             user_base,
+            COLLATERAL_TOKEN_DECIMALS,
         )?;
     }
 
@@ -879,6 +901,9 @@ pub struct RequestBurn<'info> {
     )]
     pub global_state: AccountLoader<'info, GlobalState>,
 
+    #[account(mut, seeds = [MARKET_POOL_SEED], bump = market_pool.bump)]
+    pub market_pool: Box<Account<'info, crate::state::MarketPool>>,
+
     #[account(
         init,
         payer = user,
@@ -889,11 +914,10 @@ pub struct RequestBurn<'info> {
     pub burn_request: Box<Account<'info, BurnRequest>>,
 
     #[account(mut)]
-    pub wsxmr_mint: InterfaceAccount<'info, Mint>,
+    pub wsxmr_mint: Box<InterfaceAccount<'info, Mint>>,
 
     #[account(mut)]
-    pub user_wsxmr_ata: InterfaceAccount<'info, TokenAccount>,
-
+    pub user_wsxmr_ata: Box<InterfaceAccount<'info, TokenAccount>>,
 
     pub token_program: Program<'info, Token2022>,
     pub system_program: Program<'info, System>,
@@ -984,23 +1008,27 @@ pub struct SettleBurn<'info> {
     )]
     pub user_pending_returns: Box<Account<'info, PendingReturns>>,
 
+    #[account(constraint = collateral_mint.key() == global_state.load()?.collateral_mint @ WrapSynthError::InvalidCollateralAccount)]
+    pub collateral_mint: Box<Account<'info, CollateralMint>>,
 
-    /// CHECK: lamport-only vault collateral escrow PDA — validated by seeds
     #[account(
         mut,
         seeds = [VAULT_COLLATERAL_SEED, vault.key().as_ref()],
         bump,
+        constraint = vault_collateral_escrow.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount,
+        constraint = vault_collateral_escrow.owner == vault.key() @ WrapSynthError::InvalidCollateralAccount,
     )]
-    pub vault_collateral_escrow: AccountInfo<'info>,
+    pub vault_collateral_escrow: Box<Account<'info, CollateralTokenAccount>>,
 
-    /// CHECK: lamport-only program collateral pool PDA — validated by seeds
     #[account(
         mut,
         seeds = [PROGRAM_COLLATERAL_SEED],
         bump,
+        constraint = collateral_escrow.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount,
     )]
-    pub collateral_escrow: AccountInfo<'info>,
+    pub collateral_escrow: Box<Account<'info, CollateralTokenAccount>>,
 
+    pub collateral_token_program: Program<'info, Token>,
     pub token_program: Program<'info, Token2022>,
     pub system_program: Program<'info, System>,
 }
@@ -1044,23 +1072,27 @@ pub struct FinalizeBurn<'info> {
     )]
     pub user_pending_returns: Box<Account<'info, PendingReturns>>,
 
+    #[account(constraint = collateral_mint.key() == global_state.load()?.collateral_mint @ WrapSynthError::InvalidCollateralAccount)]
+    pub collateral_mint: Box<Account<'info, CollateralMint>>,
 
-    /// CHECK: lamport-only vault collateral escrow PDA — validated by seeds
     #[account(
         mut,
         seeds = [VAULT_COLLATERAL_SEED, vault.key().as_ref()],
         bump,
+        constraint = vault_collateral_escrow.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount,
+        constraint = vault_collateral_escrow.owner == vault.key() @ WrapSynthError::InvalidCollateralAccount,
     )]
-    pub vault_collateral_escrow: AccountInfo<'info>,
+    pub vault_collateral_escrow: Box<Account<'info, CollateralTokenAccount>>,
 
-    /// CHECK: lamport-only program collateral pool PDA — validated by seeds
     #[account(
         mut,
         seeds = [PROGRAM_COLLATERAL_SEED],
         bump,
+        constraint = collateral_escrow.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount,
     )]
-    pub collateral_escrow: AccountInfo<'info>,
+    pub collateral_escrow: Box<Account<'info, CollateralTokenAccount>>,
 
+    pub collateral_token_program: Program<'info, Token>,
     pub token_program: Program<'info, Token2022>,
     pub system_program: Program<'info, System>,
 }
@@ -1104,23 +1136,27 @@ pub struct ClaimSlashedCollateral<'info> {
     )]
     pub user_pending_returns: Box<Account<'info, PendingReturns>>,
 
+    #[account(constraint = collateral_mint.key() == global_state.load()?.collateral_mint @ WrapSynthError::InvalidCollateralAccount)]
+    pub collateral_mint: Box<Account<'info, CollateralMint>>,
 
-    /// CHECK: lamport-only vault collateral escrow PDA — validated by seeds
     #[account(
         mut,
         seeds = [VAULT_COLLATERAL_SEED, vault.key().as_ref()],
         bump,
+        constraint = vault_collateral_escrow.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount,
+        constraint = vault_collateral_escrow.owner == vault.key() @ WrapSynthError::InvalidCollateralAccount,
     )]
-    pub vault_collateral_escrow: AccountInfo<'info>,
+    pub vault_collateral_escrow: Box<Account<'info, CollateralTokenAccount>>,
 
-    /// CHECK: lamport-only program collateral pool PDA — validated by seeds
     #[account(
         mut,
         seeds = [PROGRAM_COLLATERAL_SEED],
         bump,
+        constraint = collateral_escrow.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount,
     )]
-    pub collateral_escrow: AccountInfo<'info>,
+    pub collateral_escrow: Box<Account<'info, CollateralTokenAccount>>,
 
+    pub collateral_token_program: Program<'info, Token>,
     pub token_program: Program<'info, Token2022>,
     pub system_program: Program<'info, System>,
 }
@@ -1151,10 +1187,10 @@ pub struct AbortBurn<'info> {
     pub burn_request: Box<Account<'info, BurnRequest>>,
 
     #[account(mut)]
-    pub wsxmr_mint: InterfaceAccount<'info, Mint>,
+    pub wsxmr_mint: Box<InterfaceAccount<'info, Mint>>,
 
     #[account(mut)]
-    pub user_wsxmr_ata: InterfaceAccount<'info, TokenAccount>,
+    pub user_wsxmr_ata: Box<InterfaceAccount<'info, TokenAccount>>,
 
     pub token_program: Program<'info, Token2022>,
     pub system_program: Program<'info, System>,
@@ -1192,23 +1228,27 @@ pub struct ForceSettleBurn<'info> {
     )]
     pub user_pending_returns: Box<Account<'info, PendingReturns>>,
 
+    #[account(constraint = collateral_mint.key() == global_state.load()?.collateral_mint @ WrapSynthError::InvalidCollateralAccount)]
+    pub collateral_mint: Box<Account<'info, CollateralMint>>,
 
-    /// CHECK: lamport-only vault collateral escrow PDA — validated by seeds
     #[account(
         mut,
         seeds = [VAULT_COLLATERAL_SEED, vault.key().as_ref()],
         bump,
+        constraint = vault_collateral_escrow.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount,
+        constraint = vault_collateral_escrow.owner == vault.key() @ WrapSynthError::InvalidCollateralAccount,
     )]
-    pub vault_collateral_escrow: AccountInfo<'info>,
+    pub vault_collateral_escrow: Box<Account<'info, CollateralTokenAccount>>,
 
-    /// CHECK: lamport-only program collateral pool PDA — validated by seeds
     #[account(
         mut,
         seeds = [PROGRAM_COLLATERAL_SEED],
         bump,
+        constraint = collateral_escrow.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount,
     )]
-    pub collateral_escrow: AccountInfo<'info>,
+    pub collateral_escrow: Box<Account<'info, CollateralTokenAccount>>,
 
+    pub collateral_token_program: Program<'info, Token>,
     pub token_program: Program<'info, Token2022>,
     pub system_program: Program<'info, System>,
 }
@@ -1240,10 +1280,10 @@ pub struct ResolveDeclinedProposal<'info> {
     pub burn_request: Box<Account<'info, BurnRequest>>,
 
     #[account(mut)]
-    pub wsxmr_mint: InterfaceAccount<'info, Mint>,
+    pub wsxmr_mint: Box<InterfaceAccount<'info, Mint>>,
 
     #[account(mut)]
-    pub user_wsxmr_ata: InterfaceAccount<'info, TokenAccount>,
+    pub user_wsxmr_ata: Box<InterfaceAccount<'info, TokenAccount>>,
 
     pub token_program: Program<'info, Token2022>,
     pub system_program: Program<'info, System>,

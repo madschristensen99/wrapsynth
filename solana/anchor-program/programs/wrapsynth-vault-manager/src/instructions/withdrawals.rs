@@ -1,6 +1,9 @@
 use anchor_lang::prelude::*;
 use anchor_lang::solana_program::program::invoke_signed;
 use anchor_lang::solana_program::system_instruction;
+use anchor_spl::token::{
+    self as collateral_token, Mint as CollateralMint, Token, TokenAccount as CollateralTokenAccount,
+};
 
 use crate::constants::*;
 use crate::errors::WrapSynthError;
@@ -50,25 +53,27 @@ pub fn withdraw_collateral_returns(ctx: Context<WithdrawCollateralReturns>) -> R
         .load_mut()?
         .global_pending_collateral = __global_pending_collateral_cur.saturating_sub(amount);
 
-    // Transfer lamports from the program collateral pool escrow to owner
-    let bump = ctx.bumps.collateral_escrow;
-    let seeds: &[&[u8]] = &[PROGRAM_COLLATERAL_SEED, &[bump]];
-    invoke_signed(
-        &system_instruction::transfer(
-            &ctx.accounts.collateral_escrow.key(),
-            &ctx.accounts.owner.key(),
-            amount,
+    // Transfer SPL collateral from the program pending-returns pool. The
+    // GlobalState PDA is the token authority and signs with its own seeds.
+    let bump = ctx.accounts.global_state.load()?.bump;
+    let seeds: &[&[u8]] = &[GLOBAL_STATE_SEED, &[bump]];
+    collateral_token::transfer_checked(
+        CpiContext::new_with_signer(
+            ctx.accounts.collateral_token_program.to_account_info(),
+            collateral_token::TransferChecked {
+                from: ctx.accounts.collateral_escrow.to_account_info(),
+                mint: ctx.accounts.collateral_mint.to_account_info(),
+                to: ctx.accounts.owner_collateral_ata.to_account_info(),
+                authority: ctx.accounts.global_state.to_account_info(),
+            },
+            &[seeds],
         ),
-        &[
-            ctx.accounts.collateral_escrow.to_account_info(),
-            ctx.accounts.owner.to_account_info(),
-            ctx.accounts.system_program.to_account_info(),
-        ],
-        &[seeds],
+        amount,
+        ctx.accounts.collateral_mint.decimals,
     )?;
 
     msg!(
-        "Withdrew {} lamports of collateral returns for {}",
+        "Withdrew {} collateral units for {}",
         amount,
         ctx.accounts.owner.key()
     );
@@ -134,14 +139,26 @@ pub struct WithdrawCollateralReturns<'info> {
     )]
     pub global_state: AccountLoader<'info, GlobalState>,
 
-    /// CHECK: lamport-only program collateral escrow (pending returns pool)
+    #[account(constraint = collateral_mint.key() == global_state.load()?.collateral_mint @ WrapSynthError::InvalidCollateralAccount)]
+    pub collateral_mint: Box<Account<'info, CollateralMint>>,
+
     #[account(
         mut,
         seeds = [PROGRAM_COLLATERAL_SEED],
         bump,
+        constraint = collateral_escrow.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount,
+        constraint = collateral_escrow.owner == global_state.key() @ WrapSynthError::InvalidCollateralAccount,
     )]
-    pub collateral_escrow: AccountInfo<'info>,
+    pub collateral_escrow: Box<Account<'info, CollateralTokenAccount>>,
 
+    #[account(
+        mut,
+        constraint = owner_collateral_ata.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount,
+        constraint = owner_collateral_ata.owner == owner.key() @ WrapSynthError::Unauthorized,
+    )]
+    pub owner_collateral_ata: Box<Account<'info, CollateralTokenAccount>>,
+
+    pub collateral_token_program: Program<'info, Token>,
     pub system_program: Program<'info, System>,
 }
 

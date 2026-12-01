@@ -120,14 +120,6 @@ interface IVaultFacet is IErrors {
     /// @param token Token address (address(0) for ETH)
     function withdrawReturns(address token) external;
     
-    /// @notice Confirm that an inter-LP settlement claim was satisfied off-chain.
-    /// @dev Callable only by the claimant vault. In v1 the XMR settlement leg is verified
-    ///      off-chain by the claimant; collateral default remains available before confirmation.
-    function confirmInterLPClaimSettled(bytes32 claimId) external;
-
-    /// @notice Claim issuer collateral for an expired unsettled inter-LP obligation.
-    function claimInterLPCollateral(bytes32 claimId) external;
-
     // ========== VIEW FUNCTIONS ==========
     
     /// @notice Get vault details

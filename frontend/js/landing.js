@@ -11,7 +11,7 @@
 // that card to "--" rather than blanking the page. DexScreener responses
 // are cached in sessionStorage and refreshed every REFRESH_MS.
 
-import { CHAINS, loadDeployment } from './config.js?v=3.66';
+import { CHAINS, loadDeployment, experimentalChainsEnabled } from './config.js?v=3.66';
 
 const REFRESH_MS = 60_000;
 const DEX_CACHE_MS = 60_000;
@@ -72,7 +72,7 @@ async function fetchDex(slug, pool) {
 }
 
 // ─── On-chain pool fallback ─────────────────────────────────────────────────
-// DexScreener drops tiny pools from its index (Base wsXMR/cbBTC has done this
+// DexScreener drops tiny pools from its index (the old Base wsXMR/cbBTC pool did this
 // repeatedly). When a pair comes back null, derive the price + liquidity
 // straight from the pool contract so the card never goes empty:
 //   rawRate = (sqrtPriceX96 / 2^96)^2  = raw token1 per raw token0
@@ -250,14 +250,14 @@ async function readSolanaStats(key) {
     out.supply = parseFloat(supplyRes?.value?.uiAmountString || supplyRes?.value?.uiAmount || 0) || 0;
     out.vaults = vaults.length;
 
-    let lamports = 0n, debt = 0n;
+    let collateralRaw = 0n, debt = 0n;
     for (const v of vaults) {
-        lamports += BigInt(v.account.collateralAmount.toString());
+        collateralRaw += BigInt(v.account.collateralAmount.toString());
         debt += BigInt(v.account.normalizedDebt.toString());
     }
     out.collUsd = await fetchCollateralUsd(key, state.chains[key].cfg).catch(() => 0);
-    const sol = Number(lamports) / LAMPORTS;
-    out.tvlUsd = sol * out.collUsd;
+    const collateralUnits = Number(collateralRaw) / 1e6;
+    out.tvlUsd = collateralUnits * out.collUsd;
     out.debtUsd = (Number(debt) / 1e8) * out.xmrUsd;
     return out;
 }
@@ -308,7 +308,7 @@ function renderChainCard(key) {
         <a href="${cfg.explorer}/address/${hub}" target="_blank" rel="noopener">Hub ↗</a>
         <a href="${cfg.explorer}/token/${wsXMR}" target="_blank" rel="noopener">wsXMR ↗</a>
         <a href="#" onclick="copyHubAddr('${hub}',this);return false">Copy</a>
-        <a href="app.html?chain=${key}">Mint →</a>
+        <a href="app.html?chain=${key}${cfg.experimental ? '&experimental=1' : ''}">Mint →</a>
       </div>
     </div>`;
 }
@@ -371,8 +371,10 @@ async function main() {
 
     const live = document.getElementById('chain-live');
 
+    const includeExperimental = experimentalChainsEnabled();
     for (const key of Object.keys(CHAINS)) {
         const cfg = CHAINS[key];
+        if (cfg.experimental && !includeExperimental) continue;
         const D = await loadDeployment(key).catch(() => null);
         if (!D) continue;
         const DC = D.contracts || D;

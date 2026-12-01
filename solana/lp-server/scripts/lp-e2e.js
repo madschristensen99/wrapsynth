@@ -4,7 +4,7 @@
 // user and watches the LP server drive it: provide_lp_key → set_mint_ready →
 // (user reveals) → finalize_mint. Run with the lp-server already up:
 //
-//   LP_KEYPAIR=~/.config/solana/id.json PORT=3002 SKIP_DEPOSIT_VERIFICATION=1 \
+//   LP_KEYPAIR=~/.config/solana/id.json SKIP_DEPOSIT_VERIFICATION=1 \
 //     node server.js            # terminal 1
 //   node scripts/lp-e2e.js      # terminal 2
 

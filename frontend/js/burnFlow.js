@@ -295,7 +295,11 @@ export class BurnFlow {
 
         // Helper to derive and show the burn address from LP public keys
         const deriveAndShowAddress = async (secretHash, lpPublicSpendKey, lpPublicViewKey) => {
-            const { computeBurnAddress } = await import('./moneroCrypto.js?v=3.66');
+            const { computeBurnAddress, verifyPubkeyMatchesCommitment } = await import('./moneroCrypto.js?v=3.66');
+            const validBinding = await verifyPubkeyMatchesCommitment(lpPublicSpendKey, secretHash);
+            if (!validBinding) {
+                throw new Error('SECURITY: LP burn secretHash does not match lpPublicSpendKey — refusing to confirm Monero lock. Wait for proposal expiry to recover your wsXMR.');
+            }
             const userPublicKey = '0x' + Array.from(this.perBurnKeySet.publicSpendKey)
                 .map(b => b.toString(16).padStart(2, '0')).join('');
             const userViewKey = '0x' + Array.from(this.perBurnKeySet.publicViewKey)
@@ -758,8 +762,10 @@ export class BurnFlow {
                     }
 
                     // Txid known — verify it pays the shared address + track confirmations
-                    const { verifyTxPaysAddress } = await import('./moneroVerify.js?v=3.66');
-                    const res = await verifyTxPaysAddress(daemonUrl, this.moneroTxHash, this.sharedMoneroAddress, viewKeyLe);
+                    const { verifyTxPaysAddressQuorum } = await import('./moneroVerify.js?v=3.66');
+                    const configuredNodes = MONERO_CONFIG.publicNodes?.[MONERO_CONFIG.networkType] || [];
+                    const verificationNodes = [...new Set([daemonUrl, ...configuredNodes])].slice(0, 4);
+                    const res = await verifyTxPaysAddressQuorum(verificationNodes, this.moneroTxHash, this.sharedMoneroAddress, viewKeyLe, 2);
 
                     if (!res.found) {
                         // Tx exists but output doesn't pay us yet (or still relaying)
@@ -783,13 +789,15 @@ export class BurnFlow {
                         amount: `${xmrAmount} XMR`
                     });
 
-                    const amountSufficient = res.amount == null || res.amount >= expectedAtomic;
+                    const amountSufficient = res.amount != null && res.amount >= expectedAtomic;
                     if (res.inPool) {
                         showBurnScanProgress(`✓ XMR verified to shared address — in mempool, awaiting confirmations (0/${minConf})`);
                         updateBurnProgress('confirm-lock', `XMR verified — in mempool, 0/${minConf} confirmations`);
                         showBurnVerificationManual();
                     } else if (res.confirmations < minConf || !amountSufficient) {
-                        const why = !amountSufficient ? `amount ${xmrAmount} < expected` : `${res.confirmations}/${minConf} confirmations`;
+                        const why = !amountSufficient
+                            ? (res.amount == null ? 'amount could not be decoded' : `amount ${xmrAmount} < expected`)
+                            : `${res.confirmations}/${minConf} confirmations`;
                         showBurnScanProgress(`✓ XMR verified to shared address — ${why}`);
                         updateBurnProgress('confirm-lock', `XMR verified — ${why}`);
                         showBurnVerificationManual();

@@ -10,8 +10,13 @@ const DEVNET_URL = process.env.DEVNET_URL || "https://api.devnet.solana.com";
 const ROOT = path.join(__dirname, "..");
 const KEY_DIR = path.join(ROOT, "devnet");
 
-const PROGRAM_ID = new PublicKey("13yVZdDwtSYsfK4BsGHNPX9TwkYu4b1fm4gnaxN8cUm4"); // wrapsynth_vault_manager
+const PROGRAM_ID = new PublicKey(
+  "8avpPRoygFnvfxxXbSXvhhDxjVkybwzncuYk7o3cT7Em"
+); // wrapsynth_vault_manager
 const TOKEN_2022 = new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
+const TOKEN_PROGRAM = new PublicKey(
+  "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+);
 
 const GLOBAL_STATE_SEED = Buffer.from("global_state");
 const WSXMR_MINT_SEED = Buffer.from("wsxmr_mint");
@@ -24,8 +29,15 @@ const BURN_REQUEST_SEED = Buffer.from("burn_request");
 const SOL_ESCROW_SEED = Buffer.from("sol_escrow");
 const AUCTION_SEED = Buffer.from("auction");
 const AUCTION_BOND_SEED = Buffer.from("auction_bond");
+const MARKET_POOL_SEED = Buffer.from("market_pool");
+const MARKET_COLLATERAL_VAULT_SEED = Buffer.from("market_collateral_vault");
+const MARKET_WSXMR_VAULT_SEED = Buffer.from("market_wsxmr_vault");
+const CO_LP_POSITION_SEED = Buffer.from("co_lp_position");
+const CO_LP_REQUEST_SEED = Buffer.from("co_lp_request");
+const CO_LP_REQUEST_ESCROW_SEED = Buffer.from("co_lp_request_escrow");
 
-const findPda = (seeds, pid = PROGRAM_ID) => PublicKey.findProgramAddressSync(seeds, pid)[0];
+const findPda = (seeds, pid = PROGRAM_ID) =>
+  PublicKey.findProgramAddressSync(seeds, pid)[0];
 
 const conn = new Connection(DEVNET_URL, "confirmed");
 // Some RPC providers (Alchemy free tier) reject getProgramAccounts — re-route
@@ -51,7 +63,9 @@ if (!DEVNET_URL.includes("api.devnet.solana.com")) {
 }
 
 function loadKeypair(file) {
-  return Keypair.fromSecretKey(Uint8Array.from(JSON.parse(fs.readFileSync(file, "utf8"))));
+  return Keypair.fromSecretKey(
+    Uint8Array.from(JSON.parse(fs.readFileSync(file, "utf8")))
+  );
 }
 function saveKeypair(file, kp) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -67,15 +81,24 @@ function keypairOrNew(file) {
 }
 
 function adminKeypair() {
-  return loadKeypair(process.env.ADMIN_KEY || `${process.env.HOME}/.config/solana/id.json`);
+  return loadKeypair(
+    process.env.ADMIN_KEY || `${process.env.HOME}/.config/solana/id.json`
+  );
 }
 
 function makeProvider(payer) {
-  return new anchor.AnchorProvider(conn, new anchor.Wallet(payer), { commitment: "confirmed" });
+  return new anchor.AnchorProvider(conn, new anchor.Wallet(payer), {
+    commitment: "confirmed",
+  });
 }
 
 function loadProgram(payer) {
-  const idl = JSON.parse(fs.readFileSync(path.join(ROOT, "target/idl/wrapsynth_vault_manager.json"), "utf8"));
+  const idl = JSON.parse(
+    fs.readFileSync(
+      path.join(ROOT, "target/idl/wrapsynth_vault_manager.json"),
+      "utf8"
+    )
+  );
   return new anchor.Program(idl, makeProvider(payer));
 }
 
@@ -86,7 +109,11 @@ async function confirm(sig, timeoutMs = 60_000) {
     const st = await conn.getSignatureStatuses([sig]);
     const v = st?.value?.[0];
     if (v?.err) throw new Error("tx failed: " + JSON.stringify(v.err));
-    if (v?.confirmationStatus === "confirmed" || v?.confirmationStatus === "finalized") return;
+    if (
+      v?.confirmationStatus === "confirmed" ||
+      v?.confirmationStatus === "finalized"
+    )
+      return;
     await new Promise((r) => setTimeout(r, 2500));
   }
   throw new Error("confirmation timeout: " + sig);
@@ -109,13 +136,38 @@ async function rpcIx(builder, signers, payer) {
 }
 
 module.exports = {
-  DEVNET_URL, ROOT, KEY_DIR,
-  PROGRAM_ID, TOKEN_2022,
-  GLOBAL_STATE_SEED, WSXMR_MINT_SEED, PROGRAM_COLLATERAL_SEED,
-  VAULT_SEED, VAULT_COLLATERAL_SEED, PENDING_RETURNS_SEED,
-  MINT_REQUEST_SEED, BURN_REQUEST_SEED, SOL_ESCROW_SEED,
-  AUCTION_SEED, AUCTION_BOND_SEED,
-  findPda, conn, loadKeypair, saveKeypair, keypairOrNew, adminKeypair,
-  makeProvider, loadProgram,
-  confirm, sendAndConfirm, rpcIx,
+  DEVNET_URL,
+  ROOT,
+  KEY_DIR,
+  PROGRAM_ID,
+  TOKEN_2022,
+  TOKEN_PROGRAM,
+  GLOBAL_STATE_SEED,
+  WSXMR_MINT_SEED,
+  PROGRAM_COLLATERAL_SEED,
+  VAULT_SEED,
+  VAULT_COLLATERAL_SEED,
+  PENDING_RETURNS_SEED,
+  MINT_REQUEST_SEED,
+  BURN_REQUEST_SEED,
+  SOL_ESCROW_SEED,
+  AUCTION_SEED,
+  AUCTION_BOND_SEED,
+  MARKET_POOL_SEED,
+  MARKET_COLLATERAL_VAULT_SEED,
+  MARKET_WSXMR_VAULT_SEED,
+  CO_LP_POSITION_SEED,
+  CO_LP_REQUEST_SEED,
+  CO_LP_REQUEST_ESCROW_SEED,
+  findPda,
+  conn,
+  loadKeypair,
+  saveKeypair,
+  keypairOrNew,
+  adminKeypair,
+  makeProvider,
+  loadProgram,
+  confirm,
+  sendAndConfirm,
+  rpcIx,
 };

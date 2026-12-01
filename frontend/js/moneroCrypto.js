@@ -81,7 +81,7 @@ function keccak256(data) {
 function base58Encode(data) {
     const ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
     const BLOCK_SIZE = 8;
-    const ENCODED_BLOCK_SIZES = [0, 2, 3, 5, 6, 7, 8, 9, 11];
+    const ENCODED_BLOCK_SIZES = [0, 2, 3, 5, 6, 7, 9, 10, 11];
 
     function encodeBlock(block) {
         let num = 0n;
@@ -164,6 +164,26 @@ export async function computeBurnAddress(userPublicKey, userViewKey, lpPublicSpe
     const combinedViewKey = userViewBytes;
     
     return deriveMoneroAddress(combinedSpendKey, combinedViewKey, true);
+}
+
+/**
+ * Verify that a compressed Ed25519 public key (32-byte hex) decompresses to the
+ * exact affine point committed in `commitmentHex` (`keccak256(abi.encodePacked(px, py))`).
+ * Protects clients from malicious LPs posting mismatched commitments vs spend keys.
+ */
+export async function verifyPubkeyMatchesCommitment(pubKeyHex, commitmentHex) {
+    try {
+        if (!pubKeyHex || !commitmentHex) return false;
+        const ed = await import('https://esm.sh/@noble/ed25519@2.0.0');
+        const point = ed.ExtendedPoint.fromHex(pubKeyHex.replace(/^0x/, ''));
+        const affine = point.toAffine();
+        const pxHex = affine.x.toString(16).padStart(64, '0');
+        const pyHex = affine.y.toString(16).padStart(64, '0');
+        const computed = viemKeccak256('0x' + pxHex + pyHex);
+        return computed.toLowerCase() === commitmentHex.toLowerCase();
+    } catch {
+        return false;
+    }
 }
 
 /**

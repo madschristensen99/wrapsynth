@@ -118,6 +118,7 @@ lcov.info
 .env.production
 .env.development
 .env.test
+.env.generated*
 
 # Private keys (NEVER commit these!)
 *.key

@@ -7,9 +7,12 @@ import { spawn, execSync } from 'child_process';
 import { setTimeout } from 'timers/promises';
 import * as ethers from 'ethers';
 import 'dotenv/config';
+import path from 'path';
+import { fileURLToPath } from 'url';
 
 // ─── Config ─────────────────────────────────────────────────────────────────
-const WALLET_DIR = '/home/remsee/wsFrontendOverhaul/lp-server-js/monero-wallets';
+const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
+const WALLET_DIR = process.env.MONERO_WALLET_DIR || path.join(SCRIPT_DIR, 'monero-wallets');
 const WALLET_NAME = 'lp-wallet';
 
 // SECURITY: never hardcode a wallet password in a tracked file. A previous revision
@@ -20,47 +23,27 @@ const WALLET_NAME = 'lp-wallet';
 // The password now comes from the environment (.env is gitignored) and a weak value
 // is rejected outright.
 const WALLET_PASSWORD = process.env.MONERO_WALLET_PASSWORD;
-if (!WALLET_PASSWORD || WALLET_PASSWORD.length < 16) {
-  console.error(
-    '\nRefusing to create a wallet with a weak or hardcoded password.\n' +
-    '  Set MONERO_WALLET_PASSWORD in lp-server-js/.env (>= 16 chars).\n' +
-    '  Generate one with:  openssl rand -hex 24\n'
-  );
-  process.exit(1);
-}
 
 const RPC_PORT = 18082;
-const DAEMON_URL = 'xmr-node.cakewallet.com:18081'; // no https:// prefix!
+const DAEMON_URL = process.env.MONERO_DAEMON_ADDRESS || '127.0.0.1:18081'; // host:port, no https:// prefix
 
 // ─── Generate Monero keys ───────────────────────────────────────────────────
 // Monero private spend key = random 32 bytes
 // Private view key = keccak256(spend_key)
 // Address derived from public keys
 
-function generateKeys() {
-  const spendKey = randomBytes(32);
-  const viewKey = Buffer.from(ethers.keccak256(spendKey).slice(2), 'hex');
-
-  // Reduce both modulo Ed25519 group order
+export function generateKeys() {
   const ED25519_L = 2n ** 252n + 27742317777372353535851937790883648493n;
 
-  function reduceModL(bytes) {
-    let n = 0n;
-    for (let i = 0; i < 32; i++) {
-      n = (n << 8n) | BigInt(bytes[i]);
-    }
-    const reduced = n % ED25519_L;
-    const out = Buffer.alloc(32);
-    let tmp = reduced;
-    for (let i = 31; i >= 0; i--) {
-      out[i] = Number(tmp & 0xffn);
-      tmp = tmp >> 8n;
-    }
-    return out;
+  function reduceLeScalar(bytes) {
+    // Monero private keys are canonical little-endian scalars modulo l.
+    const n = BigInt('0x' + Buffer.from(bytes).reverse().toString('hex')) % ED25519_L;
+    return Buffer.from(n.toString(16).padStart(64, '0'), 'hex').reverse();
   }
 
-  const spendKeyReduced = reduceModL(spendKey);
-  const viewKeyReduced = reduceModL(viewKey);
+  const spendKeyReduced = reduceLeScalar(randomBytes(32));
+  // Monero derives the private view key as sc_reduce32(keccak256(private_spend_key_le)).
+  const viewKeyReduced = reduceLeScalar(Buffer.from(ethers.keccak256(spendKeyReduced).slice(2), 'hex'));
 
   return {
     spendKey: spendKeyReduced.toString('hex'),
@@ -69,7 +52,7 @@ function generateKeys() {
 }
 
 // We need @noble/ed25519 to derive the address from keys
-async function deriveAddress(spendKeyHex, viewKeyHex) {
+export async function deriveAddress(spendKeyHex, viewKeyHex) {
   const ed = await import('@noble/ed25519');
   if (!ed.etc.sha512Sync) {
     ed.etc.sha512Sync = (...m) => createHash('sha512').update(Buffer.concat(m)).digest();
@@ -151,6 +134,15 @@ async function walletRpc(url, method, params = {}) {
 async function main() {
   console.log('=== WrapSynth LP Monero Wallet Creation ===\n');
 
+  if (!WALLET_PASSWORD || WALLET_PASSWORD.length < 16) {
+    console.error(
+      '\nRefusing to create a wallet with a weak or hardcoded password.\n' +
+      '  Set MONERO_WALLET_PASSWORD in lp-server-js/.env (>= 16 chars).\n' +
+      '  Generate one with:  openssl rand -hex 24\n'
+    );
+    process.exit(1);
+  }
+
   // 1. Generate keys
   console.log('1. Generating random Monero keys...');
   const keys = generateKeys();
@@ -165,14 +157,19 @@ async function main() {
   console.log(`   Wallet dir: ${WALLET_DIR}`);
   console.log(`   RPC port:   ${RPC_PORT}`);
 
+  const daemonSsl = process.env.MONERO_DAEMON_SSL || null;
+  const daemonSslArgs = daemonSsl ? ['--daemon-ssl', daemonSsl] : [];
+  const allowAnyCertArgs = process.env.MONERO_DAEMON_SSL_ALLOW_ANY_CERT === 'true' ? ['--daemon-ssl-allow-any-cert'] : [];
+  const daemonIsLocal = /^(127\.0\.0\.1|localhost)(:|$)/.test(DAEMON_URL);
+  const trustedDaemonArgs = daemonIsLocal ? ['--trusted-daemon'] : [];
   const rpcProcess = spawn('monero-wallet-rpc', [
     '--wallet-dir', WALLET_DIR,
     '--rpc-bind-port', String(RPC_PORT),
     '--rpc-bind-ip', '127.0.0.1',
     '--daemon-address', DAEMON_URL,
-    '--trusted-daemon',
-    '--daemon-ssl', 'enabled',
-    '--daemon-ssl-allow-any-cert',
+    ...trustedDaemonArgs,
+    ...daemonSslArgs,
+    ...allowAnyCertArgs,
     '--disable-rpc-login',
     '--non-interactive',
   ], {
@@ -251,14 +248,13 @@ async function main() {
 # Required: Private key of the LP vault wallet (0x...)
 PRIVATE_KEY=
 
-# RPC URL for the EVM chain (default: Gnosis Chain mainnet)
-RPC_URL=https://rpc.gnosischain.com
+# Per-chain EVM RPC URLs used by chains.json (adjust for your deployment)
+BASE_RPC_URLS=https://mainnet.base.org
+BNB_RPC_URLS=https://bsc-dataseed.binance.org
+ETH_RPC_URLS=https://ethereum-rpc.publicnode.com
 
-# HTTP server port
-PORT=3001
-
-# Burn auto-processing
-AUTO_PROCESS_BURNS=false
+# Burn auto-processing (event-driven — no HTTP server)
+AUTO_PROCESS_BURNS=true
 BURN_PROPOSE_DELAY_MS=5000
 BURN_FINALIZE_DELAY_MS=30000
 
@@ -280,8 +276,14 @@ MONERO_VIEW_KEY=${keys.viewKey}
 `;
 
   const fs = await import('fs');
-  fs.writeFileSync('/home/remsee/wsFrontendOverhaul/lp-server-js/.env', envContent);
-  console.log('   ✅ Written to lp-server-js/.env');
+  const envPath = path.join(SCRIPT_DIR, '.env');
+  const generatedEnvPath = path.join(SCRIPT_DIR, '.env.generated-monero-wallet');
+  const outputPath = fs.existsSync(envPath) ? generatedEnvPath : envPath;
+  if (fs.existsSync(envPath)) {
+    console.log('   Existing .env detected — refusing to overwrite operator configuration.');
+  }
+  fs.writeFileSync(outputPath, envContent, { mode: 0o600 });
+  console.log(`   ✅ Written to ${outputPath}`);
 
   // 7. Print summary
   console.log('\n=== Wallet Summary ===');
@@ -304,7 +306,9 @@ MONERO_VIEW_KEY=${keys.viewKey}
   await new Promise(() => {});
 }
 
-main().catch(err => {
-  console.error('\n❌ Error:', err.message);
-  process.exit(1);
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch(err => {
+    console.error('\n❌ Error:', err.message);
+    process.exit(1);
+  });
+}

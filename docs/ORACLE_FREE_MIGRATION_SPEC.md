@@ -1,18 +1,23 @@
 # Oracle-Free wsXMR — Migration Spec
 
-> **Status: spec for implementation.** Supersedes the concept stage of
-> `AUCTION_LIQUIDATION.md`. Goal: remove every external price dependency
-> (RedStone, Pyth, precompiles, TWAP feed pools) from consensus. Prices
-> survive only as (a) negotiated terms between consenting counterparties,
-> (b) LP self-declared collateralization quotes, and (c) market-discovered
-> settlement inside auctions/pools. Display-only UI pricing is exempt —
-> it never gates a transaction.
+> **Status: historical / superseded implementation spec.** This document
+> describes the first oracle-free migration: LP self-declared thresholds plus
+> permissionless bonded kicks as the primary collateral-risk model. That model
+> was implemented, but it is **no longer the current primary EVM risk model**.
+> The current endogenous-CDP/hardened design is documented in
+> `CDP_TWAP_DECISION.md`, `ENDOGENOUS_CDP_BNB_BASE.md`, and
+> `ENDOGENOUS_ORACLE_HARDENING_SPEC.md`; the contracts are authoritative.
 >
-> **Drivers:** RedStone sunset its public pull gateways (permanent off
-> 2026-10-29); its successors require identified, revocable API keys —
-> a censorship vector for a privacy-coin protocol. Pyth gates Hermes
-> behind a paid key. No third-party oracle carries an XMR feed without
-> a sales relationship. The only structural fix is to stop needing one.
+> Keep this file for migration rationale and mechanism history. Do not use it
+> as the current implementation reference. In the current system, LP thresholds
+> remain settlement quotes/static fallback floors, but they are not solvency
+> proof once endogenous market pricing is active; bootstrap debt caps and oracle
+> confidence states constrain fallback operation.
+>
+> Corrections to the original framing: Liquity redemptions are not oracle-free
+> precedent (Liquity uses Chainlink with Tellor fallback), and the claim that no
+> keyless XMR feed exists is chain-specific rather than universal. The original
+> drivers still explain why the protocol avoids trusted third-party feed keys.
 
 ---
 
@@ -319,15 +324,19 @@ oracle is used in four co-LP places: amount matching at open, tick
 range selection, out-of-range checks, and position valuation in CR.
 All four are replaceable without reintroducing a price feed.
 
-**Opening a position (`userOpenCoLP`):**
+**Opening a position (`userOpenCoLP` / `requestCoLP` → `fulfillCoLP`):**
 - Today: the oracle matches collateral to wsXMR via
   `wsxmrUsd = wsxmrAmount × xmrPrice`, then
   `daiNeeded = wsxmrUsd / collateralPrice`.
-- Oracle-free: the user and vault agree on amounts directly. The
-  router reads the pool's own `slot0.sqrtPriceX96` to set the tick
-  range — the pool knows its own price. This is what Uniswap's
-  `NonfungiblePositionManager.mint` already does natively; the oracle
-  was a convenience wrapper, not a structural need.
+- Oracle-free: direct opens are LP-only. Third-party users escrow wsXMR
+  through an on-chain `requestCoLP`; the LP listens for the event and
+  executes `fulfillCoLP` with exact leg amounts and a reference tick.
+  The hub checks that the legs are value-matched at that tick and that
+  the pool spot is near it — no HTTP endpoint or off-chain signature
+  channel exists. The router reads the pool's own `slot0.sqrtPriceX96`
+  to set the tick range — the pool knows its own price. This is what
+  Uniswap's `NonfungiblePositionManager.mint` already does natively;
+  the oracle was a convenience wrapper, not a structural need.
 
 **Range checks (`isPositionOutOfRange`, `rebalanceCoLP`):**
 - Today: checks the position's tick range against the oracle-implied
@@ -358,18 +367,22 @@ All four are replaceable without reintroducing a price feed.
 
 **Drain / distribution (`_unwindAndDistribute`,
 `_unwindAllVaultPositions`):**
-- **Asset-type split (decided):** vault gets ALL `daiOut` (wrapped
-  back to collateral shares), user gets ALL `wsxmrOut` (via
-  `pendingReturns`). This is what the code already does today — no
-  change needed. Each party gets their own asset back; the pool's
-  internal price handles conversion at drain time. No oracle needed
-  for the split itself.
-- Pro-rata distribution (splitting both assets by contribution share)
-  was considered and rejected: it would require valuing the original
-  contributions relative to each other, which needs a price. The
-  asset-type split is the oracle-free answer. Users who want pure
-  wsXMR exposure can swap their returned DAI leg through the pool
-  separately.
+- **Fixed 50/50 pro-rata split in both tokens (current decision):** the
+  vault and user each receive half of collateral out and half of wsXMR
+  out. The vault's collateral share returns to collateral shares; its
+  wsXMR share is burned against vault debt when possible; user shares
+  go to `pendingReturns`.
+- Because the initial position is co-owned 50/50, third-party opens
+  must use approximately value-matched legs. The LP's on-chain fulfillment
+  commits to a reference tick and the exact leg amounts; the hub checks
+  that those amounts match at that tick. This is a bilateral price
+  commitment by the LP, not a trusted third-party oracle.
+- Asset-type distribution (collateral to vault, wsXMR to user) was
+  considered and rejected for the live implementation: once the AMM
+  converts the position mostly into one token, whichever party can
+  unwind first would receive the entire converted balance and the other
+  party could be left with nothing. Fixed pro-rata shares make unwind
+  timing neutral and share impermanent loss symmetrically.
 
 **Capacity (`getCoLPCapacity`):**
 - Today: returns USD-priced max wsXMR acceptable.
@@ -387,13 +400,13 @@ Every price consumer in the current codebase and its replacement:
 | `MintFacet.initiateMint` capacity check | `freeCollateral × collateralPrice ≥ (debt+mint) × xmrPrice × 150%` | `freeCollateral ≥ (debt + pending + mint) × threshold` |
 | `MintFacet` key-bond par reprice (×3) | `wsxmr × xmrPrice / collateralPrice` | `wsxmr × thresholdAtReady` |
 | `MintRequest.xmrPriceAtReady` | oracle price at ready | `thresholdAtReady` (LP-declared rate) |
-| `BurnFacet._requestBurn` lock | `debt × price × lock ratio` | proportional lock: `(burn/debt) × freeCollateral × BURN_LOCK_MULTIPLIER` |
+| `BurnFacet._requestBurn` lock | `debt × price × lock ratio` | proportional lock: `(burn/debt) × freeCollateral × BURN_LOCK_MULTIPLIER`, rejected if the slashable reservation would be below par |
 | `BurnRequest.xmrPriceAtRequest` | oracle price at request | `thresholdAtRequest` |
 | `BurnFacet.claimSlashedCollateral`, `_settleCommittedBurnSlash` | par via stored oracle price | par via `thresholdAtRequest` |
 | `LiquidationFacet.liquidate` trigger | `CR < 120%` via oracle | kick + auction (§3.3/3.4) |
 | `liquidate` seizure calc | `debt × bonus / collateralPrice` | auction clearing `X*` |
 | `LiquidationFacet.backstopVault` | CR check via oracle | callable when vault FROZEN or after failed auction |
-| `_unwindAllVaultPositions(xmrPrice)` / router `drainPosition` | priced distribution | **asset-type split (§3.7):** vault gets all DAI leg, user gets all wsXMR leg — no cross-asset conversion, no price need |
+| `_unwindAllVaultPositions(xmrPrice)` / router `drainPosition` | priced distribution | **50/50 pro-rata split in both tokens (§3.7):** signed opens value-match initial legs at the LP-committed reference tick |
 | `CoLPFacet.userOpenCoLP` slippage check | pool spot vs oracle-implied price ±0.5% | user-supplied `minLiquidity`/tick bounds — exactly what `NonfungiblePositionManager.mint` already takes natively |
 | `CoLPFacet.getCoLPCapacity` / `rebalanceCoLP` | USD-priced capacity | vault-relative units: `freeCollateral / threshold − debt` |
 | `VaultFacet.getMintCapacity` | CR formula via oracle | `min(maxMintWsxmr, freeCollateral/threshold − debt)` |
@@ -522,7 +535,7 @@ CoinGecko).
 | LP asleep during kick | Grace window + `AUCTION_OPEN_DELAY` rescue window; LP-server alerting; liveness is already a protocol assumption |
 | Thin-bid sniping (clears at extreme haircut) | LP self-rescue until first bid (and through `AUCTION_OPEN_DELAY`); kicker `CHIP_BPS` incentivizes early honest kicks |
 | Degenerate threshold quote | `MIN_THRESHOLD` floor + mint bound; over-quoting is self-harm |
-| Proportional burn-lock roughness | `BURN_LOCK_MULTIPLIER` conservative-high; LP-tunable per vault later if needed |
+| Proportional burn-lock roughness | `BURN_LOCK_MULTIPLIER` conservative-high; under-par slashable reservations revert instead of opening partially backed burns |
 | Cascade kicks | One kick per vault; cooldown; auction queueing optional post-v1 |
 | Bad debt | Existing `globalBadDebt` + `backstopVault`; insurance fund later |
 | `MIN_THRESHOLD` stale after collateral crash | No on-chain update; new mints pause until redeploy. Auction still catches insolvency regardless |
@@ -554,9 +567,9 @@ CoinGecko).
 - Whether `bid` supports partial-debt bids later (v1: whole-debt only).
 - ~~Co-LP unwind distribution detail: proportional split of both legs —
   confirm no residual price need inside router `drainPosition`.~~
-  **Resolved (§3.7):** asset-type split — vault gets DAI leg, user
-  gets wsXMR leg. No pro-rata, no residual price need. The pool's
-  internal price handles conversion at drain time.
+  **Resolved (§3.7):** fixed 50/50 split of both assets. Initial legs
+  are value-matched through the on-chain fulfillment reference tick/amount binding,
+  so no external oracle is introduced.
 - Auction bond/kick parameters governance — none post-lock; fixed at
   deploy. `MIN_THRESHOLD` is also fixed at deploy with no on-chain
   update path (§3.1). Acceptable since protocol is deliberately
