@@ -26,7 +26,7 @@
         "https://base.drpc.org",
         "https://mainnet.base.org"
       ],
-      "logChunkSize": 200
+      "logChunkSize": 50
     },
     {
       "key": "robinhood",
