@@ -117,17 +117,17 @@ async function main() {
     const wantRaw = ethers.utils.parseUnits(process.env.TEST_VAULT_TARGET_COLLATERAL_USDC || '40', 6);
     const wantNorm = wantRaw.mul(ethers.BigNumber.from(10).pow(12));
     if (idle.lt(wantNorm)) {
+        const deficitNorm = wantNorm.sub(idle);
+        const deficitRaw = deficitNorm.add(ethers.BigNumber.from(10).pow(12).sub(1)).div(ethers.BigNumber.from(10).pow(12));
         const usdcBalance = await usdc.balanceOf(wallet.address);
-        if (usdcBalance.gte(wantRaw)) {
-            await (await usdc.approve(HUB_ADDRESS, wantRaw)).wait();
-            await (await hub.depositCollateral(wantRaw, { gasLimit: 500000 })).wait();
-            console.log('  Deposited', ethers.utils.formatUnits(wantRaw, 6), 'USDC');
-        } else {
-            console.log('  USDC balance', ethers.utils.formatUnits(usdcBalance, 6), '— depositing what is available');
-            if (usdcBalance.gt(0)) {
-                await (await usdc.approve(HUB_ADDRESS, usdcBalance)).wait();
-                await (await hub.depositCollateral(usdcBalance, { gasLimit: 500000 })).wait();
-            }
+        const depositRaw = usdcBalance.lt(deficitRaw) ? usdcBalance : deficitRaw;
+        if (depositRaw.gt(0)) {
+            await (await usdc.approve(HUB_ADDRESS, depositRaw)).wait();
+            await (await hub.depositCollateral(depositRaw, { gasLimit: 500000 })).wait();
+            console.log('  Deposited', ethers.utils.formatUnits(depositRaw, 6), 'USDC');
+        }
+        if (depositRaw.lt(deficitRaw)) {
+            throw new Error(`Insufficient USDC for target collateral deficit: need ${ethers.utils.formatUnits(deficitRaw, 6)}, have ${ethers.utils.formatUnits(usdcBalance, 6)}`);
         }
     }
 
@@ -135,6 +135,9 @@ async function main() {
     let wsxmrBalance = await wsxmr.balanceOf(wallet.address);
     console.log('  wsXMR balance:', ethers.utils.formatUnits(wsxmrBalance, 8));
     if (wsxmrBalance.lt(ethers.BigNumber.from(process.env.TEST_COLP_MINT_BELOW || '5000'))) {
+        if (process.env.ALLOW_SIMULATED_MINT !== '1') {
+            throw new Error('Insufficient wsXMR. Run the real-XMR mint first; simulated LP-side minting is only for fork rehearsals with ALLOW_SIMULATED_MINT=1');
+        }
         console.log('Step 1: Mint wsXMR for co-LP');
         const secret = ethers.utils.randomBytes(32);
         const commitment = await ed25519Helper.computeCommitment(secret);
@@ -154,8 +157,8 @@ async function main() {
         const compressedLp = await ed25519Helper.compressPublicKey(lpPubX, lpPubY);
         const lpPublicKey = ethers.utils.hexZeroPad(compressedLp.toHexString(), 32);
         const lpCommitment = ethers.utils.keccak256(ethers.utils.defaultAbiCoder.encode(['uint256', 'uint256'], [lpPubX, lpPubY]));
-        await (await hub.provideLPKey(requestId, lpPublicKey, lpPublicKey, lpCommitment, { gasLimit: 500000 })).wait();
-        await (await hub.setMintReady(requestId, { gasLimit: 500000 })).wait();
+        await (await hub.provideLPKey(requestId, lpPublicKey, lpPublicKey, lpCommitment, { gasLimit: 1000000 })).wait();
+        await (await hub.setMintReady(requestId, { gasLimit: 900000 })).wait();
         await (await hub.revealSecret(requestId, secret, { gasLimit: 800000 })).wait();
         await (await hub.finalizeMint(requestId, { gasLimit: 800000 })).wait();
 
@@ -170,7 +173,10 @@ async function main() {
     const configuredWsxmr = process.env.TEST_COLP_WSXMR
         ? ethers.utils.parseUnits(process.env.TEST_COLP_WSXMR, 8)
         : wsxmrBalance;
-    const wsxmrToDeposit = configuredWsxmr.lt(wsxmrBalance) ? configuredWsxmr : wsxmrBalance;
+    if (configuredWsxmr.gt(wsxmrBalance)) {
+        throw new Error(`Insufficient wsXMR for configured co-LP size: need ${ethers.utils.formatUnits(configuredWsxmr, 8)}, have ${ethers.utils.formatUnits(wsxmrBalance, 8)}`);
+    }
+    const wsxmrToDeposit = configuredWsxmr;
     console.log('  Depositing', ethers.utils.formatUnits(wsxmrToDeposit, 8), 'wsXMR');
     if (wsxmrToDeposit.eq(0)) {
         console.error('  wsXMR deposit is 0 — aborting');
