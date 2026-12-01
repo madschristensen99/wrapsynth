@@ -620,7 +620,7 @@ async function processMint(ctx, reqIdHex, lpPublicSpendKey, lpPublicViewKey, lpS
     console.log(`[Chain] Calling provideLPKey(${reqIdHex})...`);
     const nonce = await ctx.nonce.getNextNonce();
     const tx1 = await withTimeout(
-      ctx.hub.provideLPKey(reqIdHex, lpPublicSpendKey, lpPublicViewKey, lpCommitment, { nonce, gasLimit: 500000n }),
+      ctx.hub.provideLPKey(reqIdHex, lpPublicSpendKey, lpPublicViewKey, lpCommitment, { nonce, gasLimit: 1000000n }),
       60000,
       'provideLPKey broadcast'
     );
@@ -766,7 +766,7 @@ async function finalizeMint(ctx, reqIdHex, mint, lpCommitment) {
   console.log(`[Chain] Calling setMintReady(${reqIdHex})... nonce: ${mintNonce}`);
   let tx2;
   try {
-    tx2 = await ctx.hub.setMintReady(reqIdHex, { gasLimit: 500000n, nonce: mintNonce });
+    tx2 = await ctx.hub.setMintReady(reqIdHex, { gasLimit: 900000n, nonce: mintNonce });
   } catch (gasErr) {
     console.warn(`[Chain] setMintReady with manual gas failed: ${gasErr.message}`);
     const retryNonce = await ctx.nonce.getNextNonce();
