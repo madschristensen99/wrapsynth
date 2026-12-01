@@ -10,11 +10,12 @@
 
 require('dotenv').config({ path: require('path').join(__dirname, '../../.env') });
 const { ethers } = require('ethers');
+const { installDynamicFeeOverrides } = require('./evmFeeOverrides');
 const { HUB_ADDRESS, WSXMR_ADDRESS, COLLATERAL_ADDRESS, ED25519_HELPER, RPC_URL, EXPLORER } = require('./deploymentConfig.base');
 
 // Vault threshold: normalized collateral (18-dec) per 1e8 wsXMR.
-// ~150% coverage at XMR=$420 → 630 USDC per wsXMR (normalized units).
-const THRESHOLD = ethers.utils.parseUnits('630', 18);
+// Conservative deployment floor: 960 USDC per wsXMR (normalized units).
+const THRESHOLD = ethers.utils.parseUnits(process.env.TEST_VAULT_THRESHOLD || '960', 18);
 
 const VAULT_TUPLE =
     'tuple(address lpAddress, uint256 collateralShares, uint256 lockedCollateral, ' +
@@ -33,6 +34,7 @@ async function main() {
     }
 
     const provider = new ethers.providers.JsonRpcProvider(RPC_URL);
+    installDynamicFeeOverrides(provider);
     const wallet = new ethers.Wallet(process.env.PRIVATE_KEY, provider);
 
     console.log('Testing FULL Mint and Burn Cycle — Base (oracle-free)');
@@ -48,6 +50,7 @@ async function main() {
         `function getVault(address lpAddress) external view returns (${VAULT_TUPLE})`,
         'function setThreshold(uint256 newThreshold) external',
         'function setMaxMintWsxmr(uint256 newMax) external',
+        'function setMaxDebtWsxmr(uint256 newMax) external',
         'function setMinBurnAmount(uint256 minAmount) external',
         'function setMintGriefingDeposit(uint256 deposit) external',
         'function setVaultMarketMetrics(uint16 mintFeeBps, uint16 burnRewardBps) external',
@@ -84,25 +87,27 @@ async function main() {
 
     // --- STEP 0: Vault ---
     const hasVault = await hub.hasActiveVault(wallet.address);
-    const collateralAmount = ethers.utils.parseUnits('40', 6); // 40 USDC
+    const collateralAmount = ethers.utils.parseUnits(process.env.TEST_COLLATERAL_DEPOSIT_USDC || '40', 6);
 
     if (!hasVault) {
         console.log('Step 0: Creating Vault + depositing USDC collateral');
         await (await hub.createVault()).wait();
         console.log('  Vault created');
-
-        await (await hub.setThreshold(THRESHOLD)).wait();
-        await (await hub.setMaxMintWsxmr(0)).wait(); // uncapped
-        await (await hub.setMinBurnAmount(0)).wait();
-        await (await hub.setMintGriefingDeposit(ethers.utils.parseEther('0.0002'))).wait(); // 0.0002 ETH
-        await (await hub.setVaultMarketMetrics(50, 30)).wait(); // 0.5% mint fee, 0.3% burn reward
-        await (await hub.setMaxCoLPRange(2500)).wait();
-        console.log('  Vault configured (threshold ~150%, 0.5% mint fee, 0.3% burn reward, 0.0002 ETH griefing, 2500bps co-LP range)');
     } else {
         console.log('  Vault already exists');
-        await (await hub.setVaultMarketMetrics(50, 30)).wait();
-        console.log('  Vault config refreshed');
     }
+
+    const maxMint = ethers.BigNumber.from(process.env.TEST_MAX_MINT_WSXMR || '100000000'); // 1 wsXMR per mint
+    const maxDebt = ethers.BigNumber.from(process.env.TEST_MAX_DEBT_WSXMR || '100000000'); // 1 wsXMR total debt
+    const griefing = ethers.utils.parseEther(process.env.TEST_MINT_GRIEFING_ETH || '0.0002');
+    await (await hub.setThreshold(THRESHOLD)).wait();
+    await (await hub.setMaxMintWsxmr(maxMint)).wait();
+    await (await hub.setMaxDebtWsxmr(maxDebt)).wait();
+    await (await hub.setMinBurnAmount(0)).wait();
+    await (await hub.setMintGriefingDeposit(griefing)).wait();
+    await (await hub.setVaultMarketMetrics(50, 30)).wait(); // 0.5% mint fee, 0.3% burn reward
+    await (await hub.setMaxCoLPRange(2500)).wait();
+    console.log('  Vault configured (960 floor, 1 wsXMR caps, 0.5% mint fee, 0.3% burn reward, 2500bps co-LP range)');
 
     const vault = await hub.getVault(wallet.address);
     console.log('  Collateral (normalized):', ethers.utils.formatEther(vault.collateralShares));
@@ -122,7 +127,7 @@ async function main() {
 
     // --- STEP 1: MINT ---
     console.log('Step 1: MINT — initiate');
-    const xmrAmount = ethers.BigNumber.from('200000000'); // 0.0002 XMR -> 20000 wsXMR units
+    const xmrAmount = ethers.BigNumber.from(process.env.TEST_XMR_AMOUNT || '200000000'); // default 0.0002 XMR -> 20000 wsXMR units
     const expectedWsXmr = xmrAmount.div(10000);
     console.log('  Expected wsXMR:', ethers.utils.formatUnits(expectedWsXmr, 8));
 
@@ -131,7 +136,7 @@ async function main() {
     const [userPubX, userPubY] = await ed25519Helper.scalarMultBase(ethers.BigNumber.from(secret));
     const compressed = await ed25519Helper.compressPublicKey(userPubX, userPubY);
     const userPublicKey = ethers.utils.hexZeroPad(compressed.toHexString(), 32);
-    const griefingDeposit = ethers.utils.parseEther('0.0002');
+    const griefingDeposit = griefing;
 
     const mintTx = await hub.initiateMint(
         wallet.address, wallet.address, xmrAmount, claimCommitment, userPublicKey,
@@ -147,8 +152,9 @@ async function main() {
 
     const lpSecret = ethers.utils.randomBytes(32);
     const [lpPubX, lpPubY] = await ed25519Helper.scalarMultBase(ethers.BigNumber.from(lpSecret));
-    const lpPublicKey = ethers.utils.keccak256(ethers.utils.defaultAbiCoder.encode(['uint256', 'uint256'], [lpPubX, lpPubY]));
-    const lpCommitment = lpPublicKey;
+    const compressedLp = await ed25519Helper.compressPublicKey(lpPubX, lpPubY);
+    const lpPublicKey = ethers.utils.hexZeroPad(compressedLp.toHexString(), 32);
+    const lpCommitment = ethers.utils.keccak256(ethers.utils.defaultAbiCoder.encode(['uint256', 'uint256'], [lpPubX, lpPubY]));
 
     await (await hub.provideLPKey(requestId, lpPublicKey, lpPublicKey, lpCommitment)).wait();
     console.log('  LP key provided');
@@ -194,8 +200,9 @@ async function main() {
     const burnSecret = ethers.utils.randomBytes(32);
     const secretHash = await ed25519Helper.computeCommitment(burnSecret);
     const [burnLpPubX, burnLpPubY] = await ed25519Helper.scalarMultBase(ethers.BigNumber.from(burnSecret));
-    const burnLpSpendKey = ethers.utils.hexZeroPad(ethers.BigNumber.from(burnLpPubX).toHexString(), 32);
-    const burnLpViewKey = ethers.utils.hexZeroPad(ethers.BigNumber.from(burnLpPubY).toHexString(), 32);
+    const compressedBurnLp = await ed25519Helper.compressPublicKey(burnLpPubX, burnLpPubY);
+    const burnLpSpendKey = ethers.utils.hexZeroPad(compressedBurnLp.toHexString(), 32);
+    const burnLpViewKey = burnLpSpendKey;
 
     await (await hub.proposeHash(burnRequestId, secretHash, burnLpSpendKey, burnLpViewKey)).wait();
     console.log('  Secret hash proposed');

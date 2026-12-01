@@ -9,11 +9,12 @@
 
 require('dotenv').config({ path: require('path').join(__dirname, '../../.env') });
 const { ethers } = require('ethers');
+const { installDynamicFeeOverrides } = require('./evmFeeOverrides');
 const { HUB_ADDRESS, WSXMR_ADDRESS, COLLATERAL_ADDRESS, ED25519_HELPER, RPC_URL, EXPLORER } = require('./deploymentConfig.base');
 
 // Vault threshold: normalized collateral (18-dec) per 1e8 wsXMR.
-// ~150% coverage at XMR=$420 → 630 USDC per wsXMR (normalized units).
-const THRESHOLD = ethers.utils.parseUnits('630', 18);
+// Conservative deployment floor: 960 USDC per wsXMR (normalized units).
+const THRESHOLD = ethers.utils.parseUnits(process.env.TEST_VAULT_THRESHOLD || '960', 18);
 
 const VAULT_TUPLE =
     'tuple(address lpAddress, uint256 collateralShares, uint256 lockedCollateral, ' +
@@ -32,6 +33,7 @@ async function main() {
     }
 
     const provider = new ethers.providers.JsonRpcProvider(RPC_URL);
+    installDynamicFeeOverrides(provider);
     const wallet = new ethers.Wallet(process.env.PRIVATE_KEY, provider);
 
     console.log('Co-LP Test — Base (oracle-free)');
@@ -46,6 +48,7 @@ async function main() {
         `function getVault(address lpAddress) external view returns (${VAULT_TUPLE})`,
         'function setThreshold(uint256) external',
         'function setMaxMintWsxmr(uint256) external',
+        'function setMaxDebtWsxmr(uint256) external',
         'function setMinBurnAmount(uint256) external',
         'function setMintGriefingDeposit(uint256) external',
         'function setVaultMarketMetrics(uint16, uint16) external',
@@ -89,16 +92,21 @@ async function main() {
     if (!(await hub.hasActiveVault(wallet.address))) {
         console.log('Creating vault...');
         await (await hub.createVault()).wait();
-        await (await hub.setThreshold(THRESHOLD)).wait();
-        await (await hub.setMaxMintWsxmr(0)).wait(); // uncapped
-        await (await hub.setMinBurnAmount(0)).wait();
-        await (await hub.setMintGriefingDeposit(ethers.utils.parseEther('0.0002'))).wait();
-        await (await hub.setVaultMarketMetrics(50, 30)).wait();
         console.log('Vault created');
     } else {
         console.log('Vault exists');
-        await (await hub.setThreshold(THRESHOLD)).wait();
     }
+    const maxMint = ethers.BigNumber.from(process.env.TEST_MAX_MINT_WSXMR || '100000000');
+    const maxDebt = ethers.BigNumber.from(process.env.TEST_MAX_DEBT_WSXMR || '100000000');
+    const griefing = ethers.utils.parseEther(process.env.TEST_MINT_GRIEFING_ETH || '0.0002');
+    await (await hub.setThreshold(THRESHOLD)).wait();
+    await (await hub.setMaxMintWsxmr(maxMint)).wait();
+    await (await hub.setMaxDebtWsxmr(maxDebt)).wait();
+    await (await hub.setMinBurnAmount(0)).wait();
+    await (await hub.setMintGriefingDeposit(griefing)).wait();
+    await (await hub.setVaultMarketMetrics(50, 30)).wait();
+    await (await hub.setMaxCoLPRange(2500)).wait();
+    console.log('Vault configured (960 floor, 1 wsXMR caps)');
 
     const vault = await hub.getVault(wallet.address);
     const idle = vault.collateralShares.gt(vault.lockedCollateral)
@@ -106,7 +114,7 @@ async function main() {
     console.log('  Vault idle collateral (normalized):', ethers.utils.formatEther(idle));
 
     // idle is normalized 18-dec; deposits are raw USDC (6-dec, scale 1e12).
-    const wantRaw = ethers.utils.parseUnits('40', 6); // 40 USDC
+    const wantRaw = ethers.utils.parseUnits(process.env.TEST_VAULT_TARGET_COLLATERAL_USDC || '40', 6);
     const wantNorm = wantRaw.mul(ethers.BigNumber.from(10).pow(12));
     if (idle.lt(wantNorm)) {
         const usdcBalance = await usdc.balanceOf(wallet.address);
@@ -126,15 +134,15 @@ async function main() {
     // --- Mint wsXMR if needed ---
     let wsxmrBalance = await wsxmr.balanceOf(wallet.address);
     console.log('  wsXMR balance:', ethers.utils.formatUnits(wsxmrBalance, 8));
-    if (wsxmrBalance.lt(300000)) {
+    if (wsxmrBalance.lt(ethers.BigNumber.from(process.env.TEST_COLP_MINT_BELOW || '5000'))) {
         console.log('Step 1: Mint wsXMR for co-LP');
         const secret = ethers.utils.randomBytes(32);
         const commitment = await ed25519Helper.computeCommitment(secret);
         const [userPubX, userPubY] = await ed25519Helper.scalarMultBase(ethers.BigNumber.from(secret));
         const compressed = await ed25519Helper.compressPublicKey(userPubX, userPubY);
         const userPublicKey = ethers.utils.hexZeroPad(compressed.toHexString(), 32);
-        const xmrAmount = ethers.BigNumber.from('500000000'); // -> 50000 wsXMR units
-        const griefingDeposit = ethers.utils.parseEther('0.0002');
+        const xmrAmount = ethers.BigNumber.from(process.env.TEST_COLP_XMR_AMOUNT || '100000000'); // default -> 10000 wsXMR units
+        const griefingDeposit = griefing;
 
         const mintTx = await hub.initiateMint(wallet.address, wallet.address, xmrAmount, commitment, userPublicKey, { value: griefingDeposit, gasLimit: 800000 });
         const mintReceipt = await mintTx.wait();
@@ -143,8 +151,10 @@ async function main() {
 
         const lpSecret = ethers.utils.randomBytes(32);
         const [lpPubX, lpPubY] = await ed25519Helper.scalarMultBase(ethers.BigNumber.from(lpSecret));
-        const lpPublicKey = ethers.utils.keccak256(ethers.utils.defaultAbiCoder.encode(['uint256', 'uint256'], [lpPubX, lpPubY]));
-        await (await hub.provideLPKey(requestId, lpPublicKey, lpPublicKey, lpPublicKey, { gasLimit: 500000 })).wait();
+        const compressedLp = await ed25519Helper.compressPublicKey(lpPubX, lpPubY);
+        const lpPublicKey = ethers.utils.hexZeroPad(compressedLp.toHexString(), 32);
+        const lpCommitment = ethers.utils.keccak256(ethers.utils.defaultAbiCoder.encode(['uint256', 'uint256'], [lpPubX, lpPubY]));
+        await (await hub.provideLPKey(requestId, lpPublicKey, lpPublicKey, lpCommitment, { gasLimit: 500000 })).wait();
         await (await hub.setMintReady(requestId, { gasLimit: 500000 })).wait();
         await (await hub.revealSecret(requestId, secret, { gasLimit: 800000 })).wait();
         await (await hub.finalizeMint(requestId, { gasLimit: 800000 })).wait();
@@ -157,7 +167,10 @@ async function main() {
 
     // --- Step 2: Open co-LP ---
     console.log('Step 2: Open co-LP position');
-    const wsxmrToDeposit = wsxmrBalance;
+    const configuredWsxmr = process.env.TEST_COLP_WSXMR
+        ? ethers.utils.parseUnits(process.env.TEST_COLP_WSXMR, 8)
+        : wsxmrBalance;
+    const wsxmrToDeposit = configuredWsxmr.lt(wsxmrBalance) ? configuredWsxmr : wsxmrBalance;
     console.log('  Depositing', ethers.utils.formatUnits(wsxmrToDeposit, 8), 'wsXMR');
     if (wsxmrToDeposit.eq(0)) {
         console.error('  wsXMR deposit is 0 — aborting');
@@ -166,7 +179,7 @@ async function main() {
 
     // Collateral leg sized generously against the wsXMR leg — the pool's
     // spot decides the actual deployment ratio.
-    const collateralForCoLP = ethers.utils.parseUnits('40', 6); // 40 USDC
+    const collateralForCoLP = ethers.utils.parseUnits(process.env.TEST_COLP_USDC || '0.05', 6); // default 0.05 USDC
 
     await (await wsxmr.approve(HUB_ADDRESS, wsxmrToDeposit)).wait();
 

@@ -6,6 +6,7 @@
 
 require('dotenv').config({ path: require('path').join(__dirname, '../../.env') });
 const { ethers } = require('ethers');
+const { installDynamicFeeOverrides } = require('./evmFeeOverrides');
 const { WSXMR_ADDRESS, COLLATERAL_ADDRESS, POOL_ADDRESS, UNI_SWAP_ROUTER, POOL_FEE, RPC_URL, EXPLORER } = require('./deploymentConfig.base');
 
 async function main() {
@@ -15,6 +16,7 @@ async function main() {
     }
 
     const provider = new ethers.providers.JsonRpcProvider(RPC_URL);
+    installDynamicFeeOverrides(provider);
     const wallet = new ethers.Wallet(process.env.PRIVATE_KEY, provider);
     console.log('Pool Swap Test — Base (via Uniswap SwapRouter02)');
     console.log('Wallet:', wallet.address);
@@ -69,7 +71,7 @@ async function main() {
 
     // --- Swap 1: wsXMR -> USDC ---
     if (wsxmrBal.gt(1000)) {
-        const amountIn = ethers.BigNumber.from('1000'); // 0.00001 wsXMR
+        const amountIn = ethers.BigNumber.from(process.env.TEST_SWAP_WSXMR_IN_RAW || '1000'); // default 0.00001 wsXMR
         console.log('Swap 1: wsXMR -> USDC, amount in:', ethers.utils.formatUnits(amountIn, wsxmrDec));
         const allowance = await wsxmr.allowance(wallet.address, UNI_SWAP_ROUTER);
         if (allowance.lt(amountIn)) {
@@ -98,7 +100,7 @@ async function main() {
 
     // --- Swap 2: USDC -> wsXMR ---
     const usdcBal2 = await usdc.balanceOf(wallet.address);
-    const usdcIn = ethers.utils.parseUnits('0.4', usdcDec); // $0.40 USDC
+    const usdcIn = ethers.utils.parseUnits(process.env.TEST_SWAP_USDC_IN || '0.4', usdcDec);
     if (usdcBal2.gte(usdcIn)) {
         console.log('Swap 2: USDC -> wsXMR, amount in:', ethers.utils.formatUnits(usdcIn, usdcDec));
         const allowance = await usdc.allowance(wallet.address, UNI_SWAP_ROUTER);
