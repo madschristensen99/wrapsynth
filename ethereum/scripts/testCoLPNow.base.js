@@ -218,6 +218,13 @@ async function main() {
 
     if (process.env.KEEP_OPEN === '1') {
         console.log('Step 3: KEEP_OPEN=1 — leaving position live to seed pool liquidity');
+        const pendingKeepOpenWsxmr = await hub.getPendingReturns(wallet.address, WSXMR_ADDRESS);
+        console.log('  Pending unused wsXMR returns:', ethers.utils.formatUnits(pendingKeepOpenWsxmr, 8));
+        if (pendingKeepOpenWsxmr.gt(0)) {
+            await (await hub.withdrawReturns(WSXMR_ADDRESS, { gasLimit: 300000 })).wait();
+            console.log('  Withdrawn unused wsXMR returns');
+        }
+        console.log('  Liquid wsXMR balance:', ethers.utils.formatUnits(await wsxmr.balanceOf(wallet.address), 8));
         console.log('\nCo-LP test complete — ' + EXPLORER + '/address/' + wallet.address);
         return;
     }
