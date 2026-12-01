@@ -2,7 +2,9 @@ const fs = require('fs');
 const path = require('path');
 
 // Base deployment manifest (mirrors frontend/deployment.base.json)
-const deploymentPath = path.join(__dirname, '../deployments/base-deployment.json');
+const deploymentPath = process.env.BASE_DEPLOYMENT_MANIFEST
+    ? path.resolve(process.env.BASE_DEPLOYMENT_MANIFEST)
+    : path.join(__dirname, '../deployments/base-deployment.json');
 const deployment = JSON.parse(fs.readFileSync(deploymentPath, 'utf8'));
 // Prefer the explicit collateral written by new deploys. Legacy Base manifests
 // predate USDC and used cbBTC, so do not silently reinterpret them as USDC.

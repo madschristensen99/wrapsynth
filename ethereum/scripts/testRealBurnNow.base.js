@@ -111,8 +111,8 @@ async function main() {
     const filter = hub.filters.HashProposed(requestId);
     const latestBlock = await provider.getBlockNumber();
     let events = [];
-    for (let end = latestBlock; end >= requestReceipt.blockNumber && !events.length; end -= 400) {
-        const start = Math.max(requestReceipt.blockNumber, end - 399);
+    for (let end = latestBlock; end >= requestReceipt.blockNumber && !events.length; end -= 50) {
+        const start = Math.max(requestReceipt.blockNumber, end - 49);
         try {
             events = await hub.queryFilter(filter, start, end);
         } catch (err) {

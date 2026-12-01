@@ -448,7 +448,7 @@ async function processPropose(reqIdHex, customKeys = {}) {
       burn.error = xmrErr.message;
       updateBurnSecretState(reqIdHex, 'proposed', { error: xmrErr.message });
       // If funds are locked (not insufficient), retry after a short delay
-      if (xmrErr.message.includes('XMR locked') || xmrErr.message.includes('not enough money') || xmrErr.message.includes('Insufficient XMR') || xmrErr.message.includes('0.000000 XMR')) {
+      if (xmrErr.message.includes('XMR locked') || xmrErr.message.includes('not enough money') || xmrErr.message.includes('not enough unlocked money') || xmrErr.message.includes('Insufficient XMR') || xmrErr.message.includes('0.000000 XMR')) {
         console.log(`[${CHAIN}][Burn] Will retry XMR send for ${reqIdHex} every 30s while proposed...`);
         scheduleXmrSendRetry(reqIdHex, burn, sharedAddress);
       }

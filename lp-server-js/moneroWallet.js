@@ -432,17 +432,39 @@ export async function scanMempoolViaDaemon(depositAddress, viewKeyHex) {
   const found = [];
   for (const daemonUrl of DAEMON_URLS) {
     try {
-      const res = await _daemonJson(daemonUrl, '/get_transaction_pool', {});
-      for (const p of (res.transactions || [])) {
-        let txJson;
-        try { txJson = typeof p.tx_json === 'string' ? JSON.parse(p.tx_json) : p.tx_json; } catch { continue; }
-        if (!txJson) continue;
-        const matches = _matchTxOutputs(txJson, viewKeyScalar, spendPubPoint);
-        for (const m of matches) {
-          found.push({ txid: p.id_hash, amount: m.amount, height: 0, outputIndex: m.index, inPool: true });
+      try {
+        const res = await _daemonJson(daemonUrl, '/get_transaction_pool', {});
+        for (const p of (res.transactions || [])) {
+          let txJson;
+          try { txJson = typeof p.tx_json === 'string' ? JSON.parse(p.tx_json) : p.tx_json; } catch { continue; }
+          if (!txJson) continue;
+          const matches = _matchTxOutputs(txJson, viewKeyScalar, spendPubPoint);
+          for (const m of matches) {
+            found.push({ txid: p.id_hash, amount: m.amount, height: 0, outputIndex: m.index, inPool: true });
+          }
         }
+        return found; // worked on this daemon
+      } catch (poolErr) {
+        const hashesRes = await _daemonJson(daemonUrl, '/get_transaction_pool_hashes', {});
+        const hashes = hashesRes.tx_hashes || [];
+        for (let i = 0; i < hashes.length; i += 50) {
+          const batch = hashes.slice(i, i + 50);
+          const res = await _daemonJson(daemonUrl, '/get_transactions', {
+            txs_hashes: batch,
+            decode_as_json: true,
+          });
+          for (const tx of (res.txs || [])) {
+            if (!tx.in_pool) continue;
+            let txJson;
+            try { txJson = JSON.parse(tx.as_json); } catch { continue; }
+            const matches = _matchTxOutputs(txJson, viewKeyScalar, spendPubPoint);
+            for (const m of matches) {
+              found.push({ txid: tx.tx_hash, amount: m.amount, height: 0, outputIndex: m.index, inPool: true });
+            }
+          }
+        }
+        return found;
       }
-      return found; // worked on this daemon
     } catch (err) {
       console.warn(`[Monero] mempool scan via ${daemonUrl} failed: ${err.message}`);
     }
@@ -769,7 +791,34 @@ async function _sendXmr({ destination, amountAtomic, priority = 1, accountIndex 
 
   console.log(`[Monero] Sending ${amountAtomic} atomic units to ${destination}`);
 
-  const res = await walletRpc('transfer', params);
+  let res;
+  try {
+    res = await walletRpc('transfer', params);
+  } catch (transferErr) {
+    try {
+      const transfers = await walletRpc('get_transfers', { out: true, pending: true, pool: true }, 1, 20000);
+      const now = Math.floor(Date.now() / 1000);
+      const candidates = [...(transfers.pending || []), ...(transfers.out || [])]
+        .filter(t => BigInt(t.amount || 0) === BigInt(amountAtomic))
+        .filter(t => !t.timestamp || Math.abs(now - Number(t.timestamp)) < 15 * 60)
+        .filter(t => (t.destinations || []).some(d => d.address === destination && BigInt(d.amount || 0) === BigInt(amountAtomic)));
+      if (candidates.length) {
+        const pendingTx = candidates[candidates.length - 1];
+        console.warn(`[Monero] transfer returned an error but matching pending tx exists: tx_hash=${pendingTx.txid}; treating as broadcast`);
+        return {
+          txHash: pendingTx.txid,
+          txKey: null,
+          txBlob: null,
+          fee: BigInt(pendingTx.fee || 0),
+          sent: true,
+          recoveredAfterTransferError: true,
+        };
+      }
+    } catch (lookupErr) {
+      console.warn('[Monero] pending-transfer lookup after transfer error failed:', lookupErr.message);
+    }
+    throw transferErr;
+  }
 
   console.log(`[Monero] Transfer broadcast: tx_hash=${res.tx_hash}`);
   return {

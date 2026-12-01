@@ -26,7 +26,9 @@
         "https://base.drpc.org",
         "https://mainnet.base.org"
       ],
-      "logChunkSize": 50
+      "logChunkSize": 50,
+      "secretsFile": "lp-secrets-base-beta.json",
+      "burnSecretsFile": "lp-burn-secrets-base-beta.json"
     },
     {
       "key": "robinhood",
