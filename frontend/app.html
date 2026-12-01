@@ -50,7 +50,7 @@ if ('serviceWorker' in navigator) {
     });
 }
 </script>
-<link rel="stylesheet" href="app-styles.css?v=3.68">
+<link rel="stylesheet" href="app-styles.css?v=3.69">
 </head>
 <body class="app-page">
 <!-- Animated Background -->
@@ -113,21 +113,24 @@ if ('serviceWorker' in navigator) {
   </nav>
 
   <div class="banner banner-warning" style="margin-top:18px">
-    <strong>Capped Base beta.</strong> Bootstrap debt caps are 10 wsXMR globally and 5 wsXMR per vault. The current deployment is admin-upgradable, oracle security is still bootstrapping, and LP-custodied XMR backing is beta-operated. Use small amounts only.
+    <strong>Capped Base beta.</strong> Bootstrap caps are 10 wsXMR globally and 5 wsXMR per vault. Contracts are admin-upgradable, oracle security is bootstrapping, and XMR backing is beta-operated LP custody. Use small amounts only.
   </div>
 
   <div class="risk-strip" id="risk-strip">
     <div class="risk-title">
-      <b>Market backing status</b>
+      <b>Market backing</b>
       <span id="risk-mode">Loading…</span>
     </div>
-    <div id="risk-mode-detail" style="font-size:11.5px;color:var(--muted);line-height:1.45;margin-bottom:9px">Reading oracle state…</div>
-    <div class="risk-grid">
-      <div class="risk-cell"><span>Canonical liquidity</span><b id="risk-liquidity">—</b></div>
-      <div class="risk-cell"><span>Mint coverage</span><b id="risk-mint-threshold">—</b></div>
-      <div class="risk-cell"><span>Liquidation trigger</span><b id="risk-liquidation-threshold">—</b></div>
-      <div class="risk-cell"><span>Execution price</span><b>Auction</b></div>
-    </div>
+    <details class="risk-advanced">
+      <summary>Backing details</summary>
+      <div id="risk-mode-detail">Reading oracle state…</div>
+      <div class="risk-grid">
+        <div class="risk-cell"><span>Canonical liquidity</span><b id="risk-liquidity">—</b></div>
+        <div class="risk-cell"><span>Mint coverage</span><b id="risk-mint-threshold">—</b></div>
+        <div class="risk-cell"><span>Liquidation trigger</span><b id="risk-liquidation-threshold">—</b></div>
+        <div class="risk-cell"><span>Execution price</span><b>Auction</b></div>
+      </div>
+    </details>
   </div>
 
   <!-- Resume Active Swap Banner -->
@@ -495,8 +498,8 @@ if ('serviceWorker' in navigator) {
 
 <!-- Populate footer address links from the active chain's manifest -->
 <script type="module">
-  const { bootChain } = await import('./js/chainPicker.js?v=3.68');
-  const { getActiveChain, CONTRACTS } = await import('./js/config.js?v=3.68');
+  const { bootChain } = await import('./js/chainPicker.js?v=3.69');
+  const { getActiveChain, CONTRACTS } = await import('./js/config.js?v=3.69');
   const key = await bootChain();
   if (key) {
     const explorer = getActiveChain().explorer;
@@ -509,6 +512,6 @@ if ('serviceWorker' in navigator) {
     if (router && CONTRACTS.liquidityRouter) { router.textContent = short(CONTRACTS.liquidityRouter); router.href = `${explorer}/address/${CONTRACTS.liquidityRouter}`; }
   }
 </script>
-<script type="module" src="./js/main.js?v=3.68"></script>
+<script type="module" src="./js/main.js?v=3.69"></script>
 </body>
 </html>

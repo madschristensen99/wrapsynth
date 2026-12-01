@@ -249,7 +249,7 @@ export async function updateEndogenousRiskUI() {
             ? 'Collateral requirements are currently derived from time-weighted pool pricing and liquidity depth.'
             : degraded
                 ? 'New minting is temporarily restricted because market pricing is inconsistent. Burns and existing positions continue.'
-                : 'Minting and redemption are backed by conservative fixed collateral requirements while market security bootstraps.';
+                : 'New mint risk uses fixed collateral floors. Redemption pays XMR from LP custody; collateral is insurance if the LP fails.';
         detailEl.title = 'Auctions always discover collateral execution prices; market pricing only gates when new risk or objective liquidation challenges may occur.';
     } catch (err) {
         modeEl.textContent = 'Unavailable';
