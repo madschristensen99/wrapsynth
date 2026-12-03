@@ -238,12 +238,10 @@ contract CoLPRequestFacet is wsXmrStorage, IErrors {
         if (spotPrice > upper || spotPrice < lower) revert SpotPriceDeviation();
     }
 
-    /// @dev Bind the signed leg amounts to the signed reference tick. Because
-    ///      unwind proceeds are owned 50/50 in both tokens, the initial legs
-    ///      must represent approximately equal value; otherwise the user would
-    ///      receive a permanent gift from the LP at the first unwind. The tick
-    ///      is part of the LP's signed quote, so this is a bilateral price
-    ///      commitment rather than a trusted oracle read.
+    /// @dev Bind the leg amounts to the LP-signed reference tick. Asset-leg
+    ///      unwinding no longer requires value matching for theft resistance,
+    ///      but approximately balanced initial legs keep the position meaningful,
+    ///      minimize unused leftovers, and make the bilateral quote explicit.
     function _checkCoLPQuoteAmounts(uint256 wsxmrAmount, uint256 collateralAmount, int24 referenceTick) internal view {
         uint256 expectedCollateral = _coLPQuoteCollateralAmount(wsxmrAmount, referenceTick);
         if (expectedCollateral == 0) revert InvalidQuoteAmount();
@@ -304,9 +302,8 @@ contract CoLPRequestFacet is wsXmrStorage, IErrors {
         }
         _updateOracleSecurityCheckpoints();
 
-        // 50/50 split of both tokens — see _distributeCoLPProceeds. The vault's
-        // wsXMR share burns against its debt; the user receives their half of
-        // each token. Unwind timing is neutral regardless of price composition.
+        // Asset-leg principal split — see _distributeCoLPProceeds. Fees are
+        // collected and split separately before principal is drained on live paths.
         _distributeCoLPProceeds(vault, meta.user, collOut, wsxmrOut);
 
         _removePositionFromArrays(tokenId, meta.vaultOwner, meta.user);
@@ -348,8 +345,8 @@ contract CoLPRequestFacet is wsXmrStorage, IErrors {
         (tokenId, collateralConsumed, wsxmrConsumed) =
             _mintCoLPPosition(lpVault, user, collateralAmount, wsxmrAmount, rangeBps, deadline, false);
 
-        // M2: Reconcile accounting with actual consumed amounts — rebalance proceeds
-        // are already 50/50 co-owned, so any unconsumed leftovers split 50/50 too.
+        // M2: Reconcile accounting with actual consumed amounts. Unconsumed
+        // leftovers follow the same asset-leg ownership as principal.
         uint256 leftoverCollateral = collateralAmount > collateralConsumed ? collateralAmount - collateralConsumed : 0;
         uint256 leftoverWsxmr = wsxmrAmount > wsxmrConsumed ? wsxmrAmount - wsxmrConsumed : 0;
         if (leftoverCollateral > 0 || leftoverWsxmr > 0) {

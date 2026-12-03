@@ -60,20 +60,7 @@ contract CoLPPositionFacet is wsXmrStorage, IErrors {
         if (meta.vaultOwner == address(0)) revert PositionNotFound();
         if (meta.vaultOwner != msg.sender && meta.user != msg.sender) revert Unauthorized();
 
-        (uint256 collFees, uint256 wsxmrFees) = IwsXmrLiquidityRouter(liquidityRouter).collectFees(tokenId);
-
-        if (collFees > 0) {
-            uint256 vaultColl = collFees / 2;
-            uint256 userColl = collFees - vaultColl;
-            if (vaultColl > 0) pendingReturns[meta.vaultOwner][collateralToken] += vaultColl;
-            if (userColl > 0) pendingReturns[meta.user][collateralToken] += userColl;
-        }
-        if (wsxmrFees > 0) {
-            uint256 vaultWsxmr = wsxmrFees / 2;
-            uint256 userWsxmr = wsxmrFees - vaultWsxmr;
-            if (vaultWsxmr > 0) pendingReturns[meta.vaultOwner][wsxmrToken] += vaultWsxmr;
-            if (userWsxmr > 0) pendingReturns[meta.user][wsxmrToken] += userWsxmr;
-        }
+        (uint256 collFees, uint256 wsxmrFees) = _collectAndDistributeCoLPFees(tokenId, meta.vaultOwner, meta.user);
 
         emit CoLPFeesCollected(tokenId, collFees, wsxmrFees);
     }
@@ -110,6 +97,7 @@ contract CoLPPositionFacet is wsXmrStorage, IErrors {
         if (!outOfRange && !isOwner) revert PositionInRange();
 
         address user = meta.user;
+        _collectAndDistributeCoLPFees(tokenId, meta.vaultOwner, user);
         (uint256 collOut, uint256 wsxmrOut) =
             IwsXmrLiquidityRouter(liquidityRouter).drainPosition(tokenId, uint16(DEFAULT_COLP_SLIPPAGE_BPS));
 
@@ -174,6 +162,7 @@ contract CoLPPositionFacet is wsXmrStorage, IErrors {
         PositionMetadata memory meta = _positionMetadata[tokenId];
         Vault storage vault = _vaults[meta.vaultOwner];
 
+        _collectAndDistributeCoLPFees(tokenId, meta.vaultOwner, meta.user);
         (uint256 collOut, uint256 wsxmrOut) =
             IwsXmrLiquidityRouter(liquidityRouter).drainPosition(tokenId, uint16(DEFAULT_COLP_SLIPPAGE_BPS));
 

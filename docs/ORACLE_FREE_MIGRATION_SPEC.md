@@ -367,22 +367,26 @@ All four are replaceable without reintroducing a price feed.
 
 **Drain / distribution (`_unwindAndDistribute`,
 `_unwindAllVaultPositions`):**
-- **Fixed 50/50 pro-rata split in both tokens (current decision):** the
-  vault and user each receive half of collateral out and half of wsXMR
-  out. The vault's collateral share returns to collateral shares; its
-  wsXMR share is burned against vault debt when possible; user shares
-  go to `pendingReturns`.
-- Because the initial position is co-owned 50/50, third-party opens
-  must use approximately value-matched legs. The LP's on-chain fulfillment
-  commits to a reference tick and the exact leg amounts; the hub checks
-  that those amounts match at that tick. This is a bilateral price
-  commitment by the LP, not a trusted third-party oracle.
-- Asset-type distribution (collateral to vault, wsXMR to user) was
-  considered and rejected for the live implementation: once the AMM
-  converts the position mostly into one token, whichever party can
-  unwind first would receive the entire converted balance and the other
-  party could be left with nothing. Fixed pro-rata shares make unwind
-  timing neutral and share impermanent loss symmetrically.
+- **Asset-leg principal distribution (current beta decision):** the
+  collateral principal leg returns to the vault's collateral shares and
+  the wsXMR principal leg goes to the co-LP user's `pendingReturns`.
+  This is not fixed-principal protection: the user receives whatever
+  wsXMR inventory the AMM position contains at unwind, which may be
+  above or below the amount originally deposited.
+- Accrued trading fees are collected before principal is drained and
+  are split 50/50 in both fee tokens between the vault owner and user
+  through `pendingReturns`.
+- Third-party opens still use approximately value-matched initial legs.
+  The LP's on-chain fulfillment commits to a reference tick and exact
+  leg amounts; the hub checks that those amounts match at that tick.
+  This remains a bilateral price commitment by the LP, not a trusted
+  third-party oracle.
+- Asset-leg distribution deliberately prioritizes user-facing asset
+  continuity over unwind-timing neutrality. Because positions are
+  separate NFTs there is no cross-user bank run, but each position does
+  embed a user/LP timing option around the price and composition at
+  which exit occurs. That tradeoff is accepted for the beta product
+  semantics.
 
 **Capacity (`getCoLPCapacity`):**
 - Today: returns USD-priced max wsXMR acceptable.
@@ -406,7 +410,7 @@ Every price consumer in the current codebase and its replacement:
 | `LiquidationFacet.liquidate` trigger | `CR < 120%` via oracle | kick + auction (§3.3/3.4) |
 | `liquidate` seizure calc | `debt × bonus / collateralPrice` | auction clearing `X*` |
 | `LiquidationFacet.backstopVault` | CR check via oracle | callable when vault FROZEN or after failed auction |
-| `_unwindAllVaultPositions(xmrPrice)` / router `drainPosition` | priced distribution | **50/50 pro-rata split in both tokens (§3.7):** signed opens value-match initial legs at the LP-committed reference tick |
+| `_unwindAllVaultPositions(xmrPrice)` / router `drainPosition` | priced distribution | **asset-leg principal split (§3.7):** collateral principal to the vault, wsXMR principal to the user, and accrued trading fees split 50/50 in both tokens; signed opens still value-match initial legs at the LP-committed reference tick |
 | `CoLPFacet.userOpenCoLP` slippage check | pool spot vs oracle-implied price ±0.5% | user-supplied `minLiquidity`/tick bounds — exactly what `NonfungiblePositionManager.mint` already takes natively |
 | `CoLPFacet.getCoLPCapacity` / `rebalanceCoLP` | USD-priced capacity | vault-relative units: `freeCollateral / threshold − debt` |
 | `VaultFacet.getMintCapacity` | CR formula via oracle | `min(maxMintWsxmr, freeCollateral/threshold − debt)` |
@@ -567,9 +571,10 @@ CoinGecko).
 - Whether `bid` supports partial-debt bids later (v1: whole-debt only).
 - ~~Co-LP unwind distribution detail: proportional split of both legs —
   confirm no residual price need inside router `drainPosition`.~~
-  **Resolved (§3.7):** fixed 50/50 split of both assets. Initial legs
+  **Resolved (§3.7):** asset-leg principal distribution. Initial legs
   are value-matched through the on-chain fulfillment reference tick/amount binding,
-  so no external oracle is introduced.
+  so no external oracle is introduced; unwind returns the position's current
+  wsXMR inventory to the user rather than guaranteeing original principal.
 - Auction bond/kick parameters governance — none post-lock; fixed at
   deploy. `MIN_THRESHOLD` is also fixed at deploy with no on-chain
   update path (§3.1). Acceptable since protocol is deliberately

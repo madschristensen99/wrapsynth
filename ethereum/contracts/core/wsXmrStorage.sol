@@ -3,6 +3,7 @@ pragma solidity ^0.8.28;
 
 import {IUniswapV3Pool} from "../interfaces/external/IUniswapV3Pool.sol";
 import {IwsXmrHub} from "../interfaces/core/IwsXmrHub.sol";
+import {IwsXmrLiquidityRouter} from "../interfaces/router/IwsXmrLiquidityRouter.sol";
 import {TickMath} from "../libraries/TickMath.sol";
 import {FullMath} from "../libraries/FullMath.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -237,7 +238,7 @@ contract wsXmrStorage {
         uint256 minBurnAmount;
         bool active;
         uint256 deployedCollateral; // normalized collateral leg deployed in co-LP positions
-        uint256 deployedWsxmr; // wsXMR leg deployed in co-LP positions (netted against debt)
+        uint256 deployedWsxmr; // user-owned wsXMR principal currently deployed in co-LP positions
         uint16 maxCoLPRangeBps;
         uint256 mintTimeoutBlocks;
         uint256 burnTimeoutBlocks;
@@ -1090,9 +1091,8 @@ contract wsXmrStorage {
 
     /// @dev Market-priced liquidation coverage test using conservative forced-unwind
     ///      co-LP backing. Original `deployedCollateral` face value is deliberately
-    ///      not counted: unwind proceeds are split 50/50 in both assets and their
-    ///      composition changes with price. Only a bounded lower bound on collateral
-    ///      recovered plus exact debt cancellation from the vault's wsXMR share counts.
+    ///      not counted because composition changes with price. Only a bounded lower
+    ///      bound on collateral principal recoverable by the vault counts.
     function _marketLiquidationCoverageOk(Vault memory v, uint256 wsxmrObligations, uint256 liquidationThreshold)
         internal
         view
@@ -1103,11 +1103,11 @@ contract wsXmrStorage {
     }
 
     /// @notice Conservative lower bound on coverage recoverable from a vault's co-LP positions.
-    /// @dev Evaluates aggregate forced-unwind coverage at spot, weakest/strongest TWAP,
-    ///      ±50%/±100% spot stress prices, and the coverage-threshold price. The debt-burn
-    ///      cap is applied to aggregate scenario output rather than independently minimizing
-    ///      token legs (which would be excessively zero-biased). Positions beyond
-    ///      MAX_COLP_POSITIONS_PER_VAULT contribute zero credit, bounding gas.
+    /// @dev Evaluates aggregate forced-unwind collateral recovery at spot, weakest/strongest
+    ///      TWAP, ±50%/±100% spot stress prices, and the coverage-threshold price.
+    ///      Under asset-leg unwind semantics the user receives all wsXMR principal, so
+    ///      only collateral that would return to the vault counts as liquidation backing.
+    ///      Positions beyond MAX_COLP_POSITIONS_PER_VAULT contribute zero credit, bounding gas.
     function _conservativeCoLPBackingCredit(Vault memory v, uint256, uint256 threshold)
         internal
         view
@@ -1140,40 +1140,30 @@ contract wsXmrStorage {
             scenarios[5] = _priceToSqrtRatioX96(maxTwap);
         }
 
-        // Evaluate aggregate position composition per scenario, then apply the aggregate
-        // debt-burn cap. This is economically important: independent per-token minima
-        // would often collapse to zero for positions that fully convert at opposite
-        // extremes, even though every actual unwind price yields value in one asset.
-        // For a constant-product position, coverage is monotone on either side of the
-        // debt-saturation point and has its interior minimum candidate at q = T; the
-        // endpoint stress scenarios plus q = T therefore bound the relevant cases.
+        // Evaluate aggregate collateral composition per scenario. Only the collateral leg
+        // is recoverable by the vault; the wsXMR leg belongs to the user and receives no
+        // backing credit.
         uint256 minCredit = type(uint256).max;
         bool initialized;
         for (uint256 j = 0; j < scenarios.length; j++) {
             if (scenarios[j] == 0) continue;
             uint256 collateralRaw;
-            uint256 wsxmrTotal;
             for (uint256 i = 0; i < tokenIds.length; i++) {
                 PositionMetadata storage meta = _positionMetadata[tokenIds[i]];
                 if (meta.vaultOwner == address(0) || meta.liquidity == 0) continue;
-                (uint256 collOut, uint256 wsxmrOut) = _positionAmountsAtSqrtPrice(meta, scenarios[j]);
+                (uint256 collOut,) = _positionAmountsAtSqrtPrice(meta, scenarios[j]);
                 collateralRaw += collOut;
-                wsxmrTotal += wsxmrOut;
             }
 
-            uint256 vaultCollateral = _normFromRaw(collateralRaw) / 2;
-            uint256 vaultWsxmr = wsxmrTotal / 2;
-            uint256 actualDebt = _denormalizeDebt(v.normalizedDebt);
-            uint256 burnableDebt = vaultWsxmr > actualDebt ? actualDebt : vaultWsxmr;
-            uint256 scenarioCredit = vaultCollateral + (threshold * burnableDebt) / 1e8;
+            uint256 scenarioCredit = _normFromRaw(collateralRaw);
             if (scenarioCredit < minCredit) minCredit = scenarioCredit;
             initialized = true;
         }
         if (!initialized) return 0;
 
         uint256 credit = minCredit;
-        // The vault owns half of BOTH output assets. Its wsXMR half can cancel debt exactly
-        // 1:1, reducing collateral requirement by `threshold` per 1e8 wsXMR burned.
+        // Only collateral principal returns to the vault. The user's wsXMR leg cannot
+        // cancel vault debt, so no debt-burn credit is included here.
         return (credit * COLP_BACKING_CREDIT_BPS) / BPS_DENOMINATOR;
     }
 
@@ -1276,49 +1266,56 @@ contract wsXmrStorage {
         IwsXmrHub(address(this)).burnTokens(address(this), burned);
     }
 
-    /// @dev Distribute co-LP position proceeds 50/50 in BOTH tokens between the
-    ///      vault and the user.
+    /// @dev Distribute co-LP principal along asset legs: collateral returns to the
+    ///      vault and wsXMR returns to the user. Trading fees are intentionally not
+    ///      distributed here; unwind/rebalance first collects them through
+    ///      `_collectAndDistributeCoLPFees`, which splits both fee tokens 50/50.
     ///
-    ///      Why fixed pro-rata shares: a V3 position's token composition shifts
-    ///      with price. If collateral always went to the vault and wsXMR always
-    ///      to the user, then after a price crash (position → all wsXMR) the user
-    ///      could unilaterally unwind and keep collateral the vault deposited —
-    ///      and vice versa after a pump. Whichever party the move favours calls
-    ///      unwind first and steals the other's capital. Splitting both tokens
-    ///      at a constant share makes unwind timing neutral: neither party can
-    ///      profit from the composition shift, and impermanent loss is shared
-    ///      symmetrically — which is what co-liquidity-provision means.
-    ///
-    ///      The vault's collateral share returns to collateralShares; its wsXMR
-    ///      share is burned against vault debt (excess → pendingReturns). The
-    ///      user's shares of both tokens go to pendingReturns.
+    ///      This is a deliberate product-semantics choice, not principal protection:
+    ///      the user receives whatever wsXMR inventory the AMM position currently
+    ///      contains, which can be above or below the amount originally deposited.
     function _distributeCoLPProceeds(Vault storage vault, address user, uint256 collOut, uint256 wsxmrOut) internal {
         if (collOut > 0) {
-            uint256 vaultCollRaw = collOut / 2;
-            uint256 userCollRaw = collOut - vaultCollRaw;
-            if (vaultCollRaw > 0) {
-                vault.collateralShares += _normFromRaw(vaultCollRaw);
-            }
-            if (userCollRaw > 0) {
-                pendingReturns[user][collateralToken] += userCollRaw;
-                emit ReturnQueued(user, collateralToken, userCollRaw);
-            }
+            vault.collateralShares += _normFromRaw(collOut);
         }
 
         if (wsxmrOut > 0) {
-            uint256 vaultWsxmr = wsxmrOut / 2;
-            uint256 userWsxmr = wsxmrOut - vaultWsxmr;
+            pendingReturns[user][wsxmrToken] += wsxmrOut;
+            emit ReturnQueued(user, wsxmrToken, wsxmrOut);
+        }
+    }
+
+    /// @dev Collect uncollected co-LP trading fees and split both fee tokens 50/50.
+    ///      This preserves the joint-market-making fee economics even though the
+    ///      underlying principal unwinds along asset legs.
+    function _collectAndDistributeCoLPFees(uint256 tokenId, address vaultOwner, address user)
+        internal
+        returns (uint256 collFees, uint256 wsxmrFees)
+    {
+        (collFees, wsxmrFees) = IwsXmrLiquidityRouter(liquidityRouter).collectFees(tokenId);
+
+        if (collFees > 0) {
+            uint256 vaultColl = collFees / 2;
+            uint256 userColl = collFees - vaultColl;
+            if (vaultColl > 0) {
+                pendingReturns[vaultOwner][collateralToken] += vaultColl;
+                emit ReturnQueued(vaultOwner, collateralToken, vaultColl);
+            }
+            if (userColl > 0) {
+                pendingReturns[user][collateralToken] += userColl;
+                emit ReturnQueued(user, collateralToken, userColl);
+            }
+        }
+        if (wsxmrFees > 0) {
+            uint256 vaultWsxmr = wsxmrFees / 2;
+            uint256 userWsxmr = wsxmrFees - vaultWsxmr;
+            if (vaultWsxmr > 0) {
+                pendingReturns[vaultOwner][wsxmrToken] += vaultWsxmr;
+                emit ReturnQueued(vaultOwner, wsxmrToken, vaultWsxmr);
+            }
             if (userWsxmr > 0) {
                 pendingReturns[user][wsxmrToken] += userWsxmr;
                 emit ReturnQueued(user, wsxmrToken, userWsxmr);
-            }
-            if (vaultWsxmr > 0) {
-                uint256 burned = _burnWsxmrAgainstDebt(vault, vaultWsxmr);
-                uint256 excess = vaultWsxmr - burned;
-                if (excess > 0) {
-                    pendingReturns[vault.lpAddress][wsxmrToken] += excess;
-                    emit ReturnQueued(vault.lpAddress, wsxmrToken, excess);
-                }
             }
         }
     }

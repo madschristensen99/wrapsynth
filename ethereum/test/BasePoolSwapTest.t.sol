@@ -341,6 +341,99 @@ contract PoolSwapTestBase is BaseMockTestBase, IUniswapV3SwapCallbackBase {
         assertGt(wsxmrPendingAfter, wsxmrPendingBefore, "User should have earned wsXMR fees");
     }
 
+
+    // ========== TEST: asset-leg principal unwind + 50/50 fees ==========
+
+    function test_CoLPUnwindAssetLegPrincipalAndSharedFees() public {
+        // 1. Setup LP vault with collateral
+        vm.startPrank(lp);
+        VaultFacet(address(hub)).createVault();
+        VaultFacet(address(hub)).setMaxMintWsxmr(0);
+        VaultFacet(address(hub)).setMinBurnAmount(0);
+        VaultFacet(address(hub)).setMintGriefingDeposit(0.001 ether);
+
+        deal(USDE, lp, 1000 ether);
+        IERC20(USDE).approve(address(hub), 1000 ether);
+        VaultFacet(address(hub)).depositCollateral(500 ether);
+        vm.stopPrank();
+
+        // 2. Give user wsXMR directly and open a co-LP
+        deal(address(wsxmr), user, 2 * 1e8);
+        uint256 wsxmrToDeposit = 1 * 1e8;
+        vm.prank(user);
+        wsxmr.approve(address(hub), type(uint256).max);
+        uint256 tokenId = _openUserCoLP(wsxmrToDeposit, 1e18, block.timestamp + 1 hours);
+        assertTrue(tokenId > 0, "Co-LP should return valid tokenId");
+
+        // 3. Trade in both directions so the position accrues both wsXMR and collateral fees
+        uint160 minSqrt = 4295128739 + 1;
+        uint160 maxSqrt = 1461446703485210103287273052203988822378723970342 - 1;
+        bool wsxmrIsToken0 = address(wsxmr) < USDE;
+
+        deal(address(wsxmr), address(this), 1 * 1e8);
+        deal(USDE, address(this), 1000 * 1e18);
+        wsxmr.approve(poolAddr, type(uint256).max);
+        IERC20(USDE).approve(poolAddr, type(uint256).max);
+
+        IUniswapV3Pool(poolAddr).swap(address(this), wsxmrIsToken0, 0.2 * 1e8, wsxmrIsToken0 ? minSqrt : maxSqrt, "");
+        IUniswapV3Pool(poolAddr).swap(address(this), !wsxmrIsToken0, 40 * 1e18, wsxmrIsToken0 ? maxSqrt : minSqrt, "");
+
+        // 4. Snapshot the principal composition and all accounting before unwind.
+        //    Unwind must collect fees separately, split both fee tokens 50/50,
+        //    then return principal along asset legs.
+        (uint256 expectedCollateralPrincipal, uint256 expectedWsxmrPrincipal) = router.getPositionAmountsAtSpot(tokenId);
+        assertGt(expectedCollateralPrincipal, 0, "test requires collateral principal");
+        assertGt(expectedWsxmrPrincipal, 0, "test requires wsXMR principal");
+
+        uint256 userCollBefore = _getPendingReturns(user, USDE);
+        uint256 userWsxmrBefore = _getPendingReturns(user, address(wsxmr));
+        uint256 lpCollBefore = _getPendingReturns(lp, USDE);
+        uint256 lpWsxmrBefore = _getPendingReturns(lp, address(wsxmr));
+        uint256 vaultSharesBefore = VaultFacet(address(hub)).getVault(lp).collateralShares;
+
+        // The legacy direct hub views cannot be selector-upgraded in place on live
+        // deployments; V2 views must remain available through fallback routing.
+        (bool healthV2Ok,) = address(hub).call(abi.encodeWithSignature("getVaultHealthV2(address)", lp));
+        (bool liquidatableV2Ok,) = address(hub).call(abi.encodeWithSignature("isVaultLiquidatableV2(address)", lp));
+        assertTrue(healthV2Ok, "asset-leg health view must be registered");
+        assertTrue(liquidatableV2Ok, "asset-leg liquidation view must be registered");
+
+        vm.prank(user);
+        CoLPFacet(address(hub)).unwindCoLP(tokenId, block.timestamp + 1 hours);
+
+        uint256 userCollDelta = _getPendingReturns(user, USDE) - userCollBefore;
+        uint256 userWsxmrDelta = _getPendingReturns(user, address(wsxmr)) - userWsxmrBefore;
+        uint256 lpCollDelta = _getPendingReturns(lp, USDE) - lpCollBefore;
+        uint256 lpWsxmrDelta = _getPendingReturns(lp, address(wsxmr)) - lpWsxmrBefore;
+        uint256 vaultSharesDelta = VaultFacet(address(hub)).getVault(lp).collateralShares - vaultSharesBefore;
+
+        // Collateral principal returns to vault collateralShares, not to the user.
+        assertApproxEqAbs(
+            vaultSharesDelta,
+            expectedCollateralPrincipal,
+            3,
+            "vault should receive the collateral principal leg"
+        );
+
+        // User receives wsXMR principal plus their half of wsXMR fees; LP receives
+        // only their half of wsXMR fees. Subtracting the fee halves isolates principal.
+        assertGt(lpWsxmrDelta, 0, "LP should receive half of wsXMR fees");
+        assertGt(userWsxmrDelta, expectedWsxmrPrincipal, "user should receive wsXMR principal plus fees");
+        assertApproxEqAbs(
+            userWsxmrDelta - lpWsxmrDelta,
+            expectedWsxmrPrincipal,
+            4,
+            "user wsXMR advantage over LP should isolate the principal leg"
+        );
+
+        // Collateral fees are still shared 50/50 even though collateral principal
+        // belongs to the vault. User/LP shares differ by at most one wei rounding.
+        assertGt(userCollDelta, 0, "user should receive half of collateral fees");
+        assertGt(lpCollDelta, 0, "LP should receive half of collateral fees");
+        assertApproxEqAbs(userCollDelta, lpCollDelta, 1, "collateral fees must split 50/50");
+        assertLt(userCollDelta, expectedCollateralPrincipal / 20, "user collateral delta must be fees, not principal");
+    }
+
     // ========== TEST 5: Regression - Co-LP large liquidity does not overflow router math ==========
     function test_CoLPLargeLiquidityNoOverflow() public {
         // 1. Setup LP vault with significant collateral

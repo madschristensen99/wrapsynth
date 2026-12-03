@@ -1,0 +1,187 @@
+{
+  "network": "base",
+  "createdAt": "2026-12-03T03:27:42.732Z",
+  "constructorArgs": [
+    "0xB00f46594DC9897fFA83784a7F92519BED945991",
+    "0x0000000000000000000000000000000000000000",
+    "583500000000000000000",
+    "50000000000000000000"
+  ],
+  "deployments": {
+    "VaultFacet": {
+      "address": "0x65871239e0A0B56ca91EaC3D444FE238632454EC",
+      "txHash": "0x23f0bb26f8ece267a61fa40a7bdf6037e26705d9702ad60cb6fa6d1f67586327",
+      "deployedAt": "2026-12-03T03:34:19.993756Z",
+      "recoveredAfterProviderError": true
+    },
+    "CoLPFacet": {
+      "address": "0x5d074A09C75aCEFE09326D8F8Eaa31C0eA802Ba6",
+      "txHash": "0xbad88f0af6fbed208d38a9136b85f8a82498ddd8914db62e7d34af87265ecdc0",
+      "deployedAt": "2026-12-03T03:34:38.850Z"
+    },
+    "CoLPRequestFacet": {
+      "address": "0x8629111bC37d1De777064F17fee7Aef574daaEf4",
+      "txHash": "0x59ed613ea3bcfebef8755b8dc37ce9cc85aaaf13323ef4078da4d1c6f8eabb4f",
+      "deployedAt": "2026-12-03T03:34:55.180Z"
+    },
+    "CoLPPositionFacet": {
+      "address": "0xEdF5A2fd0349175208b80E7bE0f7A50B573b67E1",
+      "txHash": "0x7370bc77e87e077ab574e756d27b7ee327c5ae29b5cd6cc1c065ef6b37867f75",
+      "deployedAt": "2026-12-03T03:35:11.289Z"
+    },
+    "VaultViewFacet": {
+      "address": "0xC70caE19880E21E52632053A287ebff448857500",
+      "txHash": "0x9a35c36acb0bac8147eac7ebf761fa22b8880b9dbfa4a6e2c3cf16a03ae95dbd",
+      "deployedAt": "2026-12-03T03:35:27.322Z"
+    },
+    "LiquidationAuctionFacet": {
+      "address": "0x9877680F8d7AF04616dcC9160F936E2A69be2049",
+      "txHash": "0xfec4c5d4f746f8c5b478bed9045ac5a9a22081272082b0dc36b8a7de8186c216",
+      "deployedAt": "2026-12-03T03:35:36.724Z"
+    },
+    "LiquidationBackstopFacet": {
+      "address": "0x5040207c081EaA8DaA5bFBb6f08c0DE2A7c66010",
+      "txHash": "0xf46bf239f37035d631b8e4a0f66b5fac89676cff484ac4a513e6041bddc29639",
+      "deployedAt": "2026-12-03T03:35:52.569Z"
+    },
+    "LiquidationKickFacet": {
+      "address": "0x087BbA2a45068DbF57bd08B58159f3006Ff0209D",
+      "txHash": "0xc35aaed77f0d9f7959a8daf3f852077fdb858dad12b5871c290998f7dd76d28f",
+      "deployedAt": "2026-12-03T03:36:08.236Z"
+    }
+  },
+  "migrations": {
+    "VaultFacet": {
+      "previous": "0x38BdD610fD89092dDAEfCC826c2125F261beB48A",
+      "current": "0x65871239e0A0B56ca91EaC3D444FE238632454EC",
+      "status": "complete",
+      "completedAt": "2026-12-03T03:34:37.658Z"
+    },
+    "CoLPFacet": {
+      "previous": "0xad4d1c40025725E56B615251Bd868d30DC7A43ee",
+      "current": "0x5d074A09C75aCEFE09326D8F8Eaa31C0eA802Ba6",
+      "status": "complete",
+      "completedAt": "2026-12-03T03:34:50.038Z"
+    },
+    "CoLPRequestFacet": {
+      "previous": "0x0F7d04A581F4002A73Cf57E0D451448BD7D20116",
+      "current": "0x8629111bC37d1De777064F17fee7Aef574daaEf4",
+      "status": "complete",
+      "completedAt": "2026-12-03T03:35:06.366Z"
+    },
+    "CoLPPositionFacet": {
+      "previous": "0x2d2600061770E5f0153d04C9c8fb06d8cD0a1185",
+      "current": "0xEdF5A2fd0349175208b80E7bE0f7A50B573b67E1",
+      "status": "complete",
+      "completedAt": "2026-12-03T03:35:22.425Z"
+    },
+    "VaultViewFacet": {
+      "previous": "0x8b0520898691F49aaFAd1Eb10e5CE7f79518cDC1",
+      "current": "0xC70caE19880E21E52632053A287ebff448857500",
+      "status": "complete",
+      "completedAt": "2026-12-03T03:35:35.820Z"
+    },
+    "LiquidationAuctionFacet": {
+      "previous": "0x8375FFB06D339cE1dDdA3dD71D9a56B3057Cbe9f",
+      "current": "0x9877680F8d7AF04616dcC9160F936E2A69be2049",
+      "status": "complete",
+      "completedAt": "2026-12-03T03:35:47.641Z"
+    },
+    "LiquidationBackstopFacet": {
+      "previous": "0x896De30b893ec3Ced4f1D92f6903b74eb5D7fAB7",
+      "current": "0x5040207c081EaA8DaA5bFBb6f08c0DE2A7c66010",
+      "status": "complete",
+      "completedAt": "2026-12-03T03:36:03.342Z"
+    },
+    "LiquidationKickFacet": {
+      "previous": "0x8B53747a3baA98C2cFdA8006FA41a2564399091E",
+      "current": "0x087BbA2a45068DbF57bd08B58159f3006Ff0209D",
+      "status": "complete",
+      "completedAt": "2026-12-03T03:36:18.588Z"
+    }
+  },
+  "transactions": {
+    "VaultFacet.removeSelectors": {
+      "hash": "0xbee30b49622e1dd83d88a923adac39029d3a34256097e14bbb1637a459765e04",
+      "blockNumber": 65392457,
+      "facet": "VaultFacet"
+    },
+    "VaultFacet.addFacet": {
+      "hash": "0x208a4bfcbf18b336b829bd444856685a6d94bfe6d4fe59ffd76c91a5fd18aa3a",
+      "blockNumber": 65392483,
+      "facet": "VaultFacet"
+    },
+    "CoLPFacet.removeSelectors": {
+      "hash": "0x3b408991ea13730ee9c0e07717d5caba9ce3555b77d55ecae12ac89f4da57bda",
+      "blockNumber": 65392524,
+      "facet": "CoLPFacet"
+    },
+    "CoLPFacet.addFacet": {
+      "hash": "0xe412dfe461c086c8f4e5daf756d7b2cbd0d2cdd788a6c4e899dbe95c59889f3c",
+      "blockNumber": 65392548,
+      "facet": "CoLPFacet"
+    },
+    "CoLPRequestFacet.removeSelectors": {
+      "hash": "0x4b0c3ea0bc7cbac65b1116a4f41d72076478cff8547e39109c9ee3e407fd6f33",
+      "blockNumber": 65392607,
+      "facet": "CoLPRequestFacet"
+    },
+    "CoLPRequestFacet.addFacet": {
+      "hash": "0xe4be50375b305617f7154be50dd9c2de9fe226282591691e766fa8ba32d59dc3",
+      "blockNumber": 65392632,
+      "facet": "CoLPRequestFacet"
+    },
+    "CoLPPositionFacet.removeSelectors": {
+      "hash": "0x48d092b87643647414bb949fa37153379fd30e31dd7e0205439f2481ea732e52",
+      "blockNumber": 65392687,
+      "facet": "CoLPPositionFacet"
+    },
+    "CoLPPositionFacet.addFacet": {
+      "hash": "0x97d9d9a25e89cdb452b0c4b26bb112dd657cfb409587e8d71cbebcda6a3c4b2b",
+      "blockNumber": 65392711,
+      "facet": "CoLPPositionFacet"
+    },
+    "VaultViewFacet.removeSelectors": {
+      "hash": "0x42059b6b4b2a6bf78a3ca7b859bbbd10d314b2212d2ef45696e73c8e14d9e6a1",
+      "blockNumber": 65392771,
+      "facet": "VaultViewFacet"
+    },
+    "VaultViewFacet.addFacet": {
+      "hash": "0x808b51ee8a2cd2233043b7085508cffc38044df81fc11efc88febc802ca6ec51",
+      "blockNumber": 65392775,
+      "facet": "VaultViewFacet"
+    },
+    "LiquidationAuctionFacet.removeSelectors": {
+      "hash": "0x402138086f87c405c544a2b14dd36da20114c928ec2e26439092113a3af32e9b",
+      "blockNumber": 65392813,
+      "facet": "LiquidationAuctionFacet"
+    },
+    "LiquidationAuctionFacet.addFacet": {
+      "hash": "0xb69f90d7477e415978e25d4d25aa06764243891afc8d46fd2eff0fbf5d66e2d4",
+      "blockNumber": 65392837,
+      "facet": "LiquidationAuctionFacet"
+    },
+    "LiquidationBackstopFacet.removeSelectors": {
+      "hash": "0xc6b4887422771874110a475685cdec38fb94708ece2e656fba06766dca17e9d9",
+      "blockNumber": 65392892,
+      "facet": "LiquidationBackstopFacet"
+    },
+    "LiquidationBackstopFacet.addFacet": {
+      "hash": "0x20373e695703a42667777a7fc784a81a92dea5458ddb58a0b03d674111deabf6",
+      "blockNumber": 65392916,
+      "facet": "LiquidationBackstopFacet"
+    },
+    "LiquidationKickFacet.removeSelectors": {
+      "hash": "0xf760187d1772bd09cc3aff995d70de67b7b534e592fc67672c2cefbf312ba556",
+      "blockNumber": 65392970,
+      "facet": "LiquidationKickFacet"
+    },
+    "LiquidationKickFacet.addFacet": {
+      "hash": "0xcc8ac5ba3a3c1c3b1e0431b4319addd9a89166fd170f13b1f12db3ad9f0f9f3d",
+      "blockNumber": 65392994,
+      "facet": "LiquidationKickFacet"
+    }
+  },
+  "hub": "0x85f333e807aE2af45fC3BDa794a64fc64ca0aE73",
+  "mode": "broadcast"
+}

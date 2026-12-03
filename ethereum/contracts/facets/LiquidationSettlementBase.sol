@@ -267,12 +267,12 @@ abstract contract LiquidationSettlementBase is wsXmrStorage {
             uint256 tokenId = _vaultPositions[lpVault][idx];
             PositionMetadata memory meta = _positionMetadata[tokenId];
 
+            _collectAndDistributeCoLPFees(tokenId, meta.vaultOwner, meta.user);
             (uint256 collOut, uint256 wsxmrOut) =
                 IwsXmrLiquidityRouter(liquidityRouter).drainPosition(tokenId, uint16(DEFAULT_COLP_SLIPPAGE_BPS));
 
-            // Same 50/50 distribution as voluntary unwind — the vault's wsXMR
-            // share burns against its debt (shrinking what bidders must cover)
-            // and its collateral share enlarges the auctionable backing.
+            // Same asset-leg principal distribution as voluntary unwind — collateral
+            // enlarges the auctionable backing while wsXMR principal returns to the user.
             _distributeCoLPProceeds(vault, meta.user, collOut, wsxmrOut);
 
             if (vault.deployedCollateral >= meta.collateralOriginal) {
