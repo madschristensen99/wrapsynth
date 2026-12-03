@@ -50,7 +50,7 @@ if ('serviceWorker' in navigator) {
     });
 }
 </script>
-<link rel="stylesheet" href="app-styles.css?v=3.69">
+<link rel="stylesheet" href="app-styles.css?v=3.74">
 </head>
 <body class="app-page">
 <!-- Animated Background -->
@@ -439,7 +439,7 @@ if ('serviceWorker' in navigator) {
             <span id="colp-percentage-feedback"></span>
           </div>
 
-          <div style="font-size:12px;color:var(--muted);line-height:1.45;margin:8px 0">Beta co-LP positions are opened full-range and count as canonical protocol liquidity.</div>
+          <div style="font-size:12px;color:var(--muted);line-height:1.45;margin:8px 0">Beta co-LP positions are opened full-range and count as canonical protocol liquidity. On close, you receive the position's current wsXMR leg and the LP receives the collateral leg; trading fees in both tokens are split 50/50. The wsXMR leg changes as the pool trades and is not a guaranteed principal amount.</div>
           <button class="cta" id="co-lp-open" disabled>Open Co-LP Position</button>
           <div id="co-lp-status" style="display:none;margin-top:10px;padding:10px 12px;border:1px solid var(--line-2);border-radius:8px;font-size:13px;color:var(--muted);line-height:1.5"></div>
           
@@ -498,8 +498,8 @@ if ('serviceWorker' in navigator) {
 
 <!-- Populate footer address links from the active chain's manifest -->
 <script type="module">
-  const { bootChain } = await import('./js/chainPicker.js?v=3.69');
-  const { getActiveChain, CONTRACTS } = await import('./js/config.js?v=3.69');
+  const { bootChain } = await import('./js/chainPicker.js?v=3.74');
+  const { getActiveChain, CONTRACTS } = await import('./js/config.js?v=3.74');
   const key = await bootChain();
   if (key) {
     const explorer = getActiveChain().explorer;
@@ -512,6 +512,6 @@ if ('serviceWorker' in navigator) {
     if (router && CONTRACTS.liquidityRouter) { router.textContent = short(CONTRACTS.liquidityRouter); router.href = `${explorer}/address/${CONTRACTS.liquidityRouter}`; }
   }
 </script>
-<script type="module" src="./js/main.js?v=3.69"></script>
+<script type="module" src="./js/main.js?v=3.74"></script>
 </body>
 </html>

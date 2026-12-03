@@ -146,7 +146,6 @@ export const CHAINS = {
     },
     solana: {
         key: 'solana',
-        experimental: true,
         // Non-EVM chain: chainId is a sentinel string, evm:false tells the
         // app to route wallet/flow logic through js/solana/ instead of viem.
         chainId: 'solana',
@@ -167,7 +166,7 @@ export const CHAINS = {
             priceProxy: { fixedUsd: 1 },
             address: 'AzbtcKwopNvTiSEzLtQ4HaHCoq8dW8oBQTb1vWsTxVNm',
             whatItIs: 'Valueless 6-decimal SPL collateral minted only for Solana devnet testing',
-            note: 'Experimental devnet deployment — collateral and wsXMR have no real-world value, while Monero swap addresses may still be mainnet XMR addresses. Hidden unless explicitly unlocked.',
+            note: 'Devnet deployment — collateral and wsXMR have no real-world value, while Monero swap addresses may still be mainnet XMR addresses. Use only small test amounts.',
         },
         acquire: {
             gas: [
@@ -188,11 +187,11 @@ export const CHAINS = {
 
 
 /**
- * Experimental chains (currently Solana devnet) are hidden from normal chain
- * discovery. They are enabled only by an explicit ?chain=<experimental> deep
- * link or ?experimental=1, which is then remembered in this browser. This
- * prevents a production beta deployment from accidentally exposing unfinished
- * devnet integrations just because their manifest files are present.
+ * Experimental chains are hidden from normal chain discovery. They are enabled
+ * only by an explicit ?chain=<experimental> deep link or ?experimental=1, which
+ * is then remembered in this browser. This prevents a production beta deployment
+ * from accidentally exposing unfinished integrations just because their manifest
+ * files are present.
  */
 export function experimentalChainsEnabled() {
     try {
@@ -645,6 +644,7 @@ export const ABIS = {
         'function setMinBurnAmount(uint256 minAmount) external',
         'function withdrawReturns(address token) external',
         'function getVaultHealth(address lpAddress) external view returns (uint256 ratio)',
+        'function getVaultHealthV2(address lpAddress) external view returns (uint256 ratio)',
         'function getVaultDebt(address lpAddress) external view returns (uint256)',
         'function getMintCapacity(address lpVault) external view returns (uint256 maxWsxmrAmount)',
         'function getVaultCount() external view returns (uint256)',
@@ -652,6 +652,7 @@ export const ABIS = {
         'function getPendingReturns(address user, address token) external view returns (uint256)',
         'function hasActiveVault(address lpAddress) external view returns (bool)',
         'function isVaultLiquidatable(address lpAddress) external view returns (bool)',
+        'function isVaultLiquidatableV2(address lpAddress) external view returns (bool)',
         'function endogenousRiskPool() external view returns (address)',
         'function endogenousMinLiquidity() external view returns (uint256)',
         'function protocolCoLPLiquidity() external view returns (uint256)',

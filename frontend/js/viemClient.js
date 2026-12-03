@@ -2,7 +2,7 @@
 // Uses createPublicClient and createWalletClient as required
 
 import { createPublicClient, createWalletClient, custom, http, fallback, parseAbi, defineChain } from 'https://esm.sh/viem@2.7.0';
-import { CHAINS, CONTRACTS, ABIS, RAW_ABIS, getActiveChain, getActiveChainKey } from './config.js?v=3.67';
+import { CHAINS, CONTRACTS, ABIS, RAW_ABIS, getActiveChain, getActiveChainKey } from './config.js?v=3.74';
 
 // viem chain definitions, built lazily from the CHAINS registry so every
 // supported chain (including ones viem doesn't ship built-in) works.
@@ -355,6 +355,20 @@ export async function readHub(functionName, args = []) {
         functionName,
         args
     });
+}
+
+/**
+ * Read vault health with asset-leg co-LP accounting when available.
+ * Upgraded Base deployments expose getVaultHealthV2 because the legacy
+ * getVaultHealth selector is implemented directly on the immutable hub and
+ * cannot be rerouted in place. Older deployments fall back transparently.
+ */
+export async function readVaultHealth(lpAddress) {
+    try {
+        return await readHub('getVaultHealthV2', [lpAddress]);
+    } catch {
+        return await readHub('getVaultHealth', [lpAddress]);
+    }
 }
 
 /**

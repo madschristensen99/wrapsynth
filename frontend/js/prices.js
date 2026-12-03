@@ -9,7 +9,7 @@
 // Sources (in order): Yahoo Finance quote endpoints, then CoinGecko.
 // Per-chain collateral tickers live in CHAINS[key].collateral.priceProxy.
 
-import { getActiveChain } from './config.js?v=3.67';
+import { getActiveChain } from './config.js?v=3.74';
 
 // Default proxy tickers per collateral symbol — override via
 // CHAINS[key].collateral.priceProxy = { yahoo, coingecko }.
@@ -40,36 +40,39 @@ function proxies() {
     };
 }
 
-// Same-origin proxies (serve.mjs) — tried first because the upstream APIs
-// don't send usable CORS headers. They 404 on static hosts → fall through.
+// Same-origin proxies exist only in the local serve.mjs development server.
+// The production site is static, so probing /api there just produces noisy
+// 404s; Yahoo's direct endpoint has no CORS header and is guaranteed to fail
+// in-browser. Use the proxy where it can exist, otherwise go straight to
+// CORS-friendly fallbacks.
+function canUseSameOriginApi() {
+    return !/(^|\.)wrapsynth\.com$/.test(window.location.hostname);
+}
+
 async function yahooPrice(symbol) {
-    try {
-        const res = await fetch(`/api/yahoo?symbol=${encodeURIComponent(symbol)}`, { signal: AbortSignal.timeout(8000) });
-        if (res.ok) {
-            const j = await res.json();
-            const p = j?.chart?.result?.[0]?.meta?.regularMarketPrice;
-            if (p) return p;
-        }
-    } catch { /* proxy unavailable — try direct */ }
-    const res = await fetch(
-        `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}`,
-        { signal: AbortSignal.timeout(8000) }
-    );
-    if (!res.ok) throw new Error(`Yahoo HTTP ${res.status}`);
-    const j = await res.json();
-    const p = j?.chart?.result?.[0]?.meta?.regularMarketPrice;
-    if (!p) throw new Error(`no Yahoo price for ${symbol}`);
-    return p;
+    if (canUseSameOriginApi()) {
+        try {
+            const res = await fetch(`/api/yahoo?symbol=${encodeURIComponent(symbol)}`, { signal: AbortSignal.timeout(8000) });
+            if (res.ok) {
+                const j = await res.json();
+                const p = j?.chart?.result?.[0]?.meta?.regularMarketPrice;
+                if (p) return p;
+            }
+        } catch { /* proxy unavailable — Yahoo direct is not browser-usable */ }
+    }
+    throw new Error(`no browser-usable Yahoo price for ${symbol}`);
 }
 
 async function cgPrices(ids) {
-    try {
-        const res = await fetch(`/api/price?ids=${ids.join(',')}&vs_currencies=usd`, { signal: AbortSignal.timeout(8000) });
-        if (res.ok) {
-            const j = await res.json();
-            return ids.map(id => j[id]?.usd);
-        }
-    } catch { /* proxy unavailable — try direct */ }
+    if (canUseSameOriginApi()) {
+        try {
+            const res = await fetch(`/api/price?ids=${ids.join(',')}&vs_currencies=usd`, { signal: AbortSignal.timeout(8000) });
+            if (res.ok) {
+                const j = await res.json();
+                return ids.map(id => j[id]?.usd);
+            }
+        } catch { /* proxy unavailable — try direct */ }
+    }
     const res = await fetch(
         `https://api.coingecko.com/api/v3/simple/price?ids=${ids.join(',')}&vs_currencies=usd`,
         { signal: AbortSignal.timeout(8000) }

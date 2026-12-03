@@ -8,8 +8,8 @@
  * Also includes helpers for querying active positions via on-chain event history.
  */
 
-import { CONTRACTS, ABIS, DECIMALS, getActiveChain, getActiveChainKey, getDeployment } from './config.js?v=3.67';
-import { readHub, writeHub, readWsxmr, writeWsxmr, getUserAddress, getPublicClient, getWalletClient } from './viemClient.js?v=3.67';
+import { CONTRACTS, ABIS, DECIMALS, getActiveChain, getActiveChainKey, getDeployment } from './config.js?v=3.74';
+import { readHub, writeHub, readWsxmr, writeWsxmr, getUserAddress, getPublicClient, getWalletClient } from './viemClient.js?v=3.74';
 import { formatUnits, parseUnits, parseAbi, decodeEventLog, toEventSelector, encodeFunctionData, decodeFunctionResult, keccak256, encodeAbiParameters, toHex } from 'https://esm.sh/viem@2.7.0';
 
 // Co-LP event signatures — a single eth_getLogs query matches all three by
@@ -209,6 +209,29 @@ export class CoLPFlow {
             return collateralIsToken0 ? { collateral: amount0, wsxmr: amount1 } : { collateral: amount1, wsxmr: amount0 };
         } catch (err) {
             console.warn(`getClaimableFees(${tokenId}) failed:`, err.shortMessage || err.message);
+            return { collateral: 0n, wsxmr: 0n };
+        }
+    }
+
+    /**
+     * @notice Read the current principal composition of a live position at pool spot.
+     *         Under asset-leg unwind semantics the user receives the wsXMR leg and
+     *         the LP vault receives the collateral leg. These amounts move as the
+     *         pool trades; the wsXMR leg is not a principal guarantee.
+     * @param {string|number} tokenId - V3 NFT token ID
+     * @returns {Promise<{wsxmr: bigint, collateral: bigint}>}
+     */
+    async getPositionAmountsAtSpot(tokenId) {
+        try {
+            const [collateral, wsxmr] = await getPublicClient().readContract({
+                address: CONTRACTS.liquidityRouter,
+                abi: parseAbi(ABIS.liquidityRouter),
+                functionName: 'getPositionAmountsAtSpot',
+                args: [BigInt(tokenId)]
+            });
+            return { collateral, wsxmr };
+        } catch (err) {
+            console.warn(`getPositionAmountsAtSpot(${tokenId}) failed:`, err.shortMessage || err.message);
             return { collateral: 0n, wsxmr: 0n };
         }
     }
@@ -511,7 +534,7 @@ export class CoLPFlow {
             this._saveScanCache(cache.events.concat(freshEvents), Number(scannedTo) + 1);
         };
 
-        const { getLogsChunked } = await import('./viemClient.js?v=3.67');
+        const { getLogsChunked } = await import('./viemClient.js?v=3.74');
         try {
             await getLogsChunked({
                 address: CONTRACTS.hub,

@@ -1,7 +1,7 @@
 // LP Operator Panel - Vault management for liquidity providers
 
-import { CONTRACTS, ABIS, DECIMALS, getActiveChain } from './config.js?v=3.67';
-import { readHub, writeHub, getUserAddress } from './viemClient.js?v=3.67';
+import { CONTRACTS, ABIS, DECIMALS, getActiveChain } from './config.js?v=3.74';
+import { readHub, readVaultHealth, writeHub, getUserAddress } from './viemClient.js?v=3.74';
 import { formatUnits, parseUnits } from 'https://esm.sh/viem@2.7.0';
 
 export class LPPanel {
@@ -29,7 +29,7 @@ export class LPPanel {
     async loadVaultData() {
         this.vault = await readHub('getVault', [this.userAddress]);
         
-        const health = await readHub('getVaultHealth', [this.userAddress]);
+        const health = await readVaultHealth(this.userAddress);
         const debt = await readHub('getVaultDebt', [this.userAddress]);
         
         return {

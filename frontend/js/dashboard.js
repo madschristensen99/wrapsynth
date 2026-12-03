@@ -1,8 +1,8 @@
 // Dashboard - Global stats and vault health monitoring
 
-import { CONTRACTS, ABIS, DECIMALS, getActiveChain } from './config.js?v=3.67';
-import { readHub, readWsxmr, getUserAddress } from './viemClient.js?v=3.67';
-import { fetchDisplayPrices } from './prices.js?v=3.67';
+import { CONTRACTS, ABIS, DECIMALS, getActiveChain } from './config.js?v=3.74';
+import { readHub, readVaultHealth, readWsxmr, getUserAddress } from './viemClient.js?v=3.74';
+import { fetchDisplayPrices } from './prices.js?v=3.74';
 import { formatUnits } from 'https://esm.sh/viem@2.7.0';
 
 export class Dashboard {
@@ -56,7 +56,7 @@ export class Dashboard {
             for (let i = 0; i < Number(vaultCount); i++) {
                 const lpAddress = await readHub('vaultList', [BigInt(i)]);
                 const vault = await readHub('getVault', [lpAddress]);
-                const health = await readHub('getVaultHealth', [lpAddress]);
+                const health = await readVaultHealth(lpAddress);
                 const debt = await readHub('getVaultDebt', [lpAddress]);
 
                 vaults.push({

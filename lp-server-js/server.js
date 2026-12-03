@@ -116,6 +116,7 @@ const HUB_ABI = [
   'function oracleSecuritySince() external view returns (uint256)',
   'function getOraclePrices() external view returns (uint256 shortPrice, uint256 mediumPrice, uint256 longPrice)',
   'function isVaultLiquidatable(address lpAddress) external view returns (bool)',
+  'function isVaultLiquidatableV2(address lpAddress) external view returns (bool)',
   'function endogenousMinLiquidity() external view returns (uint256)',
   'function protocolCoLPLiquidity() external view returns (uint256)',
   // Co-LP on-chain event-driven fulfillment
@@ -384,17 +385,33 @@ async function sweepMintWithViewKeyFallback(ctx, { reqIdHex, userSecretHex, lpSe
   }
 
   const candidates = [];
+  const pushCandidate = (cand) => {
+    if (!candidates.some(c => c.key === cand.key && c.lpSecretIsLe === cand.lpSecretIsLe)) candidates.push(cand);
+  };
   try {
     const lpSpendPub = (await ctx.hub.lpPublicKeys(reqIdHex)).replace(/^0x/, '').toLowerCase();
     const lpViewPub = (await ctx.hub.lpPublicViewKeys(reqIdHex)).replace(/^0x/, '').toLowerCase();
     if (lpSpendPub === lpViewPub) {
-      candidates.push({ key: scalarBeHexToLeHex(lpSecretHex), label: 'lpSecret (BE->LE)', lpSecretIsLe: false });
-      candidates.push({ key: lpSecretHex.replace(/^0x/, ''), label: 'lpSecret (legacy LE)', lpSecretIsLe: true });
+      const beCandidate = { key: scalarBeHexToLeHex(lpSecretHex), label: 'lpSecret (BE->LE)', lpSecretIsLe: false };
+      const leCandidate = { key: lpSecretHex.replace(/^0x/, ''), label: 'lpSecret (legacy LE)', lpSecretIsLe: true };
+      const bePub = (await scalarHexToPubKeyHex(lpSecretHex, false)).toLowerCase();
+      const lePub = (await scalarHexToPubKeyHex(lpSecretHex, true)).toLowerCase();
+
+      // Old mints often persisted the raw little-endian secret bytes. Scanning
+      // the wrong endianness first can cost tens of minutes on a remote daemon,
+      // so use the on-chain compressed public key to choose the correct first try.
+      if (lpSpendPub === lePub && lpSpendPub !== bePub) {
+        pushCandidate(leCandidate);
+        pushCandidate(beCandidate);
+      } else {
+        pushCandidate(beCandidate);
+        pushCandidate(leCandidate);
+      }
     } else {
       if (process.env.MONERO_VIEW_KEY) {
-        candidates.push({ key: process.env.MONERO_VIEW_KEY.replace(/^0x/, ''), label: 'MONERO_VIEW_KEY (legacy lpViewPub)', lpSecretIsLe: true });
+        pushCandidate({ key: process.env.MONERO_VIEW_KEY.replace(/^0x/, ''), label: 'MONERO_VIEW_KEY (legacy lpViewPub)', lpSecretIsLe: true });
       }
-      candidates.push({
+      pushCandidate({
         key: scalarBeHexToLeHex(userSecretHex),
         label: 'userSecret (legacy userPub)',
         lpSecretIsLe: true,
@@ -418,7 +435,7 @@ async function sweepMintWithViewKeyFallback(ctx, { reqIdHex, userSecretHex, lpSe
   for (const cand of candidates) {
     console.log(`[Sweep] Trying view key: ${cand.label}`);
     const result = await moneroWallet.sweepMintDeposit({
-      userSecretHex, lpSecretHex, lpMainAddress, restoreHeight, depositHeight,
+      userSecretHex, lpSecretHex, lpMainAddress, restoreHeight, depositHeight, depositTxHash,
       viewKeyLeHex: cand.key,
       lpSecretIsLe: !!cand.lpSecretIsLe,
     });

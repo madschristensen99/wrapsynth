@@ -993,8 +993,8 @@ function copyAddr(btn){
       ]
     },
     {
-      desc:"Co-LPs provide wsXMR that is paired with the LP vault's idle collateral into a V3 concentrated liquidity position. The LP sets a max range (maxCoLPRangeBps) controlling how wide the position can be. Trading fees from the DEX position accrue separately: collateral fees go to the LP vault, wsXMR fees go to the Co-LP. Either party can unwind the position; a keeper can rebalance when it goes out of range. Mint fees are separate and go entirely to the primary LP.",
-      tags:["Co-LP provides wsXMR","V3 concentrated LP","Range-limited","Separate fee streams"],
+      desc:"Co-LPs provide wsXMR that is paired with the LP vault's idle collateral into a full-range V3 liquidity position. Trading fees in both tokens are split 50/50 between the user and LP. Principal unwinds along asset legs: the user receives the position's current wsXMR inventory and the LP receives the collateral inventory. That wsXMR amount changes as the pool trades — it is not a fixed-principal guarantee. Either party can unwind the position; a keeper can rebalance when it goes out of range. Mint fees are separate and go entirely to the primary LP.",
+      tags:["Co-LP provides wsXMR","Full-range V3 LP","Asset-leg principal","50/50 fee split"],
       actors:[
         {name:"Primary LP",color:"xmr"},
         {name:"VaultManager",color:"teal"},
@@ -1012,9 +1012,9 @@ function copyAddr(btn){
         {from:1,to:1,label:"trading fees accrue in position",type:"note"},
         {from:0,to:1,label:"collectCoLPFees(tokenId)",type:"call"},
         {from:1,to:3,label:"collect accrued fees",type:"call"},
-        {from:3,to:1,label:"collateral fees + wsXMR fees",type:"return"},
-        {from:1,to:0,label:"collateral fees \u2192 vault (pendingReturns)",type:"effect"},
-        {from:1,to:2,label:"wsXMR fees \u2192 Co-LP (pendingReturns)",type:"effect"},
+        {from:3,to:1,label:"accrued collateral + wsXMR fees",type:"return"},
+        {from:1,to:0,label:"50% of both fee tokens \u2192 vault (pendingReturns)",type:"effect"},
+        {from:1,to:2,label:"50% of both fee tokens \u2192 Co-LP (pendingReturns)",type:"effect"},
         {from:2,to:1,label:"unwindCoLP(tokenId) or rebalanceCoLP",type:"call"}
       ]
     },
@@ -1217,6 +1217,6 @@ function copyDonateAddr(){
 </script>
 
 <!-- live stats, per-chain cards, contract cards, timeline price -->
-<script type="module" src="./js/landing.js?v=3.69"></script>
+<script type="module" src="./js/landing.js?v=3.74"></script>
 </body>
 </html>

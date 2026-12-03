@@ -11,7 +11,7 @@
 // that card to "--" rather than blanking the page. DexScreener responses
 // are cached in sessionStorage and refreshed every REFRESH_MS.
 
-import { CHAINS, loadDeployment, experimentalChainsEnabled } from './config.js?v=3.67';
+import { CHAINS, loadDeployment, experimentalChainsEnabled } from './config.js?v=3.74';
 
 const REFRESH_MS = 60_000;
 const DEX_CACHE_MS = 60_000;
@@ -156,19 +156,24 @@ async function readPoolOnChain(key, cfg, D) {
 async function fetchCollateralUsd(key, cfg) {
     const proxy = cfg.collateral?.priceProxy || {};
     const addr = cfg.collateral?.address;
-    if (proxy.yahoo) {
+    if (proxy.fixedUsd) return Number(proxy.fixedUsd);
+    const canUseSameOriginApi = !/(^|\.)wrapsynth\.com$/.test(window.location.hostname);
+    if (proxy.yahoo && canUseSameOriginApi) {
         try {
-            // Same-origin proxy first (serve.mjs) — Yahoo blocks browser CORS.
-            let res = await fetch(`/api/yahoo?symbol=${encodeURIComponent(proxy.yahoo)}`, { signal: AbortSignal.timeout(8000) });
-            if (!res.ok) res = await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(proxy.yahoo)}`, { signal: AbortSignal.timeout(8000) });
-            const j = await res.json();
-            const p = j?.chart?.result?.[0]?.meta?.regularMarketPrice;
-            if (p) return p;
+            // Same-origin proxy only — Yahoo blocks browser CORS on direct calls.
+            const res = await fetch(`/api/yahoo?symbol=${encodeURIComponent(proxy.yahoo)}`, { signal: AbortSignal.timeout(8000) });
+            if (res.ok) {
+                const j = await res.json();
+                const p = j?.chart?.result?.[0]?.meta?.regularMarketPrice;
+                if (p) return p;
+            }
         } catch (e) { /* next source */ }
     }
     if (proxy.coingecko) {
         try {
-            let res = await fetch(`/api/price?ids=${proxy.coingecko}&vs_currencies=usd`, { signal: AbortSignal.timeout(8000) });
+            let res = canUseSameOriginApi
+                ? await fetch(`/api/price?ids=${proxy.coingecko}&vs_currencies=usd`, { signal: AbortSignal.timeout(8000) })
+                : { ok: false };
             if (!res.ok) res = await fetch(`https://api.coingecko.com/api/v3/simple/price?ids=${proxy.coingecko}&vs_currencies=usd`, { signal: AbortSignal.timeout(8000) });
             const j = await res.json();
             const p = j?.[proxy.coingecko]?.usd;
@@ -227,7 +232,7 @@ async function readChainStats(key, client, hub, wsXMR, parseAbi, formatUnits) {
 // read through the same bundled client the app workspace uses.
 async function readSolanaStats(key) {
     const out = { supply: 0, vaults: 0, tvlUsd: 0, debtUsd: 0, xmrUsd: state.xmrUsd || 0, collUsd: 0 };
-    const sdk = await import('./solana/sdk.js?v=3');
+    const sdk = await import('./solana/sdk.js?v=4');
     const { conn, cfg: scfg, program } = sdk;
     const LAMPORTS = sdk.web3.LAMPORTS_PER_SOL;
 
@@ -262,10 +267,44 @@ async function readSolanaStats(key) {
     return out;
 }
 
+// Solana uses the program-owned constant-product market rather than an external
+// DexScreener-indexed AMM. Price is collateral per wsXMR implied by current
+// reserves; with a USD-denominated collateral token this is displayable as USD.
+async function readSolanaPoolPair(key) {
+    try {
+        const sdk = await import('./solana/sdk.js?v=4');
+        const pool = await sdk.program.account.marketPool.fetch(sdk.cfg.marketPool);
+        const collateral = Number(pool.collateralReserve.toString()) / 1e6;
+        const wsxmr = Number(pool.wsxmrReserve.toString()) / 1e8;
+        const collUsd = state.chains[key]?.onchain?.collUsd || 1;
+        if (!(collateral > 0) || !(wsxmr > 0) || !(collUsd > 0)) return null;
+        const priceUsd = (collateral / wsxmr) * collUsd;
+        if (!isFinite(priceUsd) || priceUsd <= 0) return null;
+        const liquidityUsd = collateral * collUsd + wsxmr * priceUsd;
+        return {
+            priceUsd: String(priceUsd),
+            liquidity: { usd: String(liquidityUsd) },
+            source: 'solana-internal-market',
+        };
+    } catch (e) {
+        console.warn('[Landing] solana market read:', e.message);
+        return null;
+    }
+}
+
+function deploymentPool(D) {
+    return (D.pool && D.pool.uniswapV3Pool) || D.pool || D.market?.pool;
+}
+
+function explorerAddressUrl(cfg, kind, addr) {
+    const base = `${cfg.explorer}/${kind}/${addr}`;
+    return cfg.evm === false && cfg.solana?.cluster ? `${base}?cluster=${cfg.solana.cluster}` : base;
+}
+
 function poolUrl(cfg, pool) {
     return cfg.dexscreenerSlug
         ? `https://dexscreener.com/${cfg.dexscreenerSlug}/${pool}`
-        : `${cfg.explorer}/address/${pool}`;
+        : explorerAddressUrl(cfg, 'address', pool);
 }
 
 // Chain logo + collateral-token logo as overlapping round badges
@@ -281,13 +320,14 @@ function renderChainCard(key) {
     const { cfg, D } = state.chains[key];
     const DC = D.contracts || D;
     const hub = DC.wsXmrHub, wsXMR = DC.wsXMR;
-    const pool = (D.pool && D.pool.uniswapV3Pool) || D.pool;
+    const pool = deploymentPool(D);
     return `
     <div class="cchain" id="cchain-${key}">
       <div class="cchain-head">
         ${iconPair(cfg)}
         <b>${cfg.name}</b>
         <span class="badge">wsXMR ⇄ ${cfg.collateral.symbol}</span>
+        ${cfg.solana?.cluster === 'devnet' ? '<span class="badge">devnet</span>' : ''}
       </div>
       <div class="cprice">
         <span class="p" id="cp-${key}">--</span>
@@ -304,9 +344,9 @@ function renderChainCard(key) {
       </div>
       <div class="cneed">${cfg.collateral.whatItIs || cfg.collateral.name} · ${cfg.acquire?.gasHint || ''}</div>
       <div class="clinks">
-        ${pool ? `<a href="${poolUrl(cfg, pool)}" target="_blank" rel="noopener">Trade ↗</a>` : ''}
-        <a href="${cfg.explorer}/address/${hub}" target="_blank" rel="noopener">Hub ↗</a>
-        <a href="${cfg.explorer}/token/${wsXMR}" target="_blank" rel="noopener">wsXMR ↗</a>
+        ${pool ? `<a href="${poolUrl(cfg, pool)}" target="_blank" rel="noopener">${cfg.evm === false ? 'Pool' : 'Trade'} ↗</a>` : ''}
+        <a href="${explorerAddressUrl(cfg, 'address', hub)}" target="_blank" rel="noopener">Hub ↗</a>
+        <a href="${explorerAddressUrl(cfg, 'token', wsXMR)}" target="_blank" rel="noopener">wsXMR ↗</a>
         <a href="#" onclick="copyHubAddr('${hub}',this);return false">Copy</a>
         <a href="app.html?chain=${key}${cfg.experimental ? '&experimental=1' : ''}">Mint →</a>
       </div>
@@ -403,7 +443,10 @@ async function main() {
 
     // XMR spot: CoinGecko — display only (protocol risk uses endogenous pool pricing)
     try {
-        let res = await fetch('/api/price?ids=monero&vs_currencies=usd', { signal: AbortSignal.timeout(8000) });
+        const canUseSameOriginApi = !/(^|\.)wrapsynth\.com$/.test(window.location.hostname);
+        let res = canUseSameOriginApi
+            ? await fetch('/api/price?ids=monero&vs_currencies=usd', { signal: AbortSignal.timeout(8000) })
+            : { ok: false };
         if (!res.ok) res = await fetch('https://api.coingecko.com/api/v3/simple/price?ids=monero&vs_currencies=usd', { signal: AbortSignal.timeout(8000) });
         const j = await res.json();
         state.xmrUsd = j.monero?.usd || 0;
@@ -415,7 +458,15 @@ async function main() {
     async function refreshDex() {
         await Promise.all(keys.map(async (key) => {
             const { cfg, D } = state.chains[key];
-            const pool = (D.pool && D.pool.uniswapV3Pool) || D.pool;
+            const pool = deploymentPool(D);
+            if (cfg.evm === false) {
+                const pair = await readSolanaPoolPair(key);
+                if (pair) {
+                    state.chains[key].dex = pair;
+                    applyDexToCard(key, pair);
+                }
+                return;
+            }
             if (!cfg.dexscreenerSlug || !pool) return;
             try {
                 let pair = await fetchDex(cfg.dexscreenerSlug, pool);
@@ -450,6 +501,7 @@ async function main() {
     // Retry the on-chain pool fallback for any chain DexScreener missed
     // (their index drops tiny pools; first pass may have raced the stats).
     await Promise.all(keys.map(async (key) => {
+        if (state.chains[key].cfg.evm === false) return;
         if (state.chains[key].dex || !state.chains[key].onchain?.collUsd) return;
         const { cfg, D } = state.chains[key];
         const pair = await readPoolOnChain(key, cfg, D).catch(() => null);

@@ -815,6 +815,50 @@ export async function sendXmr({ destination, amountAtomic, priority = 1, account
   return withWalletLock(() => _sendXmr({ destination, amountAtomic, priority, accountIndex }));
 }
 
+async function findRecentMatchingOutgoingTransfer({ destination, amountAtomic, allowWeakSingleMatch = false, windowSeconds = 15 * 60 }) {
+  const transfers = await walletRpc('get_transfers', { out: true, pending: true, pool: true }, 1, 30000);
+  const now = Math.floor(Date.now() / 1000);
+  const rows = [...(transfers.pending || []), ...(transfers.out || [])]
+    .filter(t => BigInt(t.amount || 0) === BigInt(amountAtomic))
+    .filter(t => !t.timestamp || Math.abs(now - Number(t.timestamp)) < windowSeconds)
+    .sort((a, b) => Number(a.timestamp || 0) - Number(b.timestamp || 0));
+
+  const weak = [];
+  for (const row of rows) {
+    const destinations = row.destinations || [];
+    if (destinations.length) {
+      if (destinations.some(d => d.address === destination && BigInt(d.amount || 0) === BigInt(amountAtomic))) {
+        return { transfer: row, proof: 'destination' };
+      }
+      continue;
+    }
+
+    // Older wallet caches often omit destinations. If the transaction secret key
+    // is available, prove the destination cryptographically instead of guessing.
+    try {
+      const keyRes = await walletRpc('get_tx_key', { txid: row.txid }, 1, 10000);
+      if (keyRes && keyRes.tx_key) {
+        const check = await walletRpc('check_tx_key', { txid: row.txid, tx_key: keyRes.tx_key, address: destination }, 1, 15000);
+        if (BigInt(check.received || 0) >= BigInt(amountAtomic)) {
+          return { transfer: row, proof: 'tx-key' };
+        }
+        continue;
+      }
+    } catch (_) {
+      // Fall through to the weak single-match path below.
+    }
+    weak.push(row);
+  }
+
+  // Last-resort timeout recovery: exact amount + very recent + exactly one
+  // candidate. This is not used as proof when multiple same-sized transfers are
+  // in flight; in that case we must fail rather than risk skipping a payment.
+  if (allowWeakSingleMatch && weak.length === 1) {
+    return { transfer: weak[0], proof: 'amount-time-single' };
+  }
+  return null;
+}
+
 async function _sendXmr({ destination, amountAtomic, priority = 1, accountIndex = 0 }) {
 
   // Pre-flight balance check for better error messaging
@@ -862,18 +906,24 @@ async function _sendXmr({ destination, amountAtomic, priority = 1, accountIndex 
 
   let res;
   try {
-    res = await walletRpc('transfer', params);
+    // Never auto-retry a relaying transfer inside walletRpc: a client-side
+    // timeout does not mean the wallet failed to broadcast. Retrying at that
+    // layer can create a second distinct transaction paying the same burn twice.
+    res = await walletRpc('transfer', params, 1, Number(process.env.MONERO_TRANSFER_TIMEOUT_MS || 180000));
   } catch (transferErr) {
     try {
-      const transfers = await walletRpc('get_transfers', { out: true, pending: true, pool: true }, 1, 20000);
-      const now = Math.floor(Date.now() / 1000);
-      const candidates = [...(transfers.pending || []), ...(transfers.out || [])]
-        .filter(t => BigInt(t.amount || 0) === BigInt(amountAtomic))
-        .filter(t => !t.timestamp || Math.abs(now - Number(t.timestamp)) < 15 * 60)
-        .filter(t => (t.destinations || []).some(d => d.address === destination && BigInt(d.amount || 0) === BigInt(amountAtomic)));
-      if (candidates.length) {
-        const pendingTx = candidates[candidates.length - 1];
-        console.warn(`[Monero] transfer returned an error but matching pending tx exists: tx_hash=${pendingTx.txid}; treating as broadcast`);
+      // Give wallet-rpc a moment to finish bookkeeping if it broadcast just as
+      // the HTTP request timed out, then treat a proven matching transaction as
+      // the result of this send rather than creating another one.
+      await sleep(2000);
+      const match = await findRecentMatchingOutgoingTransfer({
+        destination,
+        amountAtomic,
+        allowWeakSingleMatch: true,
+      });
+      if (match) {
+        const pendingTx = match.transfer;
+        console.warn(`[Monero] transfer returned an error but matching tx exists (${match.proof}): tx_hash=${pendingTx.txid}; treating as broadcast`);
         return {
           txHash: pendingTx.txid,
           txKey: null,
@@ -918,15 +968,15 @@ async function _sendXmr({ destination, amountAtomic, priority = 1, accountIndex 
  *   view key (e.g. MONERO_VIEW_KEY).
  * @returns {Promise<{swept: boolean, txHashes: string[], amount: bigint, balance: bigint}>}
  */
-export async function sweepMintDeposit({ userSecretHex, lpSecretHex, lpMainAddress, restoreHeight = 0, depositHeight = 0, viewKeyLeHex = null, lpSecretIsLe = false }) {
+export async function sweepMintDeposit({ userSecretHex, lpSecretHex, lpMainAddress, restoreHeight = 0, depositHeight = 0, depositTxHash = null, viewKeyLeHex = null, lpSecretIsLe = false }) {
   if (!WALLET_RPC_URL) {
     console.warn('[Monero] MONERO_WALLET_RPC_URL not set — skipping sweep');
     return { swept: false, txHashes: [], amount: 0n };
   }
-  return withSweepLock(() => _sweepMintDeposit({ userSecretHex, lpSecretHex, lpMainAddress, restoreHeight, depositHeight, viewKeyLeHex, lpSecretIsLe }));
+  return withSweepLock(() => _sweepMintDeposit({ userSecretHex, lpSecretHex, lpMainAddress, restoreHeight, depositHeight, depositTxHash, viewKeyLeHex, lpSecretIsLe }));
 }
 
-async function _sweepMintDeposit({ userSecretHex, lpSecretHex, lpMainAddress, restoreHeight, depositHeight, viewKeyLeHex, lpSecretIsLe = false }) {
+async function _sweepMintDeposit({ userSecretHex, lpSecretHex, lpMainAddress, restoreHeight, depositHeight, depositTxHash = null, viewKeyLeHex, lpSecretIsLe = false }) {
   const ed = await import('@noble/ed25519');
   const { createHash } = await import('crypto');
   if (!ed.etc.sha512Sync) {
@@ -988,7 +1038,7 @@ async function _sweepMintDeposit({ userSecretHex, lpSecretHex, lpMainAddress, re
   console.log(`[Monero] Sweep: combined spend key derived (redacted)`);
 
   // Create wallet from keys
-  const walletName = 'sweep-tmp';
+  const walletName = 'sweep-' + ((depositTxHash || combinedSpendHex || 'tmp').replace(/^0x/, '').slice(0, 16));
   const walletPass = 'sweep';
   const fs = await import('fs');
   const walletDir = SWEEP_WALLET_DIR;
@@ -1027,38 +1077,68 @@ async function _sweepMintDeposit({ userSecretHex, lpSecretHex, lpMainAddress, re
         spendkey: combinedSpendHex,
         viewkey: _canonicalScalarLeHex(lpViewKeyLe),
         restore_height: moneroRestoreHeight,
-      });
+      }, 1, Number(process.env.MONERO_GENERATE_WALLET_TIMEOUT_MS || 300000));
       walletOpened = true;
       console.log('[Monero] Sweep wallet created from keys');
     } catch (err) {
       if (err.message.includes('already exists') || err.message.includes('file_exists')) {
-        await sweepRpc('open_wallet', { filename: walletName, password: walletPass });
+        await sweepRpc('open_wallet', { filename: walletName, password: walletPass }, 1, 120000);
         walletOpened = true;
       } else {
         throw err;
       }
     }
 
-    // Refresh to scan for incoming transactions using the Monero height
-    console.log('[Monero] Refreshing sweep wallet...');
-    try {
-      const refreshRes = await sweepRpc('refresh', { start_height: moneroRestoreHeight }, 3, 300000);
-      console.log(`[Monero] Refresh complete: blocks_fetched=${refreshRes.blocks_fetched || 0}, transactions=${refreshRes.transactions_transferred || 0}, received_money=${refreshRes.received_money || false}`);
-    } catch (err) {
-      console.warn('[Monero] Refresh error during sweep:', err.message);
+    // Prefer targeted transaction scanning when the deposit txid is known.
+    // Full-chain refresh through a remote daemon can take tens of minutes for
+    // old mints; scan_tx only decodes the known deposit transaction, and
+    // rescan_spent asks the daemon whether the reconstructed key images were
+    // already spent. Fall back to a full refresh if targeted scanning fails.
+    let targetedScanFound = false;
+    if (depositTxHash) {
+      try {
+        console.log(`[Monero] Targeted scan of deposit tx ${depositTxHash}...`);
+        await sweepRpc('scan_tx', { txids: [depositTxHash] }, 1, 120000);
+        const targetedTransfers = await sweepRpc('get_transfers', { in: true, account_index: 0 }, 1, 120000);
+        targetedScanFound = (targetedTransfers.in || []).some(t => t.txid === depositTxHash);
+        if (targetedScanFound) {
+          if (process.env.MONERO_SKIP_RESCAN_SPENT === '1') {
+            console.log('[Monero] Targeted deposit scan found the deposit; skipping rescan_spent (recovery mode)');
+          } else {
+            console.log('[Monero] Targeted deposit scan found the deposit; checking spent status...');
+            try {
+              await sweepRpc('rescan_spent', {}, 1, 120000);
+            } catch (spentErr) {
+              console.warn('[Monero] rescan_spent failed; continuing with targeted-scan balance:', spentErr.message);
+            }
+          }
+        }
+      } catch (scanErr) {
+        console.warn('[Monero] Targeted deposit scan failed, falling back to refresh:', scanErr.message);
+      }
+    }
+
+    if (!targetedScanFound) {
+      console.log('[Monero] Refreshing sweep wallet...');
+      try {
+        const refreshRes = await sweepRpc('refresh', { start_height: moneroRestoreHeight }, 1, Number(process.env.MONERO_SWEEP_REFRESH_TIMEOUT_MS || 900000));
+        console.log(`[Monero] Refresh complete: blocks_fetched=${refreshRes.blocks_fetched || 0}, transactions=${refreshRes.transactions_transferred || 0}, received_money=${refreshRes.received_money || false}`);
+      } catch (err) {
+        console.warn('[Monero] Refresh error during sweep:', err.message);
+      }
     }
 
     // Check balance
-    const balanceRes = await sweepRpc('get_balance', { account_index: 0 });
+    const balanceRes = await sweepRpc('get_balance', { account_index: 0 }, 1, 120000);
     const balance = BigInt(balanceRes.balance);
     const unlockedBalance = BigInt(balanceRes.unlocked_balance || 0);
 
     // Get current Monero height
-    const heightRes = await sweepRpc('get_height', {});
+    const heightRes = await sweepRpc('get_height', {}, 1, 120000);
     const currentHeight = heightRes.height || 0;
 
     // Get incoming transfers to find the deposit tx
-    const transfersRes = await sweepRpc('get_transfers', { in: true, account_index: 0 });
+    const transfersRes = await sweepRpc('get_transfers', { in: true, account_index: 0 }, 1, 120000);
     const txs = (transfersRes.in || []).map(t => ({
       txid: t.txid,
       amount: BigInt(t.amount),
@@ -1098,7 +1178,7 @@ async function _sweepMintDeposit({ userSecretHex, lpSecretHex, lpMainAddress, re
       account_index: 0,
       priority: 1,
       get_tx_keys: true,
-    });
+    }, 1, Number(process.env.MONERO_SWEEP_TX_TIMEOUT_MS || 180000));
 
     const txHashes = Array.isArray(sweepRes.tx_hash_list) ? sweepRes.tx_hash_list : [sweepRes.tx_hash];
     const amount = BigInt(sweepRes.amount_list?.[0] || 0);
@@ -1109,12 +1189,12 @@ async function _sweepMintDeposit({ userSecretHex, lpSecretHex, lpMainAddress, re
     // Close only the temporary wallet on the dedicated sweep rpc.
     console.log('[Monero] Closing dedicated sweep wallet...');
     try {
-      await sweepRpc('close_wallet', {});
+      await sweepRpc('close_wallet', {}, 1, 30000);
       walletOpened = false;
       // Clean up temp sweep wallet files to avoid corruption on next run
       const fs2 = await import('fs');
       for (const ext of ['', '.keys', '.address.txt']) {
-        const p = `${walletDir}/sweep-tmp${ext}`;
+        const p = `${walletDir}/${walletName}${ext}`;
         if (fs2.existsSync(p)) {
           try { fs2.unlinkSync(p); } catch {}
         }
@@ -1253,7 +1333,7 @@ async function _sweepBurnShared({ userSecretHex, lpSecretHex, lpMainAddress, res
       console.log('[Monero] Burn sweep wallet created from keys');
     } catch (err) {
       if (err.message.includes('already exists') || err.message.includes('file_exists')) {
-        await sweepRpc('open_wallet', { filename: walletName, password: walletPass });
+        await sweepRpc('open_wallet', { filename: walletName, password: walletPass }, 1, 120000);
         walletOpened = true;
       } else {
         throw err;
@@ -1293,7 +1373,7 @@ async function _sweepBurnShared({ userSecretHex, lpSecretHex, lpMainAddress, res
       account_index: 0,
       priority: 1,
       get_tx_keys: true,
-    });
+    }, 1, Number(process.env.MONERO_SWEEP_TX_TIMEOUT_MS || 180000));
 
     const txHashes = Array.isArray(sweepRes.tx_hash_list) ? sweepRes.tx_hash_list : [sweepRes.tx_hash];
     const amount = BigInt(sweepRes.amount_list?.[0] || 0);

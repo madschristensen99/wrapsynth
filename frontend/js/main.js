@@ -12,7 +12,7 @@ import {
     writeHub,
     onAccountsChanged,
     onChainChanged
-} from './viemClient.js?v=3.67';
+} from './viemClient.js?v=3.74';
 import { formatUnits } from 'https://esm.sh/viem@2.7.0';
 
 import { 
@@ -56,21 +56,21 @@ import {
     renderLPDetailCard,
     initLPDetailToggles,
     initVaultPickers
-} from './ui.js?v=3.67';
+} from './ui.js?v=3.74';
 
-import { MintFlow } from './mintFlow.js?v=3.67';
-import { stopTimers } from './mintFlowTimers.js?v=3.67';
-import { BurnFlow } from './burnFlow.js?v=3.67';
-import { getLPPanel } from './lpPanel.js?v=3.67';
-import { getCoLPFlow } from './coLPFlow.js?v=3.67';
-import { getDashboard } from './dashboard.js?v=3.67';
-import { hasActiveSwap, loadActiveSwap, loadActiveSwaps, saveActiveSwap, addOrUpdateActiveSwap, removeActiveSwap, clearActiveSwap, setSwapsArray, getActiveSwapByRequestId, saveToHistory, getSwapHistory } from './storage.js?v=3.67';
-import { CONTRACTS, SWAP_CONFIG, CHAINS, ASSET, getActiveChain, setActiveChain, chainKeyForId } from './config.js?v=3.67';
-import { bootChain, initChainPicker } from './chainPicker.js?v=3.67';
-import { refreshFundingPanels } from './fundingGuide.js?v=3.67';
-import { displaySwapHistory } from './swapHistory.js?v=3.67';
-import { loadRecentActivity, startActivityFeedWatcher } from './activityFeed.js?v=3.67';
-import { updateProtocolStats } from './protocolStats.js?v=3.67';
+import { MintFlow } from './mintFlow.js?v=3.74';
+import { stopTimers } from './mintFlowTimers.js?v=3.74';
+import { BurnFlow } from './burnFlow.js?v=3.74';
+import { getLPPanel } from './lpPanel.js?v=3.74';
+import { getCoLPFlow } from './coLPFlow.js?v=3.74';
+import { getDashboard } from './dashboard.js?v=3.74';
+import { hasActiveSwap, loadActiveSwap, loadActiveSwaps, saveActiveSwap, addOrUpdateActiveSwap, removeActiveSwap, clearActiveSwap, setSwapsArray, getActiveSwapByRequestId, saveToHistory, getSwapHistory } from './storage.js?v=3.74';
+import { CONTRACTS, SWAP_CONFIG, CHAINS, ASSET, getActiveChain, setActiveChain, chainKeyForId } from './config.js?v=3.74';
+import { bootChain, initChainPicker } from './chainPicker.js?v=3.74';
+import { refreshFundingPanels } from './fundingGuide.js?v=3.74';
+import { displaySwapHistory } from './swapHistory.js?v=3.74';
+import { loadRecentActivity, startActivityFeedWatcher } from './activityFeed.js?v=3.74';
+import { updateProtocolStats } from './protocolStats.js?v=3.74';
 
 // Global state
 let currentMintFlow = null;
@@ -109,22 +109,24 @@ async function fetchXmrPrice(forceRefresh = false) {
         }
     };
 
-    // Source 0: same-origin proxy (serve.mjs) — CoinGecko/Yahoo don't send
-    // usable CORS headers, so direct browser fetches often fail on localhost.
-    try {
-        const response = await fetch('/api/price?ids=monero&vs_currencies=usd', { signal: AbortSignal.timeout(5000) });
-        if (response.ok) {
-            const data = await response.json();
-            if (data.monero?.usd) {
-                const price = data.monero.usd;
-                priceCache.value = price;
-                priceCache.timestamp = now;
-                updateUI(price);
-                console.log('[PRICE] proxy/CoinGecko:', price);
-                return price;
+    // Source 0: same-origin proxy (serve.mjs local development only). The
+    // production site is static, so probing /api there only creates 404 noise.
+    if (!/(^|\.)wrapsynth\.com$/.test(window.location.hostname)) {
+        try {
+            const response = await fetch('/api/price?ids=monero&vs_currencies=usd', { signal: AbortSignal.timeout(5000) });
+            if (response.ok) {
+                const data = await response.json();
+                if (data.monero?.usd) {
+                    const price = data.monero.usd;
+                    priceCache.value = price;
+                    priceCache.timestamp = now;
+                    updateUI(price);
+                    console.log('[PRICE] proxy/CoinGecko:', price);
+                    return price;
+                }
             }
-        }
-    } catch (e) { /* proxy unavailable — try direct sources */ }
+        } catch (e) { /* proxy unavailable — try direct sources */ }
+    }
 
     // Source 1: CoinGecko (may fail with CORS/429 on localhost)
     try {
@@ -189,8 +191,8 @@ const volumeScanCache = { lastBlock: null, mintEvents: [], burnEvents: [] };
  */
 async function fetch24hVolume() {
     try {
-        const { getPublicClient, getContractEventsChunked } = await import('./viemClient.js?v=3.67');
-        const { CONTRACTS, getDeployment } = await import('./config.js?v=3.67');
+        const { getPublicClient, getContractEventsChunked } = await import('./viemClient.js?v=3.74');
+        const { CONTRACTS, getDeployment } = await import('./config.js?v=3.74');
         const { parseAbi } = await import('https://esm.sh/viem@2.7.0');
 
         const publicClient = getPublicClient();
@@ -307,7 +309,7 @@ async function init() {
     // Non-EVM chains (Solana) get their own workspace — Phantom wallet,
     // Anchor instructions, and request polling instead of viem + ABIs.
     if (getActiveChain()?.evm === false) {
-        const { initSolanaWorkspace } = await import('./solana/solanaApp.js?v=3.82');
+        const { initSolanaWorkspace } = await import('./solana/solanaApp.js?v=3.74');
         await initSolanaWorkspace();
         return;
     }
@@ -535,7 +537,7 @@ async function handleBurnPercentage(event) {
     const feedback = document.getElementById('burn-percentage-feedback');
     
     // Get actual balance from contract
-    const { readWsxmr, getUserAddress } = await import('./viemClient.js?v=3.67');
+    const { readWsxmr, getUserAddress } = await import('./viemClient.js?v=3.74');
     const userAddress = getUserAddress();
     
     if (!userAddress) {
@@ -629,7 +631,7 @@ async function handleUpdatePrices() {
         // Display-only market price refresh — this only re-reads off-chain
         // quote APIs and does not feed the endogenous risk engine.
         console.log('Refreshing display prices...');
-        const { fetchDisplayPrices } = await import('./prices.js?v=3.67');
+        const { fetchDisplayPrices } = await import('./prices.js?v=3.74');
         const prices = await fetchDisplayPrices();
         if (!prices) throw new Error('no price source available');
         await fetchXmrPrice(true);
@@ -641,7 +643,7 @@ async function handleUpdatePrices() {
             btn.disabled = false;
         }, 2000);
         
-        const { showSuccessNotification } = await import('./ui.js?v=3.67');
+        const { showSuccessNotification } = await import('./ui.js?v=3.74');
         showSuccessNotification('Prices Refreshed', `<p>XMR $${prices.xmr?.toFixed(2) ?? '—'}${prices.coll ? ` · collateral $${prices.coll.toFixed(2)}` : ''} (display only — protocol risk uses endogenous pool pricing).</p>`);
         
     } catch (error) {
@@ -652,7 +654,7 @@ async function handleUpdatePrices() {
             btn.disabled = false;
         }, 2000);
         
-        const { showErrorNotification } = await import('./ui.js?v=3.67');
+        const { showErrorNotification } = await import('./ui.js?v=3.74');
         showErrorNotification('Refresh Failed', `<p>Could not fetch market prices: ${error.message}</p>`);
     }
 }
@@ -662,7 +664,7 @@ async function handleUpdatePrices() {
  * account-scoped view (positions, balances, pending returns) resets cleanly.
  */
 async function handleDisconnectWallet() {
-    const { disconnectWallet } = await import('./viemClient.js?v=3.67');
+    const { disconnectWallet } = await import('./viemClient.js?v=3.74');
     await disconnectWallet();
     location.reload();
 }
@@ -733,7 +735,7 @@ function autoResumeSwap(swap) {
         // Pre-check: don't auto-resume if seed is missing
         // publicSpendKey has '0x' prefix (from toHex); keep it for correct lookup
         const pubKeyHex = swap.publicSpendKey;
-        import('./seedStorage.js?v=3.67').then(({ hasStoredSeed }) => {
+        import('./seedStorage.js?v=3.74').then(({ hasStoredSeed }) => {
             if (!hasStoredSeed(pubKeyHex)) {
                 console.log('Auto-resume skipped: seed not found for', swap.requestId.slice(0,10));
                 return;
@@ -812,7 +814,7 @@ async function handleAccountChange(newAddress) {
     } else {
         console.log('Account disconnected');
         // Try to silently reconnect before showing disconnected state
-        const { ensureConnected } = await import('./viemClient.js?v=3.67');
+        const { ensureConnected } = await import('./viemClient.js?v=3.74');
         const reconnected = await ensureConnected();
         if (reconnected) {
             console.log('Silently reconnected:', reconnected);
@@ -925,7 +927,7 @@ async function handleChainChange(chainId) {
         showError('Unsupported network', 'This wallet network isn\'t a Wrapsynth deployment. Pick a chain in the selector.');
         return;
     }
-    if (key !== (await import('./config.js?v=3.67')).getActiveChainKey()) {
+    if (key !== (await import('./config.js?v=3.74')).getActiveChainKey()) {
         try { await setActiveChain(key); } catch (e) { console.warn('chain switch failed:', e.message); }
         return; // wrapsynth:chainChanged -> reload
     }
@@ -998,7 +1000,7 @@ async function checkForActiveSwapOnChain(userAddress) {
 
     try {
         // Fetch mint request IDs, burn request IDs, and current block number in parallel
-        const { getPublicClient } = await import('./viemClient.js?v=3.67');
+        const { getPublicClient } = await import('./viemClient.js?v=3.74');
         const publicClient = getPublicClient();
 
         console.log('[CHAIN CHECK] Fetching mint IDs, burn IDs, and block number in parallel for', userAddress);
@@ -1011,7 +1013,7 @@ async function checkForActiveSwapOnChain(userAddress) {
                 console.error('[CHAIN CHECK] getUserBurnRequests FAILED:', err.message);
                 return [];
             }),
-            import('./viemClient.js?v=3.67').then(m => m.getContractBlockNumber()).catch(err => {
+            import('./viemClient.js?v=3.74').then(m => m.getContractBlockNumber()).catch(err => {
                 console.error('[CHAIN CHECK] getBlockNumber FAILED:', err.message);
                 return 0n;
             }),
@@ -1160,7 +1162,21 @@ async function checkForActiveSwapOnChain(userAddress) {
         for (const { requestId, burnReq } of burnReqResults) {
             if (!burnReq) continue;
 
-            // BurnStatus: 0=INVALID, 1=REQUESTED, 2=PROPOSED, 3=COMMITTED, 4=FINALIZED, 5=CANCELLED, 6=SLASHED
+            // Load-balanced RPCs can briefly return the zero struct immediately
+            // after a burn is created. Never treat that stale read as proof the
+            // burn disappeared — preserve any locally tracked active swap.
+            const sameRequest = burnReq.requestId?.toLowerCase?.() === requestId.toLowerCase();
+            if (!sameRequest) {
+                const existing = getActiveSwapByRequestId(requestId);
+                if (existing) {
+                    activeRequestIds.add(requestId);
+                    foundSwaps.push(existing);
+                }
+                console.warn('[CHAIN CHECK] Ignoring stale zero-valued burn read for', requestId);
+                continue;
+            }
+
+            // BurnStatus: 0=INVALID, 1=REQUESTED, 2=PROPOSED, 3=COMMITTED, 4=COMPLETED, 5=SLASHED, 6=CANCELLED
             if (burnReq.status === 1 || burnReq.status === 2 || burnReq.status === 3 || burnReq.status === 4) {
                 // Finalized burns already resolved locally (swept / dismissed via resume)
                 // live in history — don't resurrect them as 'sweeping' on every refresh.
@@ -1172,7 +1188,7 @@ async function checkForActiveSwapOnChain(userAddress) {
                 let isExpired = false;
                 if (burnReq.status === 1 || burnReq.status === 2) {
                     const deadline = Number(burnReq.deadline);
-                    if (currentBlock >= deadline) {
+                    if (deadline > 0 && currentBlock >= deadline) {
                         console.log('[CHAIN CHECK] Burn expired:', { requestId, deadline, currentBlock });
                         isExpired = true;
                     }
@@ -1294,30 +1310,44 @@ async function handleRefreshCoLPPositions() {
             return;
         }
 
-        // Preview claimable fees per position (parallel eth_calls, no tx)
+        // Preview claimable fees and current asset-leg composition per position.
         const feeResults = await Promise.allSettled(
             positions.map(p => coLPFlow.getClaimableFees(p.tokenId))
+        );
+        const amountResults = await Promise.allSettled(
+            positions.map(p => coLPFlow.getPositionAmountsAtSpot(p.tokenId))
         );
 
         listEl.innerHTML = positions.map((p, i) => {
             const vaultShort = `${p.vault.slice(0, 6)}...${p.vault.slice(-4)}`;
             const fees = feeResults[i].status === 'fulfilled' ? feeResults[i].value : { wsxmr: 0n, collateral: 0n };
-            const wsxmrFee = parseFloat(formatUnits(fees.wsxmr, 8));
+            const amounts = amountResults[i].status === 'fulfilled' ? amountResults[i].value : { wsxmr: 0n, collateral: 0n };
+            const collDecimals = getActiveChain()?.collateral.decimals ?? 18;
+            // collectCoLPFees splits both fee tokens 50/50. Integer division in
+            // the contract gives the user the odd wei, mirrored by (x + 1n) / 2n.
+            const userWsxmrFeeShare = (fees.wsxmr + 1n) / 2n;
+            const userCollFeeShare = (fees.collateral + 1n) / 2n;
+            const wsxmrFee = parseFloat(formatUnits(userWsxmrFeeShare, 8));
+            const collFee = parseFloat(formatUnits(userCollFeeShare, collDecimals));
+            const currentWsxmrLeg = parseFloat(formatUnits(amounts.wsxmr, 8));
+            const currentCollLeg = parseFloat(formatUnits(amounts.collateral, collDecimals));
             const hasFees = fees.wsxmr > 0n || fees.collateral > 0n;
-            const claimLabel = hasFees ? `Claim ${wsxmrFee.toFixed(8)}` : 'Claim 0';
+            const claimLabel = hasFees ? 'Claim fees' : 'Claim 0';
             const claimDisabled = hasFees ? '' : 'disabled';
             const claimTitle = hasFees
-                ? `title="Your wsXMR share: ${wsxmrFee.toFixed(8)} · Vault ${ASSET.collateral} share: ${parseFloat(formatUnits(fees.collateral, (getActiveChain()?.collateral.decimals ?? 18))).toFixed(6)}"`
+                ? `title="Your 50% fee share: ${wsxmrFee.toFixed(8)} wsXMR + ${collFee.toFixed(6)} ${ASSET.collateral}. LP receives the other half of both fee tokens."`
                 : 'title="No fees accrued yet"';
+            const closeTitle = `title="Closing returns the current wsXMR leg (${currentWsxmrLeg.toFixed(8)}) to you and the current collateral leg (${currentCollLeg.toFixed(6)} ${ASSET.collateral}) to the LP. The wsXMR amount is AMM inventory, not guaranteed principal."`;
             return `
                 <div class="position-card" data-token-id="${p.tokenId}">
                     <div class="position-info">
                         <span class="position-token">#${p.tokenId}</span>
-                        <span class="position-meta">Vault: ${vaultShort} · ${p.wsxmrAmount} wsXMR · Full-range</span>
+                        <span class="position-meta">Vault: ${vaultShort} · deposited ${p.wsxmrAmount} wsXMR · now ${currentWsxmrLeg.toFixed(4)} wsXMR leg</span>
+                        <span class="position-meta" style="display:block;font-size:11px;color:var(--muted);margin-top:2px">Close → you get wsXMR leg; LP gets ${currentCollLeg.toFixed(2)} ${ASSET.collateral} leg. Fees split 50/50.</span>
                     </div>
                     <div class="position-actions">
                         <button class="btn-claim-fees" data-token-id="${p.tokenId}" ${claimDisabled} ${claimTitle}>${claimLabel}</button>
-                        <button class="btn-unwind" data-token-id="${p.tokenId}">Close</button>
+                        <button class="btn-unwind" data-token-id="${p.tokenId}" ${closeTitle}>Close</button>
                     </div>
                 </div>
             `;
@@ -1363,7 +1393,7 @@ function renderCoLPPositions(positions) {
  */
 async function refreshCoLPBalance(prefetchedBalance) {
     try {
-        const { getUserAddress, getWsXmrBalance } = await import('./viemClient.js?v=3.67');
+        const { getUserAddress, getWsXmrBalance } = await import('./viemClient.js?v=3.74');
         const address = getUserAddress();
         const balanceEl = document.getElementById('co-lp-user-balance');
         if (address && balanceEl) {
@@ -1556,8 +1586,8 @@ async function handleCoLPUnwind(tokenIdParam) {
 
 /**
  * Handle claim Co-LP fees — collects accrued UniV3 fees into pendingReturns.
- * wsXMR fees go to the user, collateral fees to the LP vault. After
- * collecting, the user sweeps them out via the Withdraw Returns button.
+ * Both fee tokens split 50/50 between user and LP vault. After collecting,
+ * the user sweeps their shares out via the Withdraw Returns button.
  */
 async function handleCoLPClaimFees(tokenIdParam) {
     const tokenId = tokenIdParam?.toString().trim();
@@ -1743,7 +1773,7 @@ async function handleResumeSwap(specificSwap) {
         // Ensure wallet is connected
         let address = getUserAddress();
         if (!address) {
-            const { ensureConnected } = await import('./viemClient.js?v=3.67');
+            const { ensureConnected } = await import('./viemClient.js?v=3.74');
             address = await ensureConnected();
             if (!address) {
                 await handleConnectWallet();
@@ -1782,8 +1812,8 @@ async function handleResumeSwap(specificSwap) {
                 } else if (swap.type === 'burn') {
                     const burnReq = await readHub('getBurnRequest', [swap.requestId]);
                     const status = Number(burnReq.status);
-                    // BurnStatus: 0=INVALID, 1=REQUESTED, 2=PROPOSED, 3=COMMITTED, 4=FINALIZED, 5=CANCELLED, 6=SLASHED
-                    if (status === 5) {
+                    // BurnStatus: 0=INVALID, 1=REQUESTED, 2=PROPOSED, 3=COMMITTED, 4=COMPLETED, 5=SLASHED, 6=CANCELLED
+                    if (status === 6) {
                         console.log('Resume aborted: burn was cancelled on-chain');
                         saveToHistory({ ...swap, status: 'Cancelled', completedAt: Date.now() });
                         removeActiveSwap(swap.requestId);
@@ -1791,7 +1821,7 @@ async function handleResumeSwap(specificSwap) {
                         currentResumingSwapId = null;
                         return;
                     }
-                    if (status === 4 || status === 6) {
+                    if (status === 4 || status === 5) {
                         console.log('Resume aborted: burn already finalized/slashed on-chain');
                         saveToHistory({ ...swap, status: 'Completed', completedAt: Date.now() });
                         removeActiveSwap(swap.requestId);
@@ -1817,8 +1847,8 @@ async function handleResumeSwap(specificSwap) {
 
         // Resume appropriate flow
         if (swap.type === 'mint') {
-            const { loadSeed, hasStoredSeed } = await import('./seedStorage.js?v=3.67');
-            const { getPhantomAgent } = await import('./phantomAgent.js?v=3.67');
+            const { loadSeed, hasStoredSeed } = await import('./seedStorage.js?v=3.74');
+            const { getPhantomAgent } = await import('./phantomAgent.js?v=3.74');
 
             // publicSpendKey from storage has '0x' prefix (from toHex in initiateOnEVM).
             // seedStorage.js uses the key as-is, so we must NOT strip the prefix.
@@ -1917,7 +1947,7 @@ function addClearButtonToSwapItem(requestId) {
     clearBtn.textContent = 'Clear Swap';
     clearBtn.style.cssText = 'padding: 0.25rem 0.75rem; font-size: 0.8rem; background: transparent; color: var(--text-secondary); border: 1px solid var(--border-color); margin-top: 0.25rem; align-self: flex-start;';
     clearBtn.onclick = async () => {
-        const { removeActiveSwap } = await import('./storage.js?v=3.67');
+        const { removeActiveSwap } = await import('./storage.js?v=3.74');
         removeActiveSwap(requestId);
         item.remove();
         const remaining = JSON.parse(localStorage.getItem('activeSwaps') || '[]');
@@ -1988,7 +2018,7 @@ function addSignToUnlockButton(requestId, publicSpendKey) {
         btn.disabled = true;
         btn.textContent = 'Unlocking...';
         try {
-            const { loadSeed } = await import('./seedStorage.js?v=3.67');
+            const { loadSeed } = await import('./seedStorage.js?v=3.74');
             const seed = await loadSeed(publicSpendKey);
             if (!seed) {
                 btn.disabled = false;
@@ -2021,8 +2051,8 @@ function addSignToUnlockButton(requestId, publicSpendKey) {
  */
 async function _deriveBurnUserSecret(swap) {
     try {
-        const { loadSeed } = await import('./seedStorage.js?v=3.67');
-        const { derivePerBurnKeySet } = await import('./seedManager.js?v=3.67');
+        const { loadSeed } = await import('./seedStorage.js?v=3.74');
+        const { derivePerBurnKeySet } = await import('./seedManager.js?v=3.74');
         const seed = await loadSeed(swap.publicSpendKey);
         let burnNonce = swap.burnNonce;
         if (burnNonce == null) {
@@ -2061,7 +2091,7 @@ async function handleResolveSwap(swap) {
         // PENDING mint: cancel on-chain to recover griefing deposit
         if (swap.type === 'mint' && (swap.state === 'awaiting-lp-key' || swap.state === 'evm-init' || swap.state === 'initiated' || swap.state === 'deposit' || swap.state === 'lp-verifying')) {
             console.log('Resolving stale mint on-chain:', swap.requestId);
-            const { readHub, writeHub } = await import('./viemClient.js?v=3.67');
+            const { readHub, writeHub } = await import('./viemClient.js?v=3.74');
             const mintReq = await readHub('getMintRequest', [swap.requestId]);
             const status = Number(mintReq.status);
             // MintStatus: 0=INVALID, 1=PENDING, 2=KEY_PROVIDED, 3=READY, 4=SECRET_REVEALED, 5=COMPLETED, 6=CANCELLED
@@ -2070,7 +2100,7 @@ async function handleResolveSwap(swap) {
                 showResumeSuccess(swap.requestId, 'Mint was already cancelled. Your griefing deposit has been claimed.');
             } else if (status === 1 || status === 2 || status === 3 || status === 4) {
                 // Check timeout before calling cancelMint to avoid TimeoutNotReached revert
-                const { getContractBlockNumber, getDeadlineBlockTimeSec } = await import('./viemClient.js?v=3.67');
+                const { getContractBlockNumber, getDeadlineBlockTimeSec } = await import('./viemClient.js?v=3.74');
                 const currentBlock = await getContractBlockNumber();
                 const timeout = mintReq.timeout;
                 if (currentBlock < timeout) {
@@ -2110,7 +2140,7 @@ async function handleResolveSwap(swap) {
         // REQUESTED burn: abort on-chain to recover wsXMR
         else if (swap.type === 'burn' && (swap.state === 'evm-request' || swap.state === 'lp-propose')) {
             console.log('Resolving stale burn on-chain:', swap.requestId);
-            const { getPublicClient, getWalletClient, getUserAddress } = await import('./viemClient.js?v=3.67');
+            const { getPublicClient, getWalletClient, getUserAddress } = await import('./viemClient.js?v=3.74');
             const { parseAbi } = await import('https://esm.sh/viem@2.7.0');
             const publicClient = getPublicClient();
             const walletClient = getWalletClient();
@@ -2127,7 +2157,7 @@ async function handleResolveSwap(swap) {
             
             // Check burn request status and deadline before cancelling
             const burnReq = await readHub('getBurnRequest', [swap.requestId]);
-            const { getContractBlockNumber } = await import('./viemClient.js?v=3.67');
+            const { getContractBlockNumber } = await import('./viemClient.js?v=3.74');
             const currentBlock = await getContractBlockNumber();
             
             // BurnStatus: 0=INVALID,1=REQUESTED,2=PROPOSED,3=COMMITTED,4=COMPLETED,5=SLASHED,6=CANCELLED
@@ -2253,7 +2283,7 @@ async function handleResolveSwap(swap) {
         else if (swap.type === 'mint' && (swap.state === 'lp-ready' || swap.state === 'finalize')) {
             console.log('Mint is READY but secret is missing, trying cancel anyway:', swap.requestId);
             try {
-                const { writeHub } = await import('./viemClient.js?v=3.67');
+                const { writeHub } = await import('./viemClient.js?v=3.74');
                 const receipt = await writeHub('cancelMint', [swap.requestId, '0x0000000000000000000000000000000000000000000000000000000000000000']);
                 console.log('cancelMint tx:', receipt.transactionHash);
                 showResumeSuccess(swap.requestId, 'Mint cancelled. Your griefing deposit has been refunded.');
@@ -2338,7 +2368,7 @@ export async function loadVaults() {
 
         // Display-only market prices for USD context. Protocol admission and
         // liquidation use endogenous pool pricing when its liquidity gate is active.
-        const { fetchDisplayPrices } = await import('./prices.js?v=3.67');
+        const { fetchDisplayPrices } = await import('./prices.js?v=3.74');
         const live = await fetchDisplayPrices().catch(() => null);
         const xmrPrice = live?.xmr ?? priceCache.value ?? 0;
         const collPrice = live?.coll ?? 0;
@@ -2849,7 +2879,7 @@ async function _updateBurnRewardDisplay() {
         }
 
         const wsxmrAmount = BigInt(Math.round(amount * 1e8));
-        const { getPublicClient } = await import('./viemClient.js?v=3.67');
+        const { getPublicClient } = await import('./viemClient.js?v=3.74');
         const { parseAbi } = await import('https://esm.sh/viem@2.7.0');
         const publicClient = getPublicClient();
 
@@ -3050,7 +3080,7 @@ async function handleStartMint() {
         trackMintProgress(currentMintFlow);
         
         // Use the default LP vault from config
-        const { CONTRACTS } = await import('./config.js?v=3.67');
+        const { CONTRACTS } = await import('./config.js?v=3.74');
         
         // Start the flow with the LP vault that has the running LP node
         await currentMintFlow.start(CONTRACTS.defaultLpVault, amount);

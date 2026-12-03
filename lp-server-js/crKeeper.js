@@ -4,7 +4,7 @@ import * as ethers from 'ethers';
  * Liquidation keeper for the endogenous-CDP deployment.
  *
  * When the on-chain endogenous risk engine is active, this keeper trusts the
- * chain's own multi-window market-priced `isVaultLiquidatable` result and does
+ * chain's own multi-window market-priced liquidation view (`isVaultLiquidatableV2` on asset-leg deployments) and does
  * not use third-party price sources. If the engine is inactive, it falls back
  * to shadow/probe scanning using DISPLAY-ONLY public market prices. The Dutch
  * auction remains the actual collateral execution mechanism either way.
@@ -297,9 +297,15 @@ export function createCrKeeper(ctx) {
           hub.auctionState(addr).catch(() => null),
           hub.vaultLastKickResolved ? hub.vaultLastKickResolved(addr).catch(() => 0n) : Promise.resolve(0n),
           hub.vaultFrozen ? hub.vaultFrozen(addr).catch(() => false) : Promise.resolve(false),
-          endogenousActive && typeof hub.isVaultLiquidatable === 'function'
-            ? hub.isVaultLiquidatable(addr).catch(() => false)
-            : Promise.resolve(false),
+          endogenousActive && typeof hub.isVaultLiquidatableV2 === 'function'
+            ? hub.isVaultLiquidatableV2(addr).catch(() => (
+                typeof hub.isVaultLiquidatable === 'function'
+                  ? hub.isVaultLiquidatable(addr).catch(() => false)
+                  : false
+              ))
+            : (endogenousActive && typeof hub.isVaultLiquidatable === 'function'
+                ? hub.isVaultLiquidatable(addr).catch(() => false)
+                : Promise.resolve(false)),
         ]);
         return { addr, v, st, lastResolved, frozen, endogenousLiquidatable };
       }));

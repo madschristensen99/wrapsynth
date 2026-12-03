@@ -1,7 +1,7 @@
 // Seed Phrase UI Components for Wrapsynth
 
-import { generateSeedPhrase, validateSeedPhrase, createKeySet } from './seedManager.js?v=3.67';
-import { storeSeed, hasStoredSeed, loadSeed } from './seedStorage.js?v=3.67';
+import { generateSeedPhrase, validateSeedPhrase, createKeySet } from './seedManager.js?v=3.74';
+import { storeSeed, hasStoredSeed, loadSeed } from './seedStorage.js?v=3.74';
 
 /**
  * Show seed generation modal
@@ -12,7 +12,7 @@ export async function showSeedGenerationModal() {
     // seed if one already exists for the currently connected wallet. Reuse the
     // existing stored seed instead of silently creating a second identity for
     // the same login context.
-    const { findStoredSeedKey } = await import('./seedStorage.js?v=3.60');
+    const { findStoredSeedKey } = await import('./seedStorage.js?v=3.74');
     if (findStoredSeedKey()) {
         console.log('[SEED] Stored seed found for this wallet — routing to reuse flow (no new seed generated).');
         return showSeedInputModal();
@@ -188,7 +188,7 @@ export async function showSeedInputModal(publicSpendKey = null) {
         hasStored = hasStoredSeed(publicSpendKeyHex);
     } else {
         // Auto-detect any seed already stored for the current wallet (login context).
-        const { findStoredSeedKey } = await import('./seedStorage.js?v=3.60');
+        const { findStoredSeedKey } = await import('./seedStorage.js?v=3.74');
         publicSpendKeyHex = findStoredSeedKey();
         hasStored = !!publicSpendKeyHex;
     }

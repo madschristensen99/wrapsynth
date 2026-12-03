@@ -141,6 +141,9 @@ function persistBurnSecret(reqIdHex, burn) {
     wsxmrAmount: burn.wsxmrAmount,
     user: burn.user,
     lpVault: burn.lpVault,
+    claimCommitment: burn.claimCommitment,
+    userPublicKey: burn.userPublicKey,
+    userViewKey: burn.userViewKey,
     state: burn.state,
     proposeTxHash: burn.proposeTxHash,
     finalizeTxHash: burn.finalizeTxHash,
@@ -408,7 +411,8 @@ async function processPropose(reqIdHex, customKeys = {}) {
   console.log(`[${CHAIN}][Burn] Calling proposeHash(${reqIdHex}, ${secretHash}, ...)`);
   let tx = null;
   let lastProposeErr = null;
-  for (let attempt = 1; attempt <= 3 && !tx; attempt++) {
+  let proposeAlreadyConfirmed = false;
+  for (let attempt = 1; attempt <= 5 && !tx && !proposeAlreadyConfirmed; attempt++) {
     try {
       const proposeNonce = await getNextNonce();
       tx = await withTimeout(
@@ -419,19 +423,59 @@ async function processPropose(reqIdHex, customKeys = {}) {
     } catch (err) {
       lastProposeErr = err;
       const nonceErr = err.code === 'NONCE_EXPIRED' || /nonce (too low|has already been used)/i.test(err.message || '');
-      if (!nonceErr || attempt === 3) throw err;
-      console.warn(`[${CHAIN}][Burn] proposeHash nonce conflict (attempt ${attempt}/3) — resyncing nonce`);
-      resetNonceCache();
-      await new Promise(r => setTimeout(r, 2000));
+      if (nonceErr && attempt < 5) {
+        console.warn(`[${CHAIN}][Burn] proposeHash nonce conflict (attempt ${attempt}/5) — resyncing nonce`);
+        resetNonceCache();
+        await new Promise(r => setTimeout(r, 2000));
+        continue;
+      }
+
+      // Public RPCs are load-balanced and can briefly evaluate estimateGas
+      // against a pre-BurnRequested chain view even though the event was seen
+      // through another backend. That produces InvalidStatus (0xf525e320)
+      // despite the request being valid. Re-read status and retry only while
+      // the request still reads REQUESTED; do not retry a genuinely terminal
+      // or already-proposed burn.
+      const revertData = err.data || err.error?.data || err.info?.error?.data || err.transaction?.data || '';
+      const invalidStatus = revertData === '0xf525e320' || /InvalidStatus/i.test(err.errorName || err.reason || err.message || '');
+      if (invalidStatus && attempt < 5) {
+        let onchainStatus = null;
+        let onchainSecretHash = null;
+        try {
+          const burnReq = await hubContract.getBurnRequest(reqIdHex);
+          onchainStatus = Number(burnReq.status);
+          onchainSecretHash = burnReq.secretHash;
+        } catch (statusErr) {
+          console.warn(`[${CHAIN}][Burn] Could not re-read status after InvalidStatus: ${statusErr.message}`);
+        }
+        // estimateGas can also report InvalidStatus when a prior broadcast did
+        // reach the chain but the wallet/RPC response was lost. If the exact
+        // secretHash is already proposed, treat that as success and continue
+        // to the XMR-send step instead of abandoning the burn.
+        if (onchainStatus === 2 && onchainSecretHash?.toLowerCase?.() === secretHash.toLowerCase()) {
+          console.warn(`[${CHAIN}][Burn] proposeHash already confirmed on-chain for ${reqIdHex} — continuing without rebroadcast`);
+          proposeAlreadyConfirmed = true;
+          break;
+        }
+        if (onchainStatus !== null && onchainStatus !== 1) throw err;
+        console.warn(`[${CHAIN}][Burn] proposeHash InvalidStatus while request still reads REQUESTED (attempt ${attempt}/5) — retrying after RPC sync delay`);
+        await new Promise(r => setTimeout(r, 8000));
+        continue;
+      }
+      throw err;
     }
   }
-  if (!tx) throw lastProposeErr || new Error('proposeHash broadcast failed');
-  console.log(`[${CHAIN}][Burn] proposeHash tx: ${tx.hash}`);
-  const receipt = await waitForReceiptResilient(tx.hash, 'proposeHash confirmation', 120000);
-  console.log(`[${CHAIN}][Burn] proposeHash confirmed in block ${receipt.blockNumber}`);
+  if (!tx && !proposeAlreadyConfirmed) throw lastProposeErr || new Error('proposeHash broadcast failed');
+  if (tx) {
+    console.log(`[${CHAIN}][Burn] proposeHash tx: ${tx.hash}`);
+    const receipt = await waitForReceiptResilient(tx.hash, 'proposeHash confirmation', 120000);
+    console.log(`[${CHAIN}][Burn] proposeHash confirmed in block ${receipt.blockNumber}`);
+    burn.proposeTxHash = tx.hash;
+  } else {
+    console.log(`[${CHAIN}][Burn] proposeHash confirmation already visible on-chain for ${reqIdHex}`);
+  }
 
   burn.state = 'proposed';
-  burn.proposeTxHash = tx.hash;
   persistBurnSecret(reqIdHex, burn);
 
   // ─── 6. Send XMR to the shared Monero address (after proposeHash confirms) ──
@@ -934,7 +978,7 @@ async function startupRecoverBurns() {
       const burnReq = await hubContract.getBurnRequest(reqIdHex);
       const status = Number(burnReq.status);
 
-      // BurnStatus: 0=INVALID, 1=REQUESTED, 2=PROPOSED, 3=COMMITTED, 4=COMPLETED, 5=CANCELLED, 6=SLASHED
+      // BurnStatus: 0=INVALID, 1=REQUESTED, 2=PROPOSED, 3=COMMITTED, 4=COMPLETED, 5=SLASHED, 6=CANCELLED
       if (status === 4 || status === 5 || status === 6) {
         console.log(`[${CHAIN}][Burn Recovery] ${reqIdHex} is terminal (status=${status}), skipping`);
         continue;
@@ -944,9 +988,9 @@ async function startupRecoverBurns() {
       const burn = new BurnState(
         reqIdHex, saved.user, saved.lpVault,
         saved.wsxmrAmount, saved.xmrAmount,
-        saved.claimCommitment || ethers.ZeroHash,
-        saved.userPublicKey || ethers.ZeroHash,
-        saved.userViewKey || ethers.ZeroHash
+        burnReq.userClaimCommitment || saved.claimCommitment || ethers.ZeroHash,
+        burnReq.userPublicKey || saved.userPublicKey || ethers.ZeroHash,
+        burnReq.userViewKey || saved.userViewKey || ethers.ZeroHash
       );
       burn.secret = saved.secret;
       burn.secretHash = saved.secretHash;
