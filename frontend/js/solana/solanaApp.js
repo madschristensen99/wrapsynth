@@ -24,7 +24,8 @@ import {
     showBurnComplete as showSharedBurnComplete,
     showBurnKeysFallback,
     renderVaultPicker as renderSharedVaultPicker,
-} from '../ui.js?v=3.74';
+    makePieChart,
+} from '../ui.js?v=3.75';
 import {
     loadActiveSwaps, addOrUpdateActiveSwap, removeActiveSwap,
 } from '../storage.js?v=3.74';
@@ -2524,29 +2525,101 @@ function renderLpPanel(vaults) {
     if (!grid) return;
     vaultsCache = vaults || [];
     if (!vaultsCache.length) {
-        grid.innerHTML = '<div style="text-align:center;padding:20px;color:var(--muted);font-size:13px">No vaults found.</div>';
+        grid.innerHTML = '<div style="text-align:center;padding:40px;color:var(--muted)">No active LP vaults found</div>';
         $('sol-lp-manage')?.classList.add('hidden');
         return;
     }
+
+    const collHuman = (raw) => Number(toBig(raw)) / 1e6;
+    const wsxmrHuman = (raw) => Number(toBig(raw)) / 1e8;
+    const fmtAmount = (x) => x >= 1000 ? x.toLocaleString(undefined, { maximumFractionDigits: 0 })
+        : x >= 100 ? x.toFixed(1)
+        : x >= 1 ? x.toFixed(2)
+        : x > 0 ? x.toFixed(4) : '0';
+
     grid.innerHTML = vaultsCache.map(({ publicKey: pda, account: v }) => {
+        const pdaStr = pda.toBase58();
         const own = wallet && v.lpAddress?.equals?.(wallet.publicKey);
-        const locked = BigInt(v.lockedCollateral?.toString?.() ?? v.lockedCollateral ?? 0);
-        const free = BigInt(v.collateralAmount?.toString?.() ?? v.collateralAmount ?? 0) - locked;
-        return `<div class="vault-card" style="border:1px solid var(--line-2);border-radius:10px;padding:12px;margin-bottom:10px">
-          <div class="label-row"><span>${short(pda.toBase58(), 8)}</span><b>${own ? 'your vault' : 'LP vault'}</b></div>
-          <div class="meta" style="margin-top:8px">
-            <div class="r"><span>Collateral</span><b>${fmtColl(v.collateralAmount)} collateral</b></div>
-            <div class="r"><span>Free collateral</span><b>${fmtColl(free)} collateral</b></div>
-            <div class="r"><span>Deployed co-LP</span><b>${fmtColl(v.deployedCollateral)} collateral</b></div>
-            <div class="r"><span>Risk backing</span><b>${fmtColl(backingInfo(v).backing)} collateral</b></div>
-            <div class="r"><span>Debt</span><b>${fmtWsxmr(v.normalizedDebt)} wsXMR</b></div>
-            <div class="r"><span>Pending debt</span><b>${fmtWsxmr(v.pendingDebt)} wsXMR</b></div>
-            <div class="r"><span>Threshold</span><b>${fmtColl(v.thresholdLamportsPerWsxmr)} collateral/1e8</b></div>
-            <div class="r"><span>Fees</span><b>${Number(v.mintFeeBps) / 100}% mint / ${Number(v.burnRewardBps) / 100}% burn</b></div>
-            <div class="r"><span>LP</span><a href="${explorerUrl('address', v.lpAddress?.toBase58())}" target="_blank" rel="noopener" style="font-size:12px">${short(v.lpAddress?.toBase58(), 8)} ↗</a></div>
+        const selected = pdaStr === selectedVaultStr;
+
+        const collateralIdle = collHuman(v.collateralAmount);
+        const lockedColl = collHuman(v.lockedCollateral);
+        const coLpColl = collHuman(v.deployedCollateral);
+        const totalColl = collateralIdle + coLpColl;
+        const actualDebt = wsxmrHuman(toBig(v.normalizedDebt) * globalDebtIndex / DEBT_INDEX_PRECISION);
+        const pendingDebt = wsxmrHuman(v.pendingDebt);
+        const thresholdHuman = Number(toBig(v.thresholdLamportsPerWsxmr)) / 1e6;
+
+        // Match the EVM vault donut semantics: debt-reserved collateral,
+        // pending-debt collateral, deployed co-LP, explicit request locks, and
+        // the residual free slice. The LP threshold itself is the buffer line.
+        const usedColl = actualDebt * thresholdHuman;
+        const pendingColl = pendingDebt * thresholdHuman;
+        const bufferColl = 0;
+        const freeColl = Math.max(0, totalColl - usedColl - pendingColl - coLpColl - lockedColl);
+        const pctOf = (x) => totalColl > 0 ? (x / totalColl) * 100 : 0;
+        const pieChart = makePieChart(
+            pctOf(usedColl), pctOf(pendingColl), pctOf(bufferColl),
+            pctOf(coLpColl), pctOf(lockedColl), pctOf(freeColl)
+        );
+
+        const backing = backingInfo(v);
+        const nominalBacking = collHuman(backing.nominalBacking);
+        const riskBacking = collHuman(backing.backing);
+        const obligationColl = (actualDebt + pendingDebt) * thresholdHuman;
+        const coverage = obligationColl > 0 ? (nominalBacking / obligationColl) * 100 : null;
+        const riskCoverage = obligationColl > 0 ? (riskBacking / obligationColl) * 100 : null;
+        const coverageDisplay = coverage == null ? '∞' : coverage > 9999 ? '>9,999%' : `${Math.round(coverage)}%`;
+        const coverageColor = coverage == null ? 'var(--teal)' : coverage >= 150 ? 'var(--teal)' : coverage >= 120 ? 'var(--amber)' : 'var(--red)';
+        const coverageRgb = coverage == null || coverage >= 150 ? '62,252,224' : coverage >= 120 ? '255,217,94' : '255,133,128';
+        const riskLine = riskCoverage == null
+            ? `${fmtAmount(riskBacking)} risk-adjusted backing`
+            : `risk-adjusted coverage ${Math.round(riskCoverage)}%`;
+        const oracleAdjusted = effectiveCoverageThreshold(v) > toBig(v.thresholdLamportsPerWsxmr);
+        const status = v.frozen ? 'frozen' : v.kickActive ? 'kick active' : v.active ? 'active' : 'inactive';
+        const statusColor = v.frozen || v.kickActive ? 'var(--red)' : v.active ? 'var(--teal)' : 'var(--amber)';
+        const statusRgb = v.frozen || v.kickActive ? '255,133,128' : v.active ? '62,252,224' : '255,217,94';
+        const debtLabel = pendingDebt > 0
+            ? `${actualDebt.toFixed(4)} + ${pendingDebt.toFixed(4)} pending`
+            : actualDebt.toFixed(4);
+
+        return `<div class="vc sol-vault-card" data-vault-pda="${pdaStr}" style="${selected ? 'border-color:rgba(62,252,224,.65);box-shadow:0 0 0 1px rgba(62,252,224,.22),0 8px 42px rgba(62,252,224,.16);' : ''}">
+          <div style="display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap">
+            <div class="vid">${short(pdaStr, 6)}</div>
+            <span style="font-size:10px;text-transform:uppercase;letter-spacing:.08em;padding:4px 8px;border-radius:999px;border:1px solid rgba(${statusRgb},.35);color:${statusColor};background:rgba(255,255,255,.03)">${own ? 'your vault · ' : ''}${status}</span>
           </div>
+          <div class="ring" style="display:flex;justify-content:center;margin:2px 0">${pieChart}</div>
+          <div style="text-align:center;margin-bottom:2px">
+            <div style="font-size:28px;font-weight:700;margin-bottom:4px;font-family:'JetBrains Mono';color:${coverageColor};text-shadow:0 0 20px rgba(${coverageRgb},.28)">${coverageDisplay}</div>
+            <div style="font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.1em">${coverage == null ? 'no outstanding debt' : 'threshold coverage'}</div>
+            <div style="font-size:12px;margin-top:4px;color:var(--muted)">${riskLine}</div>
+            <div style="font-size:11px;margin-top:3px;color:${oracleAdjusted ? 'var(--amber)' : 'var(--faint)'}">${oracleAdjusted ? 'oracle-adjusted mint terms' : 'LP-declared mint terms'}</div>
+          </div>
+          <div class="vrow" style="border-top:1px solid var(--line-2);padding-top:12px">
+            <span class="l"><span style="opacity:.6">collateral</span><b>${fmtAmount(totalColl)} collateral</b></span>
+            <span class="l"><span style="opacity:.6">debt</span><b>${debtLabel} wsXMR</b></span>
+            <span class="l"><span style="opacity:.6">LP</span><b>${short(v.lpAddress?.toBase58(), 6)}</b></span>
+          </div>
+          <div class="vrow" style="font-size:12px;gap:10px;margin-top:14px;display:grid;grid-template-columns:1fr 1fr;row-gap:10px">
+            <span style="display:flex;align-items:center;gap:7px"><span style="color:#ff4444;font-size:14px;text-shadow:0 0 6px #ff444460">●</span> reserved <b style="margin-left:auto;color:var(--fg)">${fmtAmount(usedColl)}</b></span>
+            <span style="display:flex;align-items:center;gap:7px"><span style="color:#8b5cf6;font-size:14px;text-shadow:0 0 6px #8b5cf660">●</span> pending <b style="margin-left:auto;color:var(--fg)">${fmtAmount(pendingColl)}</b></span>
+            <span style="display:flex;align-items:center;gap:7px"><span style="color:#facc15;font-size:14px;text-shadow:0 0 6px #facc1560">●</span> safety <b style="margin-left:auto;color:var(--fg)">${fmtAmount(bufferColl)}</b></span>
+            <span style="display:flex;align-items:center;gap:7px"><span style="color:#3b82f6;font-size:14px;text-shadow:0 0 8px #3b82f680">●</span> co-lp <b style="margin-left:auto;color:var(--fg)">${fmtAmount(coLpColl)}</b></span>
+            <span style="display:flex;align-items:center;gap:7px"><span style="color:#f97316;font-size:14px;text-shadow:0 0 6px #f9731660">●</span> request lock <b style="margin-left:auto;color:var(--fg)">${fmtAmount(lockedColl)}</b></span>
+            <span style="display:flex;align-items:center;gap:7px;grid-column:1/-1"><span style="color:#2fe6c4;font-size:14px;text-shadow:0 0 6px #2fe6c460">●</span> free <b style="margin-left:auto;color:var(--fg)">${fmtAmount(freeColl)}</b></span>
+          </div>
+          <div style="font-size:10px;color:var(--faint);margin-top:2px;text-align:center">${selected ? 'selected for mint/burn/co-LP' : 'click to select this vault'}</div>
         </div>`;
     }).join('');
+
+    grid.querySelectorAll('[data-vault-pda]').forEach((card) => {
+        card.addEventListener('click', async () => {
+            const next = card.dataset.vaultPda;
+            if (!next || next === selectedVaultStr) return;
+            selectedVaultStr = next;
+            await refreshVault().catch((e) => log('vault select failed: ' + e.message));
+        });
+    });
 
     // Owner management card — only when the connected wallet is the vault LP.
     const ownEntry = vaultsCache.find(({ account: v }) => wallet && v.lpAddress?.equals?.(wallet.publicKey));

@@ -2332,7 +2332,7 @@ function fmtCapacity(val) {
  * Generate inline SVG donut chart for vault capacity
  * Slices: reserved (red), pending (purple), safety buffer (yellow), co-lp (blue), burn lock (orange), free (teal)
  */
-function makePieChart(usedPct, pendingPct, bufferPct, coLpPct, lockedPct, freePct) {
+export function makePieChart(usedPct, pendingPct, bufferPct, coLpPct, lockedPct, freePct) {
     const size = 100;
     const cx = size / 2;
     const cy = size / 2;
