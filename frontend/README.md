@@ -1,6 +1,6 @@
 # WrapSynth Frontend
 
-The web application for trustless XMR ⇄ wsXMR atomic swaps across multiple chains. BNB Chain and Base are the active configured EVM chains; Ethereum appears only after its deployment manifest exists. Robinhood contract tooling exists but is not currently registered in this frontend. The experimental Solana devnet integration is hidden unless explicitly unlocked with `?experimental=1`. Live at [wrapsynth.com](https://wrapsynth.com).
+The web application for trustless XMR ⇄ wsXMR atomic swaps across multiple chains. BNB Chain and Base are the active configured EVM chains; Ethereum appears only after its deployment manifest exists. Robinhood contract tooling exists but is not currently registered in this frontend. Solana devnet is exposed as a clearly labelled devnet deployment. Live at [wrapsynth.com](https://wrapsynth.com).
 
 **The protocol uses no trusted third-party oracle.** No transaction the frontend sends pushes or depends on an external price feed — there is no `updateOraclePrices` step anywhere in mint, burn, or co-LP flows. Off-chain market prices (CoinGecko/Yahoo) appear only as display-only USD context. Capacity, coverage, and par use the vault's collateral-unit quote and, once active, the pool's endogenous multi-window risk thresholds; co-LP fulfillment amounts are checked on-chain against pool state rather than a trusted oracle feed.
 
@@ -25,7 +25,7 @@ No build step is required. The app uses native ES modules with CDN imports for `
 
 - Node.js v18+ (for `npm install` of local dependencies)
 - A browser with EIP-1193 wallet support (MetaMask, Rabby, etc.)
-- Network: whichever deployed chain you select — currently BNB Chain (56) or Base (8453) in the normal picker; Ethereum appears when `deployment.ethereum.json` is present. Solana devnet is experimental-only.
+- Network: whichever deployed chain you select — currently BNB Chain (56) or Base (8453) in the normal picker; Ethereum appears when `deployment.ethereum.json` is present. Solana devnet is publicly selectable and clearly labelled as devnet.
 
 ---
 

@@ -66,7 +66,7 @@ import { getCoLPFlow } from './coLPFlow.js?v=3.74';
 import { getDashboard } from './dashboard.js?v=3.74';
 import { hasActiveSwap, loadActiveSwap, loadActiveSwaps, saveActiveSwap, addOrUpdateActiveSwap, removeActiveSwap, clearActiveSwap, setSwapsArray, getActiveSwapByRequestId, saveToHistory, getSwapHistory } from './storage.js?v=3.74';
 import { CONTRACTS, SWAP_CONFIG, CHAINS, ASSET, getActiveChain, setActiveChain, chainKeyForId } from './config.js?v=3.74';
-import { bootChain, initChainPicker } from './chainPicker.js?v=3.74';
+import { bootChain, initChainPicker } from './chainPicker.js?v=3.76';
 import { refreshFundingPanels } from './fundingGuide.js?v=3.74';
 import { displaySwapHistory } from './swapHistory.js?v=3.74';
 import { loadRecentActivity, startActivityFeedWatcher } from './activityFeed.js?v=3.74';
@@ -309,7 +309,7 @@ async function init() {
     // Non-EVM chains (Solana) get their own workspace — Phantom wallet,
     // Anchor instructions, and request polling instead of viem + ABIs.
     if (getActiveChain()?.evm === false) {
-        const { initSolanaWorkspace } = await import('./solana/solanaApp.js?v=3.74');
+        const { initSolanaWorkspace } = await import('./solana/solanaApp.js?v=3.77');
         await initSolanaWorkspace();
         return;
     }

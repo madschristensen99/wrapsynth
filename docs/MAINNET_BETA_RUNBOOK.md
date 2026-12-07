@@ -29,7 +29,7 @@ Owner decision record: no external audit; caps + arb defense are the security mo
 | min_depth_value | TBD §2 | manipulation cost scaling |
 | MIN_THRESHOLD_COLLATERAL | **recompile for mainnet — see below** | static floor |
 | ENDOGENOUS ratios | 150% mint / 120% liquidation | unchanged |
-| Vault caps | per-vault max_mint + global exposure budget | THE security bound |
+| Vault caps | per-vault max_mint + authority-configured global/per-vault bootstrap debt caps | THE security bound while oracle inactive |
 
 **Static floor decision (R4)**: compile-time floor 630 USDC/wsXMR embeds a
 $420 XMR reference at 150%. Rule: floor must be ≥ 1.5 × the 30-day HIGH XMR
@@ -60,7 +60,13 @@ defense = arb-imposed hold cost ≈ 5–20× pool depth at 2–10min arb latency
 5. `initialize_market` with production windows/floors.
 6. Write + publish deployment manifest (same schema as devnet).
 7. **Transfer upgrade authority to multisig** (Squads) — same day.
-8. Seed initial pool liquidity (LP bootstrap co-LP) — activation begins.
+8. Seed initial pool liquidity. LP bootstrap co-LP alone is **not sufficient**:
+   LP self-opened positions receive zero external-oracle credit. Seed enough
+   user-requested/external co-LP liquidity that risk-weighted external credit is
+   at least 5% of shares (in practice user-requested positions must represent at
+   least 10% of current shares), then keep the pool continuously above the
+   liquidity/depth floors for the full longest TWAP window. Activation is
+   time-weighted and is not immediate.
 9. Start arbiter (--act), cranks, liquidator — verify heartbeats before users.
 10. First tortoise mint: owner executes one full lifecycle with tiny value.
 11. Open to curated beta users with caps.
@@ -98,9 +104,12 @@ Halt new mints (deactivate vaults) and notify users to burn+exit if ANY:
 
 1. Unaudited ~1.3MB program — total loss of collateral/XMR possible.
 2. R1: liquidation lag during sustained XMR pumps (min-window design).
-3. R2: deployed co-LP collateral counted at face (up to 1.41x overstatement
-   in a 50% crash) — haircut fix pending rehearsal data.
-4. R3: circular activation bounded only by per-vault 50% cap at beta.
+3. R2 residual: deployed co-LP collateral is now haircut to 70% before it counts
+   as backing. That is intentionally conservative beta treatment, not exact
+   position valuation; severe gaps beyond the haircut can still impair recovery.
+4. R3 residual: oracle activation now requires risk-weighted external liquidity
+   credit, but minority external credit is only a beta floor, not proof of
+   independent market support. Circular liquidity can still dominate the pool.
 5. Monero bridge operational security is process, not code.
 6. Whole-debt auctions only — large vaults may fail to clear.
 Users must be told explicitly: only deposit what you can lose entirely.

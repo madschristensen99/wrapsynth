@@ -142,13 +142,17 @@ The TypeScript suite is organized as a small number of long lifecycle tests rath
 bash scripts/deploy-devnet.sh   # anchor build → deploy → devnet-setup.js
 ```
 
+Devnet now rejects legacy sBPFv0-v2 program deployments. Use Agave/Solana CLI
+4.x so `cargo-build-sbf` defaults to sBPFv3; if it is not the default `solana`
+binary, run `SOLANA_BIN=/path/to/agave/bin/solana bash scripts/deploy-devnet.sh`.
+
 `devnet-setup.js` funds program escrow rent floors, initializes the program and market, and writes `devnet/devnet-config.json` for the LP server + frontend. The current devnet collateral is a valueless 6-decimal test SPL token; do not describe it as native SOL or real USDC.
 
 ---
 
 ## Program ID
 
-`8avpPRoygFnvfxxXbSXvhhDxjVkybwzncuYk7o3cT7Em`
+`38jbcSgBENeQ9xV2oqVVPYue6wdgpTBprAhJ3oUjpczZ`
 
 Keypair: `target/deploy/wrapsynth_vault_manager-keypair.json`
 

@@ -328,6 +328,7 @@ async function _daemonJson(daemonUrl, path, body, timeoutMs = 60000) {
       body: JSON.stringify(body || {}),
       signal: controller.signal,
     });
+    if (!res.ok) throw new Error(`daemon HTTP ${res.status} ${path}`);
     return res.json();
   } finally {
     clearTimeout(timeout);
@@ -353,7 +354,7 @@ export async function scanDepositViaDaemon(depositAddress, viewKeyHex, fromHeigh
       // blocks, so newest-first finds them after a few blocks instead of
       // grinding the whole range. Early-exit on first match.
       const CHUNK = 20;
-      const BLOCK_CONCURRENCY = 8;
+      const BLOCK_CONCURRENCY = Number(process.env.DAEMON_SCAN_BLOCK_CONCURRENCY || 2);
       const totalBlocks = toHeight - fromHeight + 1;
       let scanned = 0;
       scanLoop:
@@ -416,12 +417,15 @@ export async function scanDepositViaDaemon(depositAddress, viewKeyHex, fromHeigh
  * Detection only — callers should log pool hits but only ACT on confirmed
  * deposits (a dropped pool tx must never trigger setMintReady).
  */
+const mempoolRestrictedDaemons = new Set();
+
 export async function scanMempoolViaDaemon(depositAddress, viewKeyHex) {
   const { spendPub } = _decodeMoneroAddress(depositAddress);
   const spendPubPoint = ed.ExtendedPoint.fromHex(spendPub);
   const viewKeyScalar = _scReduce(Buffer.from(viewKeyHex.replace(/^0x/, ''), 'hex'));
   const found = [];
   for (const daemonUrl of DAEMON_URLS) {
+    if (mempoolRestrictedDaemons.has(daemonUrl)) continue;
     try {
       const res = await _daemonJson(daemonUrl, '/get_transaction_pool', {});
       for (const p of (res.transactions || [])) {
@@ -435,7 +439,12 @@ export async function scanMempoolViaDaemon(depositAddress, viewKeyHex) {
       }
       return found; // worked on this daemon
     } catch (err) {
-      console.warn(`[Monero] mempool scan via ${daemonUrl} failed: ${err.message}`);
+      if (/daemon HTTP (403|404) \/get_transaction_pool/.test(err.message || '')) {
+        mempoolRestrictedDaemons.add(daemonUrl);
+        console.warn(`[Monero] mempool scan unavailable on restricted daemon ${daemonUrl}; disabling mempool probing there`);
+      } else {
+        console.warn(`[Monero] mempool scan via ${daemonUrl} failed: ${err.message}`);
+      }
     }
   }
   return found; // mempool failures are non-fatal — empty is fine
@@ -569,6 +578,7 @@ export async function pollForDeposit(expectedAmountAtomic, opts = {}) {
     restoreHeight = 0,
     toleranceBps = 50,           // 0.5% tolerance
     intervalMs = 10000,          // 10s
+    daemonScanIntervalMs = 60000,
     maxWaitMs = 600000,          // 10 min
     shouldAbort = null,
   } = opts;
@@ -596,11 +606,12 @@ export async function pollForDeposit(expectedAmountAtomic, opts = {}) {
   let depositRpcOk = true;
   let poolLogged = false;
   let daemonScannedUpTo = restoreHeight; // daemon-scan fallback cursor
+  let lastDaemonScanFinishedAt = 0;
   const start = Date.now();
   let found = null;
 
   while (Date.now() - start < maxWaitMs) {
-    if (shouldAbort && shouldAbort()) {
+    if (shouldAbort && await shouldAbort()) {
       console.log('[Monero] pollForDeposit aborted — deposit verified via another channel');
       break;
     }
@@ -636,40 +647,47 @@ export async function pollForDeposit(expectedAmountAtomic, opts = {}) {
         } catch { /* mempool scan is best-effort */ }
       }
 
-      // Fallback: wallet-rpc scanning is unreliable (corrupt wallet files, flaky
-      // daemon backends). Scan the daemon directly for outputs paying the
-      // deposit address — no wallet file involved.
-      if (!found && lpViewKey) {
-        try {
-          const tip = await getDaemonHeight();
-          // Rescan a trailing 10-block window behind the cursor every cycle.
-          // The tip can come from a source ahead of the daemon serving
-          // get_block (remote nodes race), and a tx mining mid-scan lands in
-          // an already-passed height — without overlap that block is never
-          // revisited: permanent miss. 10 extra get_block calls/cycle is cheap.
-          const scanFrom = Math.max(restoreHeight, daemonScannedUpTo - 10);
-          console.log(`[Monero] daemon-scan check: tip=${tip} scanFrom=${scanFrom} daemonScannedUpTo=${daemonScannedUpTo} restoreHeight=${restoreHeight}`);
-          if (tip > scanFrom) {
-            console.log(`[Monero] daemon-scan running ${scanFrom}..${tip}...`);
-            const daemonTxs = await scanDepositViaDaemon(depositAddress, lpViewKey, scanFrom, tip);
-            console.log(`[Monero] daemon-scan done: ${daemonTxs.length} match(es)`);
-            daemonScannedUpTo = tip + 1;
-            for (const tx of daemonTxs) {
-              if (tx.amount == null) continue;
-              const diff = tx.amount > expectedAmountAtomic
-                ? tx.amount - expectedAmountAtomic
-                : expectedAmountAtomic - tx.amount;
-              const diffBps = Number(diff * 10000n / expectedAmountAtomic);
-              console.log(`[Monero] daemon-scan transfer: txid=${tx.txid} amount=${tx.amount} height=${tx.height}`);
-              if (diffBps <= toleranceBps) {
-                console.log(`[Monero] Deposit found via daemon scan: txid=${tx.txid} amount=${tx.amount} height=${tx.height}`);
-                found = tx;
-                break;
+      // Fallback: only scan the daemon directly when the dedicated wallet-rpc
+      // path is broken. This path performs Monero output math in JS and is
+      // expensive on a small VPS, so throttle it even when it is the only
+      // working path; one minute is still much faster than the ~2 minute block
+      // interval that determines when newly sent XMR becomes confirmable.
+      if (!found && lpViewKey && !depositRpcOk) {
+        const scanDue = Date.now() - lastDaemonScanFinishedAt >= daemonScanIntervalMs;
+        if (scanDue) {
+          try {
+            const tip = await getDaemonHeight();
+            // Rescan a trailing 10-block window behind the cursor every cycle.
+            // The tip can come from a source ahead of the daemon serving
+            // get_block (remote nodes race), and a tx mining mid-scan lands in
+            // an already-passed height — without overlap that block is never
+            // revisited: permanent miss. 10 extra get_block calls/cycle is cheap.
+            const scanFrom = Math.max(restoreHeight, daemonScannedUpTo - 10);
+            console.log(`[Monero] daemon-scan check: tip=${tip} scanFrom=${scanFrom} daemonScannedUpTo=${daemonScannedUpTo} restoreHeight=${restoreHeight}`);
+            if (tip > scanFrom) {
+              console.log(`[Monero] daemon-scan running ${scanFrom}..${tip}...`);
+              const daemonTxs = await scanDepositViaDaemon(depositAddress, lpViewKey, scanFrom, tip);
+              console.log(`[Monero] daemon-scan done: ${daemonTxs.length} match(es)`);
+              daemonScannedUpTo = tip + 1;
+              for (const tx of daemonTxs) {
+                if (tx.amount == null) continue;
+                const diff = tx.amount > expectedAmountAtomic
+                  ? tx.amount - expectedAmountAtomic
+                  : expectedAmountAtomic - tx.amount;
+                const diffBps = Number(diff * 10000n / expectedAmountAtomic);
+                console.log(`[Monero] daemon-scan transfer: txid=${tx.txid} amount=${tx.amount} height=${tx.height}`);
+                if (diffBps <= toleranceBps) {
+                  console.log(`[Monero] Deposit found via daemon scan: txid=${tx.txid} amount=${tx.amount} height=${tx.height}`);
+                  found = tx;
+                  break;
+                }
               }
             }
+          } catch (scanErr) {
+            console.warn('[Monero] daemon deposit scan failed:', scanErr.message);
+          } finally {
+            lastDaemonScanFinishedAt = Date.now();
           }
-        } catch (scanErr) {
-          console.warn('[Monero] daemon deposit scan failed:', scanErr.message);
         }
       }
     } catch (err) {
@@ -685,7 +703,7 @@ export async function pollForDeposit(expectedAmountAtomic, opts = {}) {
   // deposit-scan rpc instance, so the main LP wallet is never evicted.
 
   if (found) return found;
-  if (shouldAbort && shouldAbort()) return null; // aborted, not timed out
+  if (shouldAbort && await shouldAbort()) return null; // aborted, not timed out
   throw new Error(`Deposit not found within ${maxWaitMs}ms (expected ~${expectedAmountAtomic} atomic units)`);
 }
 
@@ -747,7 +765,27 @@ async function _sendXmr({ destination, amountAtomic, priority = 1, accountIndex 
 
   console.log(`[Monero] Sending ${amountAtomic} atomic units to ${destination}`);
 
-  const res = await walletRpc('transfer', params);
+  let res;
+  try {
+    res = await walletRpc('transfer', params);
+  } catch (e) {
+    const msg = e.message || String(e);
+    const daemonRejected = msg.includes('transaction was rejected by daemon') || msg.includes('tx_rejected');
+    if (!daemonRejected) throw e;
+
+    // A regenerated/restored wallet cache can retain outputs whose key images
+    // are already spent on-chain. monero-wallet-rpc then constructs a tx the
+    // daemon necessarily rejects. Immediate retries reuse the same bad cache;
+    // rescan_spent is the corrective operation before one bounded retry.
+    console.warn('[Monero] daemon rejected transfer; running rescan_spent before one retry');
+    try {
+      await walletRpc('rescan_spent', {}, 1, 120000);
+    } catch (rescanErr) {
+      console.warn('[Monero] rescan_spent failed:', rescanErr.message);
+    }
+    await sleep(1000);
+    res = await walletRpc('transfer', params);
+  }
 
   console.log(`[Monero] Transfer broadcast: tx_hash=${res.tx_hash}`);
   return {

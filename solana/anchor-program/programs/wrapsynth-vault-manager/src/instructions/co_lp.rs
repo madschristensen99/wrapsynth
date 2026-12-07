@@ -3,8 +3,7 @@ use anchor_spl::token::{
     self as collateral_token, Mint as CollateralMint, Token, TokenAccount as CollateralTokenAccount,
 };
 use anchor_spl::token_2022::{
-    burn as burn_token2022, transfer_checked as transfer_checked_2022, Burn as Burn2022, Token2022,
-    TransferChecked as TransferChecked2022,
+    transfer_checked as transfer_checked_2022, Token2022, TransferChecked as TransferChecked2022,
 };
 use anchor_spl::token_interface::{Mint, TokenAccount};
 
@@ -12,10 +11,12 @@ use crate::constants::*;
 use crate::errors::WrapSynthError;
 use crate::state::{CoLPPosition, CoLPRequest, CoLPRequestStatus, GlobalState, MarketPool, Vault};
 use crate::utils::market::{
-    accrue_market, coverage_threshold, endogenous_risk, proportional_collateral,
-    shares_for_deposit, spot_price, swap_quote,
+    accrue_market, coverage_threshold, endogenous_risk, increment_fee_index, input_fee_amount,
+    position_fee_entitlement, proportional_collateral, shares_for_deposit, spot_price, swap_quote,
 };
-use crate::utils::math::{free_collateral, get_actual_debt, required_collateral, total_backing};
+use crate::utils::math::{
+    free_collateral, get_actual_debt, required_collateral, total_backing_with_market,
+};
 
 // ─── initialize_market ───────────────────────────────────────────────────────
 /// Create the protocol-owned full-range wsXMR/collateral market and its risk
@@ -70,6 +71,16 @@ pub fn initialize_market(
     pool.wsxmr_reserve = 0;
     pool.total_shares = 0;
     pool.protocol_colp_shares = 0;
+    pool.external_colp_credit = 0;
+    // Zero means static-fallback minting is disabled until the authority
+    // explicitly configures a bootstrap cap for this deployment.
+    pool.bootstrap_debt_cap = 0;
+    pool.bootstrap_vault_debt_cap = 0;
+    pool.pending_mint_debt = 0;
+    pool.collateral_fee_index = 0;
+    pool.wsxmr_fee_index = 0;
+    pool.collateral_fees_unclaimed = 0;
+    pool.wsxmr_fees_unclaimed = 0;
     pool.created_at = now;
     pool.last_update = now;
     pool.twap_windows = [short_window, medium_window, long_window];
@@ -89,6 +100,35 @@ pub fn initialize_market(
         pool.bucket_width,
         min_liquidity,
         min_depth_value
+    );
+    Ok(())
+}
+
+// ─── bootstrap debt cap governance ───────────────────────────────────────────
+/// Configure the hard cap on total wsXMR exposure while the endogenous oracle
+/// is inactive. This is a deployment/security parameter, not a market price:
+/// zero disables static-fallback minting. Once the external-participation oracle
+/// is active, endogenous terms govern and this cap is not consulted.
+pub fn set_bootstrap_debt_caps(
+    ctx: Context<SetBootstrapDebtCaps>,
+    global_cap: u64,
+    vault_cap: u64,
+) -> Result<()> {
+    let global = ctx.accounts.global_state.load()?;
+    require!(
+        ctx.accounts.authority.key() == global.authority,
+        WrapSynthError::OnlyDeployer
+    );
+    require!(
+        global.market_pool == ctx.accounts.market_pool.key(),
+        WrapSynthError::InvalidMarketPool
+    );
+    ctx.accounts.market_pool.bootstrap_debt_cap = global_cap;
+    ctx.accounts.market_pool.bootstrap_vault_debt_cap = vault_cap;
+    msg!(
+        "Bootstrap debt caps set: global {} wsXMR units, per-vault {} wsXMR units",
+        global_cap,
+        vault_cap
     );
     Ok(())
 }
@@ -206,33 +246,6 @@ fn transfer_wsxmr_from_market<'info>(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn burn_wsxmr_from_market<'info>(
-    token_program: &Program<'info, Token2022>,
-    from: &AccountInfo<'info>,
-    mint: &AccountInfo<'info>,
-    market_authority: &AccountInfo<'info>,
-    market_bump: u8,
-    amount: u64,
-) -> Result<()> {
-    if amount == 0 {
-        return Ok(());
-    }
-    let seeds: &[&[u8]] = &[MARKET_POOL_SEED, &[market_bump]];
-    burn_token2022(
-        CpiContext::new_with_signer(
-            token_program.to_account_info(),
-            Burn2022 {
-                mint: mint.clone(),
-                from: from.clone(),
-                authority: market_authority.clone(),
-            },
-            &[seeds],
-        ),
-        amount,
-    )
-}
-
 /// Add a balanced position after both token transfers have executed. Returns shares.
 #[allow(clippy::too_many_arguments)]
 fn commit_liquidity(
@@ -241,11 +254,18 @@ fn commit_liquidity(
     collateral_amount: u64,
     wsxmr_amount: u64,
     enforce_concentration: bool,
-) -> Result<u128> {
+    external_credit_bps: u64,
+) -> Result<(u128, u128)> {
     // Oracle accrues the pre-deposit state before reserve mutation.
     accrue_market(pool)?;
     let shares = shares_for_deposit(pool, collateral_amount, wsxmr_amount)?;
     require!(shares >= MIN_POOL_SHARES, WrapSynthError::ZeroAmount);
+    require!(
+        external_credit_bps <= BPS_DENOMINATOR,
+        WrapSynthError::InvalidValue
+    );
+    let external_credit =
+        shares.saturating_mul(external_credit_bps as u128) / BPS_DENOMINATOR as u128;
 
     if enforce_concentration && pool.min_liquidity > 0 {
         let cap = pool
@@ -274,6 +294,10 @@ fn commit_liquidity(
         .protocol_colp_shares
         .checked_add(shares)
         .ok_or(WrapSynthError::MathOverflow)?;
+    pool.external_colp_credit = pool
+        .external_colp_credit
+        .checked_add(external_credit)
+        .ok_or(WrapSynthError::MathOverflow)?;
 
     vault.collateral_amount = vault
         .collateral_amount
@@ -292,12 +316,12 @@ fn commit_liquidity(
         .checked_add(shares)
         .ok_or(WrapSynthError::MathOverflow)?;
 
-    Ok(shares)
+    Ok((shares, external_credit))
 }
 
-/// Post-deploy coverage + idle-redemption checks. Collateral deployed into the
-/// market counts as backing at face value, but a conservative idle buffer must
-/// remain for burn/par redemption operations.
+/// Post-deploy coverage + idle-redemption checks. Deployed market collateral is
+/// valued conservatively as the current vault-owned collateral principal leg,
+/// and a conservative idle buffer must remain for burn/par redemption operations.
 fn require_post_colp_health(
     pool: &mut MarketPool,
     vault: &Vault,
@@ -311,7 +335,7 @@ fn require_post_colp_health(
     let obligations = get_actual_debt(vault.normalized_debt, global_debt_index)
         .saturating_add(vault.pending_debt);
     require!(
-        total_backing(vault) >= required_collateral(obligations, threshold),
+        total_backing_with_market(pool, vault) >= required_collateral(obligations, threshold),
         WrapSynthError::InsufficientCollateral
     );
     if obligations > 0 && vault.deployed_collateral > 0 {
@@ -404,12 +428,13 @@ pub fn user_open_co_lp(
         ctx.accounts.collateral_mint.decimals,
     )?;
 
-    let shares = commit_liquidity(
+    let (shares, oracle_credit) = commit_liquidity(
         &mut ctx.accounts.market_pool,
         vault,
         collateral_amount,
         wsxmr_amount,
         true,
+        0,
     )?;
     let global_debt_index = ctx.accounts.global_state.load()?.global_debt_index;
     require_post_colp_health(&mut ctx.accounts.market_pool, vault, global_debt_index)?;
@@ -424,6 +449,9 @@ pub fn user_open_co_lp(
     pos.nonce = nonce;
     pos.active = true;
     pos.bump = ctx.bumps.co_lp_position;
+    pos.oracle_credit = oracle_credit;
+    pos.collateral_fee_index_checkpoint = ctx.accounts.market_pool.collateral_fee_index;
+    pos.wsxmr_fee_index_checkpoint = ctx.accounts.market_pool.wsxmr_fee_index;
     ctx.accounts.global_state.load_mut()?.request_nonce = nonce;
 
     msg!(
@@ -613,12 +641,13 @@ pub fn fulfill_co_lp(ctx: Context<FulfillCoLP>, collateral_amount: u64) -> Resul
         req.wsxmr_amount,
     )?;
 
-    let shares = commit_liquidity(
+    let (shares, oracle_credit) = commit_liquidity(
         &mut ctx.accounts.market_pool,
         vault,
         required,
         req.wsxmr_amount,
         true,
+        USER_COLP_ORACLE_CREDIT_BPS,
     )?;
     let global_debt_index = ctx.accounts.global_state.load()?.global_debt_index;
     require_post_colp_health(&mut ctx.accounts.market_pool, vault, global_debt_index)?;
@@ -633,6 +662,9 @@ pub fn fulfill_co_lp(ctx: Context<FulfillCoLP>, collateral_amount: u64) -> Resul
     pos.nonce = req.position_nonce;
     pos.active = true;
     pos.bump = ctx.bumps.co_lp_position;
+    pos.oracle_credit = oracle_credit;
+    pos.collateral_fee_index_checkpoint = ctx.accounts.market_pool.collateral_fee_index;
+    pos.wsxmr_fee_index_checkpoint = ctx.accounts.market_pool.wsxmr_fee_index;
     req.status = CoLPRequestStatus::Completed;
 
     msg!(
@@ -673,8 +705,9 @@ pub fn cancel_co_lp_request(ctx: Context<CancelCoLPRequest>) -> Result<()> {
 }
 
 // ─── unwind ─────────────────────────────────────────────────────────────────
-/// Close a full-range co-LP position and split both token legs 50/50. The vault's
-/// wsXMR half is burned against debt first; excess goes to the LP. During an
+/// Close a full-range co-LP position using asset-leg principal ownership:
+/// collateral principal returns to the vault, wsXMR principal returns to the
+/// position user, and accrued fees in both input tokens split 50/50. During an
 /// active kick this instruction is permissionless so liquidation cannot be griefed
 /// by a passive co-LP participant.
 pub fn unwind_co_lp(ctx: Context<UnwindCoLP>) -> Result<()> {
@@ -720,6 +753,7 @@ pub fn unwind_co_lp(ctx: Context<UnwindCoLP>) -> Result<()> {
     pool.wsxmr_reserve = pool.wsxmr_reserve.saturating_sub(wsxmr_out);
     pool.total_shares = pool.total_shares.saturating_sub(pos.liquidity);
     pool.protocol_colp_shares = pool.protocol_colp_shares.saturating_sub(pos.liquidity);
+    pool.external_colp_credit = pool.external_colp_credit.saturating_sub(pos.oracle_credit);
 
     vault.deployed_collateral = vault
         .deployed_collateral
@@ -727,12 +761,49 @@ pub fn unwind_co_lp(ctx: Context<UnwindCoLP>) -> Result<()> {
     vault.deployed_wsxmr = vault.deployed_wsxmr.saturating_sub(pos.wsxmr_original);
     vault.co_lp_shares = vault.co_lp_shares.saturating_sub(pos.liquidity);
 
-    // 50/50 ownership in both token legs. Odd units favor the user by construction
-    // (vault receives floor half), matching the EVM distribution rule.
-    let vault_collateral = collateral_out / 2;
-    let user_collateral = collateral_out - vault_collateral;
-    let vault_wsxmr = wsxmr_out / 2;
-    let user_wsxmr = wsxmr_out - vault_wsxmr;
+    // Asset-leg principal ownership: collateral principal belongs to the vault and
+    // wsXMR principal belongs to the user. Because Solana CPMM fees remain inside
+    // reserves, the per-share fee index entitlement is first removed from the
+    // pro-rata reserve withdrawal; only then are both accrued fee tokens split
+    // 50/50. This avoids counting the same retained fee once as reserve principal
+    // and again through the index.
+    let collateral_fees = position_fee_entitlement(
+        pos.liquidity,
+        pos.collateral_fee_index_checkpoint,
+        pool.collateral_fee_index,
+    )?
+    .min(collateral_out);
+    let wsxmr_fees = position_fee_entitlement(
+        pos.liquidity,
+        pos.wsxmr_fee_index_checkpoint,
+        pool.wsxmr_fee_index,
+    )?
+    .min(wsxmr_out);
+
+    pool.collateral_fees_unclaimed = pool
+        .collateral_fees_unclaimed
+        .saturating_sub(collateral_fees);
+    pool.wsxmr_fees_unclaimed = pool.wsxmr_fees_unclaimed.saturating_sub(wsxmr_fees);
+
+    let collateral_principal = collateral_out
+        .checked_sub(collateral_fees)
+        .ok_or(WrapSynthError::MathOverflow)?;
+    let wsxmr_principal = wsxmr_out
+        .checked_sub(wsxmr_fees)
+        .ok_or(WrapSynthError::MathOverflow)?;
+
+    // Odd fee units favor the user by construction (vault receives floor half).
+    let vault_collateral_fee = collateral_fees / 2;
+    let user_collateral_fee = collateral_fees - vault_collateral_fee;
+    let vault_wsxmr_fee = wsxmr_fees / 2;
+    let user_wsxmr_fee = wsxmr_fees - vault_wsxmr_fee;
+
+    let vault_collateral_total = collateral_principal
+        .checked_add(vault_collateral_fee)
+        .ok_or(WrapSynthError::MathOverflow)?;
+    let user_wsxmr_total = wsxmr_principal
+        .checked_add(user_wsxmr_fee)
+        .ok_or(WrapSynthError::MathOverflow)?;
 
     transfer_collateral_from_market(
         &ctx.accounts.collateral_token_program,
@@ -741,7 +812,7 @@ pub fn unwind_co_lp(ctx: Context<UnwindCoLP>) -> Result<()> {
         &ctx.accounts.vault_collateral_escrow.to_account_info(),
         &market_authority_info,
         market_bump,
-        vault_collateral,
+        vault_collateral_total,
         ctx.accounts.collateral_mint.decimals,
     )?;
     transfer_collateral_from_market(
@@ -751,41 +822,9 @@ pub fn unwind_co_lp(ctx: Context<UnwindCoLP>) -> Result<()> {
         &ctx.accounts.user_collateral_ata.to_account_info(),
         &market_authority_info,
         market_bump,
-        user_collateral,
+        user_collateral_fee,
         ctx.accounts.collateral_mint.decimals,
     )?;
-    vault.collateral_amount = vault
-        .collateral_amount
-        .checked_add(vault_collateral)
-        .ok_or(WrapSynthError::MathOverflow)?;
-
-    // Vault half of wsXMR is burned against actual debt. Remainder is transferable
-    // to the LP; user half always goes to the position user.
-    let global_debt_index = ctx.accounts.global_state.load()?.global_debt_index;
-    let debt = get_actual_debt(vault.normalized_debt, global_debt_index);
-    let burn_amount = vault_wsxmr.min(debt);
-    let normalized_burn = if burn_amount == 0 {
-        0
-    } else {
-        ((burn_amount as u128).saturating_mul(DEBT_INDEX_PRECISION as u128)
-            / global_debt_index as u128) as u64
-    };
-    let mut actual_burned = 0u64;
-    if normalized_burn > 0 {
-        actual_burned = burn_amount;
-        burn_wsxmr_from_market(
-            &ctx.accounts.token_program,
-            &ctx.accounts.market_wsxmr_vault.to_account_info(),
-            &ctx.accounts.wsxmr_mint.to_account_info(),
-            &market_authority_info,
-            market_bump,
-            actual_burned,
-        )?;
-        vault.normalized_debt = vault.normalized_debt.saturating_sub(normalized_burn);
-        let mut global = ctx.accounts.global_state.load_mut()?;
-        global.global_total_debt = global.global_total_debt.saturating_sub(actual_burned);
-    }
-    let lp_wsxmr_excess = vault_wsxmr.saturating_sub(actual_burned);
     transfer_wsxmr_from_market(
         &ctx.accounts.token_program,
         &ctx.accounts.market_wsxmr_vault.to_account_info(),
@@ -793,7 +832,7 @@ pub fn unwind_co_lp(ctx: Context<UnwindCoLP>) -> Result<()> {
         &ctx.accounts.lp_wsxmr_ata.to_account_info(),
         &market_authority_info,
         market_bump,
-        lp_wsxmr_excess,
+        vault_wsxmr_fee,
     )?;
     transfer_wsxmr_from_market(
         &ctx.accounts.token_program,
@@ -802,15 +841,26 @@ pub fn unwind_co_lp(ctx: Context<UnwindCoLP>) -> Result<()> {
         &ctx.accounts.user_wsxmr_ata.to_account_info(),
         &market_authority_info,
         market_bump,
-        user_wsxmr,
+        user_wsxmr_total,
     )?;
+
+    // The vault's collateral fee share is retained in vault collateral together
+    // with its principal leg. This is economically equivalent to an LP pending
+    // return, while also making the asset immediately visible to conservative
+    // backing accounting. No wsXMR principal is burned against debt here: the
+    // user owns that entire asset leg under asset-leg co-LP semantics.
+    vault.collateral_amount = vault
+        .collateral_amount
+        .checked_add(vault_collateral_total)
+        .ok_or(WrapSynthError::MathOverflow)?;
 
     pos.active = false;
     msg!(
-        "Co-LP unwound: {} collateral/{} wsXMR out; burned {} debt",
-        collateral_out,
-        wsxmr_out,
-        actual_burned
+        "Co-LP unwound asset-leg: vault {} collateral, user {} wsXMR, fees {} collateral/{} wsXMR",
+        vault_collateral_total,
+        user_wsxmr_total,
+        collateral_fees,
+        wsxmr_fees
     );
     Ok(())
 }
@@ -833,6 +883,21 @@ pub fn swap(ctx: Context<Swap>, collateral_in: bool, amount_in: u64, min_out: u6
     let pool = &mut ctx.accounts.market_pool;
     accrue_market(pool)?;
     require!(pool.total_shares > 0, WrapSynthError::MarketNotActive);
+    let fee_in = input_fee_amount(amount_in)?;
+    let total_shares = pool.total_shares;
+    if collateral_in {
+        increment_fee_index(&mut pool.collateral_fee_index, fee_in, total_shares)?;
+        pool.collateral_fees_unclaimed = pool
+            .collateral_fees_unclaimed
+            .checked_add(fee_in)
+            .ok_or(WrapSynthError::MathOverflow)?;
+    } else {
+        increment_fee_index(&mut pool.wsxmr_fee_index, fee_in, total_shares)?;
+        pool.wsxmr_fees_unclaimed = pool
+            .wsxmr_fees_unclaimed
+            .checked_add(fee_in)
+            .ok_or(WrapSynthError::MathOverflow)?;
+    }
 
     let (reserve_in, reserve_out) = if collateral_in {
         (pool.collateral_reserve, pool.wsxmr_reserve)
@@ -978,6 +1043,15 @@ pub struct InitializeMarket<'info> {
     pub collateral_token_program: Program<'info, Token>,
     pub token_program: Program<'info, Token2022>,
     pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct SetBootstrapDebtCaps<'info> {
+    pub authority: Signer<'info>,
+    #[account(seeds = [GLOBAL_STATE_SEED], bump)]
+    pub global_state: AccountLoader<'info, GlobalState>,
+    #[account(mut, seeds = [MARKET_POOL_SEED], bump = market_pool.bump)]
+    pub market_pool: Box<Account<'info, MarketPool>>,
 }
 
 #[derive(Accounts)]

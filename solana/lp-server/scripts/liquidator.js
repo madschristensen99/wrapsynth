@@ -1,7 +1,8 @@
 // liquidator.js — permissionless kick/auction watcher.
 //
-// Oracle-free: there is no price to read. A vault is kickable when its free
-// collateral cannot cover debt+pendingDebt at its OWN declared threshold —
+// A vault is kickable when its risk-adjusted backing cannot cover
+// debt+pendingDebt at the active endogenous liquidation threshold or, when the
+// oracle is inactive, its OWN declared threshold —
 // the same coverage check the program enforces at mint time. The kick posts
 // a bond and opens the grace window; the auction itself is the solvency test.
 //
@@ -78,6 +79,10 @@ function endogenousLiquidationThreshold(pool) {
   const shares = BigInt(pool.totalShares.toString());
   if (shares < minLiq) minLiq = shares;
   if (minLiq < BigInt(pool.minLiquidity.toString()) || minLiq < 1000n) return null;
+  // Match the on-chain circularity guard: activation requires at least 5% of
+  // total shares in risk-weighted external credit.
+  const externalCredit = BigInt(pool.externalColpCredit?.toString() || 0);
+  if (externalCredit * 10_000n < shares * 500n) return null;
   const prices = samples.map(([p]) => p);
   const minPrice = prices.reduce((a, b) => (a < b ? a : b));
   const maxPrice = prices.reduce((a, b) => (a > b ? a : b));
@@ -90,6 +95,19 @@ function endogenousLiquidationThreshold(pool) {
     liquidationThreshold: (minPrice * 120n) / 100n,
     mintThreshold: (maxPrice * 150n + 99n) / 100n,
   };
+}
+
+function conservativeDeployedBacking(pool, vault) {
+  const shares = BigInt(pool.totalShares?.toString() || 0);
+  const vaultShares = BigInt(vault.coLpShares?.toString() || 0);
+  if (!shares || !vaultShares) return 0n;
+  const reserve = BigInt(pool.collateralReserve?.toString() || 0);
+  const unclaimedFees = BigInt(pool.collateralFeesUnclaimed?.toString() || 0);
+  const principalReserve = reserve > unclaimedFees ? reserve - unclaimedFees : 0n;
+  const currentLeg = principalReserve * vaultShares / shares;
+  const face = BigInt(vault.deployedCollateral?.toString() || 0);
+  const conservativeLeg = currentLeg < face ? currentLeg : face;
+  return conservativeLeg * 7_000n / 10_000n;
 }
 
 function phaseOf(auction, now) {
@@ -209,8 +227,9 @@ async function pass() {
     if (!v.active || v.frozen || debt === 0n) continue;
     let liqThreshold = threshold;
     let oracleNote = 'static';
+    let pool = null;
     try {
-      const pool = await c.fetchRetry(() =>
+      pool = await c.fetchRetry(() =>
         c.program.account.marketPool.fetch(c.marketPool)
       );
       const risk = endogenousLiquidationThreshold(pool);
@@ -219,7 +238,8 @@ async function pass() {
         oracleNote = 'endogenous';
       }
     } catch {}
-    const backing = free + BigInt(v.deployedCollateral?.toString() || 0);
+    const deployedRisk = pool ? conservativeDeployedBacking(pool, v) : 0n;
+    const backing = free + deployedRisk;
     const neededLiq = required(debt + pending, liqThreshold);
     if (backing >= neededLiq) continue;
     console.log(`    undercovered at ${oracleNote} terms: backing ${backing} < required ${neededLiq}`);

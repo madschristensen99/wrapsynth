@@ -58,7 +58,9 @@ function iconPair(c, size = 20) {
     const badge = (src, letter, off) => src
         ? `<img src="${src}" alt="" style="width:${size}px;height:${size}px;border-radius:50%;object-fit:cover;${off}background:#222" onerror="this.outerHTML='<span style=&quot;display:inline-flex;width:${size}px;height:${size}px;border-radius:50%;background:#444;color:#fff;align-items:center;justify-content:center;font-size:${size * .55}px;font-weight:700;${off}&quot;>${letter}</span>'">`
         : `<span style="display:inline-flex;width:${size}px;height:${size}px;border-radius:50%;background:#444;color:#fff;align-items:center;justify-content:center;font-size:${size * .55}px;font-weight:700;${off}">${letter}</span>`;
-    return `<span style="display:inline-flex;align-items:center;flex:none">${badge(c.chainIcon, c.name[0], '')}${badge(c.collateral.icon, c.collateral.symbol[0], 'margin-left:-8px;border:2px solid var(--card,#14181f);')}</span>`;
+    const collateralBadge = c.collateral.icon ? badge(c.collateral.icon, c.collateral.symbol[0], '') : '';
+    const chainOffset = collateralBadge ? 'margin-left:-8px;border:2px solid var(--card,#14181f);' : '';
+    return `<span style="display:inline-flex;align-items:center;flex:none">${collateralBadge}${badge(c.chainIcon, c.name[0], chainOffset)}</span>`;
 }
 
 /**

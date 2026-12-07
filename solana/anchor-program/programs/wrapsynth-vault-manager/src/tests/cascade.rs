@@ -2,9 +2,14 @@
 ///
 /// LiteSVM covers the math and state-transition invariants here.
 use anchor_lang::prelude::Pubkey;
+use anchor_lang::AnchorSerialize;
 
 use crate::constants::*;
-use crate::state::{BurnRequest, BurnStatus, GlobalState, Vault};
+use crate::state::{
+    BurnRequest, BurnStatus, CoLPPosition, GlobalState, MarketPool, RiskBucket, Vault,
+    RISK_BUCKET_COUNT,
+};
+use crate::utils::market::{increment_fee_index, input_fee_amount, position_fee_entitlement};
 use crate::utils::math::*;
 
 /// Simulate the core state mutations of `bid` on a single vault — whole-debt
@@ -58,7 +63,8 @@ fn make_global() -> GlobalState {
         global_pending_burn_debt: 0,
         request_nonce: 0,
         bump: 0,
-        _reserved: [0u8; 7],
+        mint_paused: 0,
+        _reserved: [0u8; 6],
     }
 }
 
@@ -94,6 +100,109 @@ fn make_vault(collateral: u64, debt: u64, debt_index: u64) -> Vault {
         active: true,
         bump: 0,
     }
+}
+
+fn empty_market_pool() -> MarketPool {
+    MarketPool {
+        collateral_mint: Default::default(),
+        wsxmr_mint: Default::default(),
+        collateral_vault: Default::default(),
+        wsxmr_vault: Default::default(),
+        colp_request_escrow: Default::default(),
+        collateral_reserve: 0,
+        wsxmr_reserve: 0,
+        total_shares: 0,
+        protocol_colp_shares: 0,
+        created_at: 0,
+        last_update: 0,
+        bucket_width: 1,
+        twap_windows: [0; 3],
+        min_liquidity: 0,
+        min_depth_value: 0,
+        buckets: [RiskBucket::default(); RISK_BUCKET_COUNT],
+        bump: 0,
+        external_colp_credit: 0,
+        bootstrap_debt_cap: 0,
+        bootstrap_vault_debt_cap: 0,
+        pending_mint_debt: 0,
+        collateral_fee_index: 0,
+        wsxmr_fee_index: 0,
+        collateral_fees_unclaimed: 0,
+        wsxmr_fees_unclaimed: 0,
+    }
+}
+
+#[test]
+fn market_pool_len_matches_borsh_size() {
+    let pool = empty_market_pool();
+    assert_eq!(MarketPool::LEN, 8 + pool.try_to_vec().unwrap().len());
+}
+
+#[test]
+fn colp_position_len_matches_borsh_size() {
+    let pos = CoLPPosition {
+        vault: Default::default(),
+        user: Default::default(),
+        collateral_original: 0,
+        wsxmr_original: 0,
+        liquidity: 0,
+        created_at: 0,
+        nonce: 0,
+        active: false,
+        bump: 0,
+        oracle_credit: 0,
+        collateral_fee_index_checkpoint: 0,
+        wsxmr_fee_index_checkpoint: 0,
+    };
+    assert_eq!(CoLPPosition::LEN, 8 + pos.try_to_vec().unwrap().len());
+}
+
+#[test]
+fn fee_index_allocates_input_fees_pro_rata_and_checkpointed() {
+    let shares = 1_000_000u128;
+    let fee = input_fee_amount(100_000).unwrap();
+    assert_eq!(fee, 300); // 100000 - floor(100000*997/1000)
+
+    let mut index = 0u128;
+    increment_fee_index(&mut index, fee, shares).unwrap();
+    assert_eq!(position_fee_entitlement(shares / 2, 0, index).unwrap(), 150);
+    assert_eq!(position_fee_entitlement(shares / 4, 0, index).unwrap(), 75);
+
+    // A position opening after the first fee checkpoints the current index and
+    // receives none of that historical fee, but does receive later fees pro-rata.
+    let checkpoint = index;
+    assert_eq!(
+        position_fee_entitlement(shares / 2, checkpoint, index).unwrap(),
+        0
+    );
+    increment_fee_index(&mut index, fee, shares).unwrap();
+    assert_eq!(
+        position_fee_entitlement(shares / 2, checkpoint, index).unwrap(),
+        150
+    );
+}
+
+#[test]
+fn asset_leg_backing_uses_current_collateral_principal_net_of_fees() {
+    let mut pool = empty_market_pool();
+    let mut vault = make_vault(0, 0, INITIAL_DEBT_INDEX);
+    pool.collateral_reserve = 1_000_000;
+    pool.collateral_fees_unclaimed = 100_000;
+    pool.total_shares = 1_000_000;
+    vault.co_lp_shares = 500_000;
+    vault.deployed_collateral = 600_000;
+
+    // Principal reserve is 900k; the vault owns half = 450k, then beta haircut = 315k.
+    assert_eq!(deployed_collateral_backing(&pool, &vault), 315_000);
+
+    // If trading shrinks the collateral leg, backing falls immediately instead of
+    // relying on original face or user-owned wsXMR inventory.
+    pool.collateral_reserve = 400_000;
+    assert_eq!(deployed_collateral_backing(&pool, &vault), 105_000);
+
+    // Collateral appreciation above original face is not relied upon.
+    pool.collateral_reserve = 2_000_000;
+    assert_eq!(deployed_collateral_backing(&pool, &vault), 420_000);
 }
 
 #[test]

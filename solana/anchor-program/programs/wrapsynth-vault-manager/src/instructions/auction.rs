@@ -94,7 +94,12 @@ pub fn kick(ctx: Context<Kick>) -> Result<()> {
     };
     let obligations = debt.saturating_add(vault.pending_debt);
     require!(
-        !market_liquidation_coverage_ok(vault, obligations, liquidation_threshold),
+        !market_liquidation_coverage_ok(
+            &ctx.accounts.market_pool,
+            vault,
+            obligations,
+            liquidation_threshold
+        ),
         WrapSynthError::VaultHealthyEndogenous
     );
     start_kick(
@@ -151,7 +156,7 @@ fn start_kick<'info>(
 ) -> Result<()> {
     // Sized on TOTAL backing (idle + deployed co-LP): a mostly-deployed vault must
     // not be freezable for a near-zero bond.
-    let bond = (((crate::utils::math::total_backing(vault) as u128)
+    let bond = (((crate::utils::math::total_backing_nominal(vault) as u128)
         .checked_mul(KICK_BOND_BPS as u128)
         .unwrap_or(0))
         / BPS_DENOMINATOR as u128) as u64;
@@ -389,7 +394,10 @@ pub fn bid(ctx: Context<Bid>) -> Result<()> {
     let chip = (((surplus as u128).checked_mul(CHIP_BPS as u128).unwrap_or(0))
         / BPS_DENOMINATOR as u128) as u64;
     let total_out = bidder_payout.saturating_add(chip);
-    vault.collateral_amount = vault.collateral_amount.saturating_sub(total_out);
+    vault.collateral_amount = vault
+        .collateral_amount
+        .checked_sub(total_out)
+        .ok_or(WrapSynthError::InsufficientCollateral)?;
 
     let wrongful = x_bps <= KICK_SANE_BPS;
     if wrongful {
@@ -766,9 +774,9 @@ pub struct ResolveBurnForAuction<'info> {
     pub burn_request: Box<Account<'info, BurnRequest>>,
     #[account(init_if_needed, payer = caller, space = PendingReturns::LEN, seeds = [PENDING_RETURNS_SEED, burn_request.user.as_ref()], bump)]
     pub user_pending_returns: Box<Account<'info, PendingReturns>>,
-    #[account(mut)]
+    #[account(mut, constraint = wsxmr_mint.key() == global_state.load()?.wsxmr_mint @ WrapSynthError::InvalidWsxmrAccount)]
     pub wsxmr_mint: Box<InterfaceAccount<'info, Mint>>,
-    #[account(mut, constraint = user_wsxmr_ata.owner == burn_request.user @ WrapSynthError::Unauthorized)]
+    #[account(mut, constraint = user_wsxmr_ata.mint == wsxmr_mint.key() @ WrapSynthError::InvalidWsxmrAccount, constraint = user_wsxmr_ata.owner == burn_request.user @ WrapSynthError::Unauthorized)]
     pub user_wsxmr_ata: Box<InterfaceAccount<'info, TokenAccount>>,
     #[account(constraint = collateral_mint.key() == global_state.load()?.collateral_mint @ WrapSynthError::InvalidCollateralAccount)]
     pub collateral_mint: Box<Account<'info, CollateralMint>>,
@@ -809,9 +817,9 @@ pub struct Bid<'info> {
     pub bond_escrow: Box<Account<'info, CollateralTokenAccount>>,
     #[account(mut, seeds = [GLOBAL_STATE_SEED], bump)]
     pub global_state: AccountLoader<'info, GlobalState>,
-    #[account(mut)]
+    #[account(mut, constraint = wsxmr_mint.key() == global_state.load()?.wsxmr_mint @ WrapSynthError::InvalidWsxmrAccount)]
     pub wsxmr_mint: Box<InterfaceAccount<'info, Mint>>,
-    #[account(mut, constraint = bidder_wsxmr_ata.owner == bidder.key() @ WrapSynthError::Unauthorized)]
+    #[account(mut, constraint = bidder_wsxmr_ata.mint == wsxmr_mint.key() @ WrapSynthError::InvalidWsxmrAccount, constraint = bidder_wsxmr_ata.owner == bidder.key() @ WrapSynthError::Unauthorized)]
     pub bidder_wsxmr_ata: Box<InterfaceAccount<'info, TokenAccount>>,
     #[account(mut, seeds = [VAULT_COLLATERAL_SEED, vault.key().as_ref()], bump, constraint = vault_collateral_escrow.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount, constraint = vault_collateral_escrow.owner == vault.key() @ WrapSynthError::InvalidCollateralAccount)]
     pub vault_collateral_escrow: Box<Account<'info, CollateralTokenAccount>>,

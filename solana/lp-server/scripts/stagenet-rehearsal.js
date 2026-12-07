@@ -59,7 +59,7 @@ await c.rpcIx(c.program.methods.initiateMint(
 ).accounts({
   initiator: user.publicKey, recipient: user.publicKey, vault,
   globalState: c.globalState, marketPool: c.marketPool, mintRequest: reqPda,
-  griefingEscrow: user.publicKey, initiatorPendingReturns: c.pendingReturns(user.publicKey),
+  griefingEscrow: c.solEscrow(), initiatorPendingReturns: c.pendingReturns(user.publicKey),
   systemProgram: SystemProgram.programId,
 }), []);
 
@@ -121,7 +121,7 @@ for (let i = 0; i < 60; i++) {
     const ata = getAssociatedTokenAddressSync(c.wsxmrMint, user.publicKey, true, TOKEN_2022_PROGRAM_ID);
     try {
       await c.rpcIx(c.program.methods.finalizeMint().accounts({
-        caller: user.publicKey, vault, globalState: c.globalState, mintRequest: reqPda,
+        caller: user.publicKey, vault, globalState: c.globalState, marketPool: c.marketPool, mintRequest: reqPda,
         wsxmrMint: c.wsxmrMint, recipientWsxmrAta: ata,
         lpWsxmrAta: getAssociatedTokenAddressSync(c.wsxmrMint, lpPubkey, true, TOKEN_2022_PROGRAM_ID),
         pendingReturns: c.pendingReturns(user.publicKey),

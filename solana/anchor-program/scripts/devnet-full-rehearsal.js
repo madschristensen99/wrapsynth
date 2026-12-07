@@ -10,6 +10,7 @@
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+const { execSync } = require("child_process");
 const {
   PublicKey, SystemProgram, Transaction, ComputeBudgetProgram, LAMPORTS_PER_SOL,
 } = require("@solana/web3.js");
@@ -29,12 +30,34 @@ const conn = L.conn;
 const program = L.loadProgram(admin);
 const BN = anchor.BN;
 
-const STATE_FILE = path.join(L.KEY_DIR, "rehearsal-state.json");
-const EVIDENCE_FILE = path.join(L.KEY_DIR, "devnet-rehearsal-evidence.json");
+// REHEARSAL_RUN_ID lets a hardened-deployment soak rerun the multi-day path
+// without overwriting evidence/state from an earlier program build.
+const RUN_ID = process.env.REHEARSAL_RUN_ID || "";
+const KEY_PREFIX = RUN_ID ? `rehearsal-${RUN_ID}` : "rehearsal";
+const LP_KEY_FILE = `${KEY_PREFIX}-lp.json`;
+const USER_KEY_FILE = `${KEY_PREFIX}-user.json`;
+const STATE_FILE = process.env.REHEARSAL_STATE_FILE || path.join(
+  L.KEY_DIR,
+  RUN_ID ? `rehearsal-state-${RUN_ID}.json` : "rehearsal-state.json"
+);
+const EVIDENCE_FILE = process.env.REHEARSAL_EVIDENCE_FILE || path.join(
+  L.KEY_DIR,
+  RUN_ID ? `devnet-rehearsal-evidence-${RUN_ID}.json` : "devnet-rehearsal-evidence.json"
+);
 const state = fs.existsSync(STATE_FILE)
   ? JSON.parse(fs.readFileSync(STATE_FILE, "utf8"))
   : { phase: "setup", transactions: {}, log: [] };
+if (state.programId !== cfg.programId) {
+  if (fs.existsSync(STATE_FILE)) {
+    const backup = STATE_FILE.replace(/\.json$/, `.${Date.now()}.pre-${cfg.programId.slice(0, 4)}.json`);
+    fs.copyFileSync(STATE_FILE, backup);
+    console.log("archived incompatible rehearsal state:", backup);
+  }
+  for (const k of Object.keys(state)) delete state[k];
+  Object.assign(state, { phase: "setup", transactions: {}, log: [], programId: cfg.programId });
+}
 function save() {
+  state.programId = cfg.programId;
   fs.writeFileSync(STATE_FILE, JSON.stringify(state, null, 1));
   fs.writeFileSync(EVIDENCE_FILE, JSON.stringify(state, null, 1));
 }
@@ -112,12 +135,25 @@ async function nonce() {
   return BigInt((await program.account.globalState.fetch(globalState)).requestNonce.toString()) + 1n;
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function operatorCollateralBalance() {
+  await createAtas(admin.publicKey);
+  return BigInt((await getAccount(conn, collAta(admin.publicKey), undefined, TOKEN_PROGRAM_ID)).amount.toString());
+}
+async function transferOperatorCollateral(destination, amount) {
+  if (amount <= 0n) return;
+  const bal = await operatorCollateralBalance();
+  if (bal < amount)
+    throw new Error(`rehearsal operator needs ${amount} collateral raw at ${collAta(admin.publicKey).toBase58()}, has ${bal}`);
+  await send(new Transaction().add(createTransferInstruction(
+    collAta(admin.publicKey), destination, admin.publicKey, amount, [], TOKEN_PROGRAM_ID
+  )), [admin]);
+}
 
 // ─── phases ──────────────────────────────────────────────────────────────────
 
 async function phaseSetup() {
-  const lp = L.keypairOrNew("rehearsal-lp.json");
-  const user = L.keypairOrNew("rehearsal-user.json");
+  const lp = L.keypairOrNew(LP_KEY_FILE);
+  const user = L.keypairOrNew(USER_KEY_FILE);
   console.log("lp:", lp.publicKey.toBase58(), "user:", user.publicKey.toBase58());
   for (const kp of [lp, user]) {
     if ((await conn.getBalance(kp.publicKey)) < 0.08 * LAMPORTS_PER_SOL)
@@ -130,16 +166,12 @@ async function phaseSetup() {
         owner: kp.publicKey, pendingReturns: pendingOf(kp.publicKey), systemProgram: SystemProgram.programId,
       }), [kp], kp);
   }
-  await send(new Transaction().add(
-    createMintToInstruction(collateralMint, collAta(lp.publicKey), admin.publicKey, 5_000n * COLLATERAL_UNIT, [], TOKEN_PROGRAM_ID),
-    createMintToInstruction(collateralMint, collAta(admin.publicKey), admin.publicKey, 50_000n * COLLATERAL_UNIT, [], TOKEN_PROGRAM_ID),
-  ), [admin]).catch(async () => {
-    await createAtas(admin.publicKey);
-    await send(new Transaction().add(
-      createMintToInstruction(collateralMint, collAta(lp.publicKey), admin.publicKey, 5_000n * COLLATERAL_UNIT, [], TOKEN_PROGRAM_ID),
-      createMintToInstruction(collateralMint, collAta(admin.publicKey), admin.publicKey, 50_000n * COLLATERAL_UNIT, [], TOKEN_PROGRAM_ID),
-    ), [admin]);
-  });
+  // The rehearsal operator is deliberately not the collateral mint authority or
+  // program upgrade authority. Pre-fund its collateral ATA locally, then let it
+  // distribute valueless devnet collateral to the rehearsal LP.
+  const lpCollBal = BigInt((await getAccount(conn, collAta(lp.publicKey), undefined, TOKEN_PROGRAM_ID)).amount.toString());
+  const lpNeed = 850n * COLLATERAL_UNIT;
+  if (lpCollBal < lpNeed) await transferOperatorCollateral(collAta(lp.publicKey), lpNeed - lpCollBal);
 
   const vault = vaultOf(lp.publicKey);
   if (!(await conn.getAccountInfo(vault))) {
@@ -152,8 +184,8 @@ async function phaseSetup() {
     await rpc("set_mint_timeout", program.methods.setMintTimeout(new BN(1800)).accounts({ lp: lp.publicKey, vault }), [lp]).catch(e => console.log("setMintTimeout err (continuing):", e.message.slice(0,120)));
   }
   const v0 = await program.account.vault.fetch(vault);
-  if (BigInt(v0.collateralAmount.toString()) < 2_000n * COLLATERAL_UNIT) {
-    await rpc("deposit_collateral", program.methods.depositCollateral(new BN((2_000n * COLLATERAL_UNIT).toString())).accounts({
+  if (BigInt(v0.collateralAmount.toString()) < 800n * COLLATERAL_UNIT) {
+    await rpc("deposit_collateral", program.methods.depositCollateral(new BN((800n * COLLATERAL_UNIT).toString())).accounts({
       lp: lp.publicKey, vault, globalState, marketPool, collateralMint,
       lpCollateralAta: collAta(lp.publicKey), vaultCollateralEscrow: vaultEscrowOf(vault),
       auction: null, bondEscrow: null, collateralTokenProgram: TOKEN_PROGRAM_ID,
@@ -166,8 +198,8 @@ async function phaseSetup() {
 }
 
 async function phaseMint() {
-  const lp = L.loadKeypair(path.join(L.KEY_DIR, "rehearsal-lp.json"));
-  const user = L.loadKeypair(path.join(L.KEY_DIR, "rehearsal-user.json"));
+  const lp = L.loadKeypair(path.join(L.KEY_DIR, LP_KEY_FILE));
+  const user = L.loadKeypair(path.join(L.KEY_DIR, USER_KEY_FILE));
   const vault = new PublicKey(state.vault);
   // 1 wsXMR full mint (debt for the auction); 2000 units collateral backing.
   const n = await nonce();
@@ -179,7 +211,7 @@ async function phaseMint() {
     new BN(xmrAmount.toString()), Array.from(sec.commitment), Array.from(sec.pubKey), Array.from(id)
   ).accounts({
     initiator: user.publicKey, recipient: user.publicKey, vault, globalState, marketPool,
-    mintRequest: req, griefingEscrow: user.publicKey,
+    mintRequest: req, griefingEscrow: L.findPda([L.SOL_ESCROW_SEED]),
     initiatorPendingReturns: pendingOf(user.publicKey), systemProgram: SystemProgram.programId,
   }), [user]);
   await rpc("mint_provide_lp_key", program.methods.provideLpKey(
@@ -211,7 +243,7 @@ async function phaseMint() {
     new BN(xmrSmall.toString()), Array.from(sec2.commitment), Array.from(sec2.pubKey), Array.from(id2)
   ).accounts({
     initiator: user.publicKey, recipient: user.publicKey, vault, globalState, marketPool,
-    mintRequest: req2, griefingEscrow: user.publicKey,
+    mintRequest: req2, griefingEscrow: L.findPda([L.SOL_ESCROW_SEED]),
     initiatorPendingReturns: pendingOf(user.publicKey), systemProgram: SystemProgram.programId,
   }), [user]);
   state.abandonedMint = req2.toBase58();
@@ -227,12 +259,12 @@ async function phaseTimeoutWait() {
     return false;
   }
   const req2 = new PublicKey(state.abandonedMint);
-  const user = L.loadKeypair(path.join(L.KEY_DIR, "rehearsal-user.json"));
+  const user = L.loadKeypair(path.join(L.KEY_DIR, USER_KEY_FILE));
   const vault = new PublicKey(state.vault);
   // cancel_mint is permissionless once clock >= request.timeout.
-  const lp = L.loadKeypair(path.join(L.KEY_DIR, "rehearsal-lp.json"));
+  const lp = L.loadKeypair(path.join(L.KEY_DIR, LP_KEY_FILE));
   const r = await program.methods.cancelMint().accounts({
-    caller: admin.publicKey, vault, globalState, mintRequest: req2,
+    caller: admin.publicKey, vault, globalState, marketPool, mintRequest: req2,
     initiatorReturns: pendingOf(user.publicKey),
     lpReturns: pendingOf(lp.publicKey),
     wsxmrMint, recipientWsxmrAta: wsAta(user.publicKey),
@@ -250,11 +282,22 @@ async function phaseTimeoutWait() {
 }
 
 async function phasePump() {
+  // A live peg keeper will correctly fight the manipulated price. For the
+  // liquidation rehearsal only, the VPS wrapper can explicitly pause it here;
+  // normal operation resumes after the auction proof completes.
+  if (process.env.STOP_PEG_BEFORE_PUMP === "1") {
+    try {
+      execSync("pm2 stop peg-solana-devnet", { stdio: "pipe" });
+      console.log("paused peg-solana-devnet for liquidation rehearsal");
+    } catch (e) {
+      console.log("pm2 peg pause failed (continuing):", (e.message || "").slice(0, 120));
+    }
+  }
   // Push spot ~5x by buying wsXMR with collateral. Single large swap; devnet
   // has no arbitrageurs so no defense re-buys needed.
   const pool = await program.account.marketPool.fetch(marketPool);
   const C = BigInt(pool.collateralReserve.toString());
-  const input = (C * 217n) / 100n; // sqrt(5)-1 adjusted ~2.17x depth => ~5x price
+  const input = C * 4n; // approximately 25x price on the constant-product curve
   await createAtas(admin.publicKey);
   await rpc("pump_swap", program.methods.swap(true, new BN(input.toString()), new BN(1)).accounts({
     user: admin.publicKey, globalState, marketPool, collateralMint, wsxmrMint,
@@ -277,7 +320,7 @@ async function phaseHold() {
   const elapsedH = (Date.now() - state.pumpAt) / 3_600_000;
   console.log(`holding pump: ${elapsedH.toFixed(1)}h elapsed`);
   if (elapsedH < 4) return false;
-  const lp = L.loadKeypair(path.join(L.KEY_DIR, "rehearsal-lp.json"));
+  const lp = L.loadKeypair(path.join(L.KEY_DIR, LP_KEY_FILE));
   const vault = new PublicKey(state.vault);
   try {
     await rpc("kick", program.methods.kick().accounts({
@@ -315,7 +358,7 @@ async function phaseAwaitOpen() {
 
 async function phaseBid() {
   const vault = new PublicKey(state.vault);
-  const user = L.loadKeypair(path.join(L.KEY_DIR, "rehearsal-user.json"));
+  const user = L.loadKeypair(path.join(L.KEY_DIR, USER_KEY_FILE));
   const v = await program.account.vault.fetch(vault);
   const g = await program.account.globalState.fetch(globalState);
   const idx = BigInt(g.globalDebtIndex.toString());
@@ -343,6 +386,14 @@ async function phaseBid() {
     frozen: v2.frozen,
   };
   mark("done", state.checks.auction_settled);
+  if (process.env.RESTART_PEG_AFTER_DONE === "1") {
+    try {
+      execSync("pm2 restart peg-solana-devnet --update-env", { stdio: "pipe" });
+      console.log("restarted peg-solana-devnet after liquidation rehearsal");
+    } catch (e) {
+      console.log("pm2 peg restart failed:", (e.message || "").slice(0, 120));
+    }
+  }
 }
 
 const PHASES = {

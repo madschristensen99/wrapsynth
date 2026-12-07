@@ -17,6 +17,8 @@ import { sendAndConfirm } from '../../client/connection.js';
 
 const CU = (u) => ComputeBudgetProgram.setComputeUnitLimit({ units: u });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const MINT_FEE_BPS = 100n;
+const BURN_REWARD_BPS = 50n;
 
 const c = WrapSynthClient.fromDevnet(process.env.LP_KEYPAIR || (process.env.HOME + '/.config/solana/id.json'));
 const lp = c.payer;
@@ -49,7 +51,7 @@ if (!(await c.conn.getAccountInfo(vaultPda))) {
   }).instruction();
   await send(new Transaction().add(createIx, SystemProgram.transfer({
     fromPubkey: lp.publicKey, toPubkey: vaultCollateralEscrow, lamports: rentFloor })), [lp]);
-  await rpcIx(c.program.methods.setVaultMarketMetrics(100, 50).accounts({
+  await rpcIx(c.program.methods.setVaultMarketMetrics(Number(MINT_FEE_BPS), Number(BURN_REWARD_BPS)).accounts({
     lp: lp.publicKey, vault: vaultPda,
   }), []);
   await rpcIx(c.program.methods.depositCollateral(new BN('2000000000')).accounts({
@@ -71,6 +73,18 @@ if (!(await c.conn.getAccountInfo(vaultPda))) {
   }
 }
 
+const vaultCfg = await c.fetchRetry(() => c.program.account.vault.fetch(vaultPda));
+if (vaultCfg.mintFeeBps !== Number(MINT_FEE_BPS) || vaultCfg.burnRewardBps !== Number(BURN_REWARD_BPS)) {
+  console.log('[vault] correcting fee config:', vaultCfg.mintFeeBps, vaultCfg.burnRewardBps);
+  await rpcIx(c.program.methods.setVaultMarketMetrics(Number(MINT_FEE_BPS), Number(BURN_REWARD_BPS)).accounts({
+    lp: lp.publicKey, vault: vaultPda,
+  }), []);
+}
+const vaultCfgAfter = await c.fetchRetry(() => c.program.account.vault.fetch(vaultPda));
+if (vaultCfgAfter.mintFeeBps !== Number(MINT_FEE_BPS) || vaultCfgAfter.burnRewardBps !== Number(BURN_REWARD_BPS)) {
+  throw new Error(`vault fee config mismatch: mint=${vaultCfgAfter.mintFeeBps} burn=${vaultCfgAfter.burnRewardBps}`);
+}
+
 // ── 2. User + mint initiation ──────────────────────────────────────────────
 const user = Keypair.generate();
 console.log('user:', user.publicKey.toBase58());
@@ -89,6 +103,11 @@ await rpcIx(c.program.methods.setMinterWhitelist(user.publicKey, true).accounts(
 
 const userSecret = secrets.makeSecret();
 const XMR_AMOUNT = 4n * 10n ** 12n;
+const MINT_WSXMR = XMR_AMOUNT / 10_000n;
+const EXPECTED_MINT_FEE = MINT_WSXMR * MINT_FEE_BPS / 10_000n;
+const EXPECTED_MINT_NET = MINT_WSXMR - EXPECTED_MINT_FEE;
+const lpWsxmrAta = ataOf(c.wsxmrMint, lp.publicKey);
+const lpWsxmrBefore = await tokenBal(lpWsxmrAta).catch(() => 0n);
 const mintId = mintRequestId(
   user.publicKey, vaultPda, XMR_AMOUNT, userSecret.commitment,
   await c.nextNonce());
@@ -100,7 +119,7 @@ await rpcIx(c.program.methods.initiateMint(
 ).accounts({
   initiator: user.publicKey, recipient: user.publicKey,
   vault: vaultPda, globalState: c.globalState, mintRequest: mintPda,
-  griefingEscrow: lp.publicKey,
+  griefingEscrow: c.solEscrow(),
   initiatorPendingReturns: pr,
 }), [user]);
 console.log('[mint] initiated — handing off to lp-server');
@@ -130,7 +149,14 @@ await rpcIx(c.program.methods.revealSecret(Array.from(userSecret.secret))
 console.log('[user] secret revealed');
 await waitStatus('completed', 60);
 const bal = await tokenBal(userWsxmrAta);
-console.log(`\n[mint] DONE — user received ${Number(bal) / 1e8} wsXMR (expect 3.96 after 1% fee)`);
+const lpWsxmrAfter = await tokenBal(lpWsxmrAta);
+if (bal !== EXPECTED_MINT_NET) {
+  throw new Error(`mint fee assertion failed: user received ${bal}, expected ${EXPECTED_MINT_NET}`);
+}
+if (lpWsxmrAfter - lpWsxmrBefore !== EXPECTED_MINT_FEE) {
+  throw new Error(`mint fee assertion failed: LP fee delta ${lpWsxmrAfter - lpWsxmrBefore}, expected ${EXPECTED_MINT_FEE}`);
+}
+console.log(`\n[mint] DONE — user received ${Number(bal) / 1e8} wsXMR and LP fee delta was ${Number(lpWsxmrAfter - lpWsxmrBefore) / 1e8} wsXMR`);
 
 // ── 5. Burn handshake: request → server proposes → user confirms → finalize ─
 const BURN_WSXMR = 1n * 10n ** 8n;
@@ -152,6 +178,7 @@ const waitBurnStatus = async (want, timeoutS) => {
 
 console.log('\n[burn] requesting 1 wsXMR burn');
 const userBurn = secrets.makeSecret();
+const pendingCollateralBeforeBurn = BigInt((await c.fetchRetry(() => c.program.account.pendingReturns.fetch(pr))).collateralAmount.toString());
 await rpcIx(c.program.methods.requestBurn(
   new BN(BURN_WSXMR.toString()), Array.from(userBurn.commitment),
   Array.from(userBurn.pubKey), Array.from(userBurn.pubKey), Array.from(burnId))
@@ -171,6 +198,18 @@ await rpcIx(c.program.methods.confirmMoneroLock().accounts({
 console.log('[user] confirmed monero lock (devnet — no real XMR)');
 await waitBurnStatus('completed', 60);
 
+const burnAcct = await c.fetchRetry(() => c.program.account.burnRequest.fetch(burnPda));
+const thresholdAtRequest = BigInt(burnAcct.thresholdAtRequest.toString());
+const parCollateral = BURN_WSXMR * thresholdAtRequest / 100_000_000n;
+const expectedBurnReward = parCollateral * BURN_REWARD_BPS / 10_000n;
+if (expectedBurnReward <= 0n) throw new Error('burn reward assertion setup failed: expected reward is zero');
+if (BigInt(burnAcct.rewardCollateral.toString()) !== expectedBurnReward) {
+  throw new Error(`burn reward lock mismatch: ${burnAcct.rewardCollateral.toString()}, expected ${expectedBurnReward}`);
+}
 const v = await c.fetchRetry(() => c.program.account.vault.fetch(vaultPda));
 const prAcct = await c.fetchRetry(() => c.program.account.pendingReturns.fetch(pr));
-console.log(`\nDONE — debt: ${Number(v.normalizedDebt) / 1e8} wsXMR | collateral: ${Number(v.collateralAmount) / 1e9} | locked: ${v.lockedCollateral.toString()} | user pending returns: ${prAcct.collateralAmount.toString()}`);
+const pendingCollateralDelta = BigInt(prAcct.collateralAmount.toString()) - pendingCollateralBeforeBurn;
+if (pendingCollateralDelta !== expectedBurnReward) {
+  throw new Error(`burn reward payout mismatch: pending collateral delta ${pendingCollateralDelta}, expected ${expectedBurnReward}`);
+}
+console.log(`\nDONE — debt: ${Number(v.normalizedDebt) / 1e8} wsXMR | collateral: ${Number(v.collateralAmount) / 1e9} | locked: ${v.lockedCollateral.toString()} | user pending returns: ${prAcct.collateralAmount.toString()} | burn reward verified: ${expectedBurnReward}`);

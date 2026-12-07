@@ -1,10 +1,12 @@
 # Solana CDP invariant spec + adversarial self-review (first pass)
 
-Program reviewed: `8avpPRoygFnvfxxXbSXvhhDxjVkybwzncuYk7o3cT7Em`. The sha256
-`f0bda2db…f048c62` recorded here was the devnet/source-build binary hash at
-the time of review; treat it as a dated review artifact, not a guarantee that
-the current working tree or a later devnet upgrade is byte-identical. Rebuild
-and re-record the hash before relying on this review for deployment.
+Program reviewed: `8avpPRoygFnvfxxXbSXvhhDxjVkybwzncuYk7o3cT7Em`. The current
+R2/R3-hardened source-build binary hash is sha256
+`6faf16eb0b5d7aba3b1958fd89f84e45d0322a76616de5fa3549556bf5104b8a`; it was
+deployed to devnet in upgrade transaction
+`2bTfNBfgDVCqoLLGKmxdts7DoMJwFLNcKn4HLVFyKZmNjcRwazDXNVbhZZN7ka5SraNA5QZxFA75PnV8Z5qZSpxA`.
+Treat any hash here as a dated review artifact: rebuild and re-record before
+relying on this review for a later deployment.
 Scope: `solana/anchor-program/programs/wrapsynth-vault-manager/src` (8,386 lines
 at review time).
 Purpose: the exact properties the system must maintain, and the adversarial
@@ -22,18 +24,22 @@ below document only the fixes verified at review time.
   destroys collateral except slash (explicit, documented) and auction payout.
 - A2. `collateral_amount` is the true idle escrow token balance (mod donation attacks
   — see F7); it never goes negative; `locked_collateral ≤ collateral_amount`.
-- A3. `total_backing = collateral_amount - locked_collateral + deployed_collateral`
-  is the coverage numerator everywhere.
+- A3. Solvency-sensitive `total_backing` is idle free collateral plus a
+  conservative valuation of only the vault-owned collateral leg deployed in co-LP:
+  `0.7 × min(original deployed face, pro-rata collateral principal reserve)`.
+  Collateral principal reserve excludes the unclaimed-fee ledger. User-owned
+  wsXMR legs never count as backing. Nominal undeployed-plus-deployed collateral
+  is used only for sizing kick bonds/incentives, never for solvency checks.
 
 ### B. Debt accounting
 - B1. `actual_debt = normalized_debt × global_debt_index / 1e18` (floor);
   normalization rounds UP (ceil) so rounding can never favor the borrower.
 - B2. `global_total_debt` decreases exactly when a vault's debt decreases
-  (repay, unwind-burn, auction settle), by the same amount.
+  (repay, burn settlement, auction settle), by the same amount.
 - B3. wsXMR total supply = Σ actual vault debt + wsXMR-in-flight (user wallets,
   pool reserves, request escrows). Minting only happens in `mint_finalize`
   against a fully-verified handshake; burning only against debt repayment,
-  burn settlement, unwind debt-burn, or auction settlement.
+  burn settlement, or auction settlement.
 - B4. `pending_debt` (reserved mint capacity) is added at mint-initiate and
   removed at finalize/cancel/timeout — never double-counted, never leaked.
 
@@ -53,7 +59,8 @@ below document only the fixes verified at review time.
 - D1. Bucket accrual is exact: pre-transition state is integrated over elapsed
   time before every reserve/share mutation (`accrue_market` first).
 - D2. Windows report "inactive" (fail-closed) if: any window price or liquidity
-  is zero, harmonic liquidity < floor or < current shares, or depth < floor.
+  is zero, harmonic liquidity < floor or < current shares, depth < floor, or
+  risk-weighted external liquidity credit is below 5% of current shares.
 - D3. Harmonic liquidity is capped by CURRENT `total_shares` — withdrawn
   liquidity cannot activate via stale buckets.
 - D4. Empty/one-sided book time saturates inverse-liquidity, driving harmonic
@@ -62,12 +69,27 @@ below document only the fixes verified at review time.
   price (manipulation-resistant, see R1 for the solvency tradeoff).
 
 ### E. Market/co-LP accounting
-- E1. Constant product with 0.3% fee retained in pool; shares minted floor-
-  proportional (min of both legs); initial deposit sqrt(c×w).
-- E2. Position unwind is pro-rata of CURRENT reserves, split 50/50 per token;
-  vault wsXMR half burns against debt first; odd units favor the user.
+- E1. Constant product with 0.3% input-token fee retained in pool; shares minted
+  floor-proportional (min of both legs); initial deposit sqrt(c×w). The exact
+  retained input amount is `amount_in - floor(amount_in×997/1000)`, including
+  integer-rounding dust.
+- E2. The market maintains cumulative collateral/wsXMR fee-per-share indices.
+  Positions checkpoint both indices at open. On unwind, fee entitlement since
+  open is first subtracted from the pro-rata reserve withdrawal; the remaining
+  collateral principal leg goes to the vault and the remaining wsXMR principal
+  leg goes to the user. Accrued fees in each token split 50/50, with odd units
+  favoring the user. Vault collateral principal plus the vault collateral-fee
+  half returns to vault collateral; the vault wsXMR-fee half goes to the LP ATA.
+  No wsXMR principal is burned against debt during unwind.
+- E2b. Unclaimed exact input fees are tracked only as a conservative backing
+  haircut ledger. Index/rounding dust may make that ledger slightly high (which
+  is safe for backing); dust economically remains in reserves and can be
+  distributed as principal. The ledger must never be used to user-price exact
+  fee entitlement — the checkpointed indices are authoritative for that.
 - E3. Concentration: one vault's shares ≤ 50% of `min_liquidity` activation floor.
-- E4. `protocol_colp_shares ≤ total_shares` always; both updated in lockstep.
+- E4. `protocol_colp_shares ≤ total_shares` and `external_colp_credit ≤ total_shares`
+  always; all are updated in lockstep. LP self-opened positions contribute zero
+  external credit; user-requested positions contribute 50% of their shares.
 - E5. Escrowed request wsXMR is only released by fulfill (into pool) or
   cancel (back to user) — deadline-expired cancel is permissionless.
 
@@ -111,20 +133,20 @@ fast manual intervention. Permanent mitigation candidates: shorter long
 window, asymmetric windows (fast-up/slow-down), or liquidation threshold
 referenced to a faster window with a manipulation-cost margin.
 
-### R2 (HIGH, solvency) — deployed co-LP collateral counted at face value
-`total_backing` counts `deployed_collateral` at ORIGINAL deposit face. In a
-constant-product pool, when wsXMR price falls the pool's collateral leg shrinks
-(arbitrageurs extract it); the recoverable collateral per share is then LESS
-than face. Coverage checks (C1) and the liquidation trigger (C4) therefore
-overstate backing exactly in the states where accuracy matters. The offsetting
-effect (larger wsXMR leg burning against debt at unwind) is real but
-price-path-dependent and is not valued conservatively anywhere. Net: an LP can
-behave as if backed while materially underbacked. Mitigation candidates:
-haircut deployed collateral by a worst-case price-move factor in
-`total_backing`, or value the position as min(collateral leg, wsxmr leg ×
-liquidation price) rather than face.
+### R2 (HIGH, solvency) — beta-mitigated, not exactly solved — deployed co-LP collateral valuation
+Asset-leg co-LP makes this risk sharper than the old design: the vault owns the
+collateral leg, while the user owns the wsXMR leg, so a larger wsXMR inventory
+after a price crash cannot be burned against vault debt. The solvency backing
+calculation now uses the current pro-rata collateral principal reserve
+(excluding unclaimed fees), caps it at original deployed face, and applies a
+70% beta haircut. This is materially more honest than face-value accounting
+and never counts user-owned wsXMR, but it is still not a proof of recovery
+under a future price path: in the limit the collateral leg can approach zero.
+Beta safety therefore still depends on caps, liquidation timing, the idle
+redemption buffer, and the arbitrage keeper. Before scaling, replace the beta
+haircut with a position-aware risk model or explicit LP underwriting limits.
 
-### R3 (MEDIUM, circularity) — self-referential activation
+### R3 (MEDIUM, circularity) — FIXED in beta hardening — self-referential activation
 `total_shares` includes protocol co-LP shares, so vault-deployed collateral
 helps satisfy the activation floor of the very oracle that judges that vault
 (D3 mitigates withdrawal, not circularity). Concentration cap (E3) bounds one
@@ -134,21 +156,25 @@ beta: acceptable with curated LPs. Before scaling: require a minimum share of
 non-protocol (user-direct) liquidity or cap aggregate protocol share of total
 liquidity, not just per-vault.
 
-### R4 (MEDIUM, economics) — static floor decouples from reality when oracle inactive
+### R4 (MEDIUM, economics) — FIXED in beta hardening — static floor decouples from reality when oracle inactive
 If the market never activates, minting proceeds at LP-declared terms bounded
 only by the 630 floor (≈$420-XMR reference). If XMR trades above that, vaults
 can mint undercollateralized at inception. The LP is the first-loss party, but
-wsXMR holders and co-LP users share the tail risk. Mainnet-beta decision
-needed: either require endogenous activation for minting, or set the floor
-from a conservative externally-verified XMR price at deploy time with
-governance update path.
+wsXMR holders and co-LP users share the tail risk. Beta hardening now implements
+the spec's bootstrap-cap behavior instead of treating the static floor as the
+security model: while the endogenous oracle is inactive, mint initiation and LP
+engagement are bounded by authority-configured global and per-vault debt caps.
+Pending mint exposure is reserved at initiation so parallel requests cannot race
+the global cap. Zero caps disable static-fallback minting. Once the external-
+participation oracle is active, endogenous market-priced terms govern instead.
 
 ### R5 (LOW-MEDIUM, mechanism) — permissionless unwind during kick
 `unwind_co_lp` allows ANY caller once `kick_active`. Required by F2 (auction
-needs deployed=0), but note the unwind burns debt pro-tanto and changes the
-collateral composition mid-auction. `offered_collateral` is snapshotted at
-open AFTER the unwind requirement, so the snapshot is clean — verified — but a
-keeper bot racing unwinds vs open affects auction terms. Acceptable; document.
+needs deployed=0). Under asset-leg semantics unwind no longer burns debt; it
+returns the collateral leg to the vault and wsXMR principal to the position
+user. `offered_collateral` is snapshotted at open AFTER the unwind requirement,
+so the snapshot is clean — verified — but a keeper bot racing unwinds vs open
+affects auction timing. Acceptable; document.
 
 ### R6 (LOW) — auction settlement arithmetic observations
 - `bidder_payout` uses `unwrap_or(0)` on overflow → payout 0, meaning an
@@ -159,9 +185,16 @@ keeper bot racing unwinds vs open affects auction terms. Acceptable; document.
   available due to some accounting drift, the bidder is short-paid silently.
   F2/F5 make this unlikely; flag for the harness to assert exact equality.
 
-### R7 (LOW) — co-LP unwind rounding favors user by design (documented);
-`deployed_collateral` subtracts original face regardless of pro-rata outcome —
-correct-by-construction given face-value accounting, but interacts with R2.
+### R7 (LOW) — co-LP fee rounding favors users by design (documented)
+Odd fee units favor the position user; vaults receive floor halves. Fee-index
+division dust is not exactly claimable through indices and is treated
+conservatively as principal/reserve value rather than as a user fee. Positions
+opened after a fee do not receive that fee because they checkpoint the current
+indices. The interaction between CPMM reserve-proportional share minting and
+checkpointed historical fee ownership can transfer some principal value between
+entering and existing LPs; it does not create unbacked value because every
+unwind is bounded by its current pro-rata reserve share, but the exact economic
+fairness of multi-entry timing needs a dedicated property test before scaling.
 
 
 ### R8 (HIGH, griefing) — FIXED and deployed to devnet (upgrade tx 2XRWhqhu…) — unjustified kicks possible when oracle inactive; bond refunded even without justification
@@ -213,8 +246,9 @@ auction is slow — see keeper economics in the main report.
 - R8c: inconclusive auctions now forfeit the bond to the VAULT (via
   `cancel_kick_bond_to_lp`) instead of refunding the kicker. A freeze always
   costs the attacker.
-- R9: kick bond is now sized on `total_backing` (idle + deployed), closing the
-  mostly-deployed near-zero-bond vector.
+- R9: kick bond is now sized on nominal controlled collateral (idle + deployed
+  face value), closing the mostly-deployed near-zero-bond vector without using
+  risk-haircut backing as an incentive-sizing input.
 - Tradeoff accepted (owner decision): an honest but ignored correct kick now
   also loses its bond on inconclusive resolution (R10 amplified) — accepted
   because beta solvency depends on deterrence of freezes, and correct kicks at
@@ -264,6 +298,54 @@ the top risks are solvency/economic, consistent with a mechanism-design system.
   total debt while burns are in flight (tokens burn at request, debt clears
   at settlement; cancellation re-mints — verified consistent).
 
+## IVc. R2/R3 beta hardening implemented
+
+- Deployed co-LP collateral is no longer counted at original face value in
+  solvency-sensitive backing. The backing numerator uses current collateral
+  principal reserves net of unclaimed input fees, values the vault's pro-rata
+  collateral leg, caps it at original deployed face, and applies the 70%
+  `DEPLOYED_COLP_COLLATERAL_HAIRCUT_BPS` beta haircut. User-owned wsXMR is
+  never counted. This is a conservative beta capital-efficiency tradeoff, not
+  a claim of exact future position valuation.
+- Endogenous oracle activation now fails closed unless risk-weighted external
+  liquidity credit is at least 5% of current pool shares
+  (`ORACLE_MIN_EXTERNAL_CREDIT_BPS`). LP self-opened positions receive zero
+  credit; user-requested positions receive 50% credit because the vault still
+  supplies the collateral leg. In practice user-requested positions must represent at
+  least 10% of current shares for activation. This closes zero-external/multi-vault-only bootstrap
+  without making activation practically impossible during beta; it is a floor,
+  not a claim that minority external liquidity proves independence.
+- Asset-leg co-LP v2 uses clean resized v2 accounts rather than trailing-slack
+  migration. `MarketPool` carries cumulative collateral/wsXMR fee indices plus
+  unclaimed-fee backing ledgers; `CoLPPosition` checkpoints both indices at
+  open. Because mainnet is a fresh deployment, devnet markets/positions must
+  be reinitialized after this upgrade rather than migrated.
+- R4 bootstrap hardening: `MarketPool` now carries authority-configured global
+  and per-vault bootstrap debt caps plus global pending-mint exposure accounting.
+  While the oracle is inactive, `initiate_mint`, `provide_lp_key`, and
+  `set_mint_ready` enforce those caps; pending reservations are released on
+  finalization/cancellation/abandonment. The cap values remain deployment
+  governance parameters, but zero now means fallback minting is disabled rather
+  than uncapped. Deployed to devnet in upgrade
+  `YkPVHhMKWx5xwCm6JdkxhnrS4QcNKLRtkuy3sYxUppxJ6BEfNoKxs67FHMzjJVgsunJqaPc7Ka3XFPGVWbtEGF5`;
+  devnet caps were set to 25 wsXMR global / 5 wsXMR per vault in
+  `3qHktNQEuRUiLNtdadBeYCVcNaDSjgHLiW147vkwLtBtbeYYesc26sGLsFaZYc6rHBGoJNnQ8iFxnccTVKK9jTjL`.
+  Live simulation verification: a 10 wsXMR mint simulation fails with
+  `BootstrapDebtCapExceeded`, while a 0.01 wsXMR mint simulation succeeds and
+  emits the canonical mint-initiated lifecycle event.
+- Integration verification: the test-lifecycle `vault_manager` suite passes 8/8,
+  covering mint/finalize replay rejection, bootstrap-cap rejection, LP/user co-LP
+  bootstrapping with external credit, swap execution, burn settlement/abort,
+  endogenous activation and mint/kick gating, kick→open→bid liquidation, and
+  pending-return withdrawal.
+- Devnet external-liquidity bootstrap is in place: active co-LP liquidity is
+  82,420,082 shares with 29,304,165 risk-weighted external credit (~35.5%).
+  Main and smoke user requests were fulfilled by the normal LP daemons; the
+  rehearsal position was fulfilled manually because no rehearsal daemon exists.
+  Oracle activation is still deliberately time-weighted: current gates are met,
+  but the pool must remain above the liquidity/depth floors until the low/empty
+  history leaves the longest configured window.
+
 ## V. Manipulation-cost analysis (item 2, harness output)
 
 Harness: `solana/anchor-program/scripts/manipulation-harness.js` (analytic layer
@@ -291,6 +373,8 @@ Conclusions for beta caps:
    manipulation is profitable at any parameters. Beta REQUIREMENT: run an
    arbitrage/keeper bot ourselves that trades pool-vs-external price; it is
    the security model, not just a service.
+   Solana implementation: `solana/lp-server/scripts/pegBot.js` (`npm run peg`
+   from `solana/`; dry-run by default, `PEG_DRY_RUN=0` for live operation).
 2. Caps: vault backing small relative to pool depth (target: worst-case
    profit < 1/3 of minimum realistic hold cost). With self-run arb at ~2-10min
    restore, hold cost ~5-20x depth — so even vault backing EQUAL to depth is

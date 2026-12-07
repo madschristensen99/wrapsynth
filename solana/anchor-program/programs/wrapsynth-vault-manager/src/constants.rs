@@ -95,6 +95,9 @@ pub const MIN_TWAP_WINDOW_SECONDS: u32 = 15;
 pub const MAX_TWAP_WINDOW_SECONDS: u32 = 7 * 86_400;
 pub const COLP_VAULT_SHARE_CAP_BPS: u64 = 5_000; // one vault ≤50% of activation floor
 pub const MIN_IDLE_REDEMPTION_BPS: u64 = 2_000; // 20% backing stays idle when co-LP is open
+pub const DEPLOYED_COLP_COLLATERAL_HAIRCUT_BPS: u64 = 7_000; // conservative beta haircut: count deployed collateral at 70%
+pub const ORACLE_MIN_EXTERNAL_CREDIT_BPS: u64 = 500; // oracle inactive below 5% risk-weighted external liquidity credit
+pub const USER_COLP_ORACLE_CREDIT_BPS: u64 = 5_000; // user co-LP wsXMR leg receives 50% external credit
 pub const COLP_SPOT_TWAP_MAX_DEVIATION_BPS: u64 = 200; // 2%
 
 // Internal constant-product market. Fees remain in reserves and accrue pro-rata
@@ -102,6 +105,7 @@ pub const COLP_SPOT_TWAP_MAX_DEVIATION_BPS: u64 = 200; // 2%
 pub const SWAP_FEE_NUMERATOR: u128 = 997;
 pub const SWAP_FEE_DENOMINATOR: u128 = 1_000;
 pub const MIN_POOL_SHARES: u128 = 1_000;
+pub const FEE_INDEX_PRECISION: u128 = 1_000_000_000_000_000_000; // 1e18
 
 // Legacy co-LP range configuration is retained only for API/account compatibility.
 pub const MIN_CO_LP_RANGE_BPS: u16 = 1_000;

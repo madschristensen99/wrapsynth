@@ -17,7 +17,8 @@ export const DISCRIMINATORS = {
   vault: accountDisc('Vault'),
   globalState: accountDisc('GlobalState'),
   pendingReturns: accountDisc('PendingReturns'),
-  coLpPosition: accountDisc('CoLpPosition'),
+  coLpRequest: accountDisc('CoLPRequest'),
+  coLpPosition: accountDisc('CoLPPosition'),
 };
 
 // Byte offsets into the account data (after the 8-byte discriminator) for
@@ -27,6 +28,8 @@ export const OFFSETS = {
   mintLpVault: 8 + 32 * 3,
   // BurnRequest: request_id[32], user[32], lp_vault[32]
   burnLpVault: 8 + 32 * 2,
+  // CoLPRequest: request_id[32], vault[32]
+  coLpVault: 8 + 32,
 };
 
 /** Filter for all MintRequest accounts belonging to a vault. */
@@ -55,6 +58,19 @@ export function burnRequestsForVault(vault) {
   ];
 }
 
+/** Filter for all CoLPRequest accounts belonging to a vault. */
+export function coLpRequestsForVault(vault) {
+  return [
+    { memcmp: { offset: 0, bytes: bs58.encode(DISCRIMINATORS.coLpRequest) } },
+    {
+      memcmp: {
+        offset: OFFSETS.coLpVault,
+        bytes: vault.toBase58(),
+      },
+    },
+  ];
+}
+
 /** Fetch + decode all MintRequests for a vault, optionally filtered by status. */
 export async function scanMintRequests(conn, program, vault, statuses) {
   const reqs = await scanRequests(conn, program, vault, 'mint');
@@ -67,25 +83,85 @@ export async function scanBurnRequests(conn, program, vault, statuses) {
   return reqs.filter(r => !statuses || statuses.has(statusName(r.request.status)));
 }
 
-// Primary: signature scan (works on every RPC tier). Secondary: GPA merged in
-// when it responds within 15s — picks up requests outside the signature window.
+/** Fetch + decode CoLpRequests for a vault, with slow GPA reconciliation. */
+export async function scanCoLpRequests(conn, program, vault, statuses) {
+  const key = `${vault.toBase58()}|colp`;
+  const now = Date.now();
+  const dueGpa = now - (gpaScanState.get(key) || 0) >= GPA_RESCAN_MS;
+  const all = await scanRequestsViaSignaturesCached(conn, program, vault);
+  const base = all.colps;
+  const filterStatuses = (rows) =>
+    rows.filter(r => !statuses || statuses.has(statusName(r.request.status)));
+  if (!dueGpa) return filterStatuses(base);
+  gpaScanState.set(key, now);
+
+  if (gpaUnsupported.has(conn.rpcEndpoint)) return filterStatuses(base);
+  let gpa = null;
+  try {
+    const raw = await Promise.race([
+      conn.getProgramAccounts(program.programId, {
+        filters: coLpRequestsForVault(vault),
+      }),
+      new Promise((res) => setTimeout(() => res(null), 10000)),
+    ]);
+    if (raw) {
+      gpa = raw.map(({ pubkey, account }) => ({
+        pubkey,
+        request: program.coder.accounts.decode('coLpRequest', account.data),
+      }));
+    }
+  } catch (e) {
+    if (/getProgramAccounts is not available|method not found|invalid request|400 Bad Request/i.test(e.message || '')) {
+      gpaUnsupported.add(conn.rpcEndpoint);
+    }
+  }
+  if (!gpa) return filterStatuses(base);
+  const seen = new Map();
+  for (const r of [...base, ...gpa]) seen.set(r.pubkey.toBase58(), r);
+  return filterStatuses([...seen.values()]);
+}
+
+// Signature scanning is the per-tick fast path: after the first scan it only
+// fetches new vault transactions and re-reads known candidates. GPA is a slow
+// reconciliation path because public-devnet GPA is expensive/throttled and some
+// providers block it. The previous implementation always ran both paths,
+// multiplying public-RPC pressure and causing the 429 log cascade.
+const GPA_RESCAN_MS = Number(process.env.GPA_RESCAN_MS || 5 * 60 * 1000);
+const gpaScanState = new Map(); // vault|kind → last attempt ms
+const gpaUnsupported = new Set(); // RPC endpoint URLs observed to reject GPA
+
 async function scanRequests(conn, program, vault, kind) {
-  const [sigRes, gpaRes] = await Promise.allSettled([
-    scanRequestsViaSignatures(conn, program, vault).then(r => kind === 'mint' ? r.mints : r.burns),
-    timeoutAfter(
+  const key = `${vault.toBase58()}|${kind}`;
+  const now = Date.now();
+  const dueGpa = now - (gpaScanState.get(key) || 0) >= GPA_RESCAN_MS;
+  const sig = await scanRequestsViaSignaturesCached(conn, program, vault);
+  const base = kind === 'mint' ? sig.mints : sig.burns;
+  if (!dueGpa) return base;
+  gpaScanState.set(key, now);
+
+  if (gpaUnsupported.has(conn.rpcEndpoint)) return base;
+  let gpa = null;
+  try {
+    const raw = await Promise.race([
       conn.getProgramAccounts(program.programId, {
         filters: kind === 'mint' ? mintRequestsForVault(vault) : burnRequestsForVault(vault),
-      }).then(raw => raw.map(({ pubkey, account }) => ({
+      }),
+      new Promise((res) => setTimeout(() => res(null), 10000)),
+    ]);
+    if (raw) {
+      gpa = raw.map(({ pubkey, account }) => ({
         pubkey,
         request: program.coder.accounts.decode(kind === 'mint' ? 'mintRequest' : 'burnRequest', account.data),
-      }))),
-      15000, []),
-  ]);
-  if (sigRes.status === 'rejected' && gpaRes.status === 'rejected') throw sigRes.reason;
-  const seen = new Map();
-  for (const r of [...(gpaRes.value ?? []), ...(sigRes.value ?? [])]) {
-    seen.set(r.pubkey.toBase58(), r);
+      }));
+    }
+  } catch (e) {
+    if (/getProgramAccounts is not available|method not found|invalid request|400 Bad Request/i.test(e.message || '')) {
+      gpaUnsupported.add(conn.rpcEndpoint);
+    }
   }
+  if (!gpa) return base;
+  const seen = new Map();
+  for (const r of [...base, ...gpa]) seen.set(r.pubkey.toBase58(), r);
   return [...seen.values()];
 }
 
@@ -110,11 +186,31 @@ function sigScanState(vault) {
   return sigScanCache.get(key);
 }
 
+// Mint and burn pipelines scan back-to-back. Share one signature scan result
+// for a few seconds so those two ticks do not duplicate the same candidate
+// getMultipleAccountsInfo work.
+const sigScanResultCache = new Map(); // vaultB58 → { at, promise }
+const SIG_SCAN_CACHE_MS = Number(process.env.SIG_SCAN_CACHE_MS || 8000);
+
+function scanRequestsViaSignaturesCached(conn, program, vault) {
+  const key = vault.toBase58();
+  const cur = sigScanResultCache.get(key);
+  if (cur && Date.now() - cur.at < SIG_SCAN_CACHE_MS) return cur.promise;
+  const promise = scanRequestsViaSignatures(conn, program, vault);
+  sigScanResultCache.set(key, { at: Date.now(), promise });
+  promise.catch(() => {}).finally(() => {
+    const entry = sigScanResultCache.get(key);
+    if (entry?.promise === promise && Date.now() - entry.at >= SIG_SCAN_CACHE_MS) {
+      sigScanResultCache.delete(key);
+    }
+  });
+  return promise;
+}
+
 export async function scanRequestsViaSignatures(conn, program, vault, sigLimit = 100) {
   const st = sigScanState(vault);
   const sigs = await conn.getSignaturesForAddress(vault, { limit: sigLimit });
   const fresh = sigs.filter(s => !st.sigs.has(s.signature));
-  for (const s of fresh) st.sigs.add(s.signature);
 
   for (const s of fresh) {
     try {
@@ -125,12 +221,16 @@ export async function scanRequestsViaSignatures(conn, program, vault, sigLimit =
       for (const k of keys) st.candidates.add((k.pubkey ?? k).toBase58());
       const la = tx.meta?.loadedAddresses;
       if (la) for (const k of [...la.writable, ...la.readonly]) st.candidates.add(k.toBase58());
-    } catch (_) { /* tx fetch failed — skip, candidate may arrive via another tx */ }
+      // Mark seen only after the transaction was fetched and mined for account
+      // keys. Under RPC throttling a failed fetch must be retried on the next
+      // scan; marking it seen here permanently drops the request account.
+      st.sigs.add(s.signature);
+    } catch (_) { /* tx fetch failed — retry this signature on the next scan */ }
   }
 
   // Re-fetch every candidate each scan so status transitions are observed.
   const pks = [...st.candidates].map(b => new PublicKey(b));
-  const mints = [], burns = [];
+  const mints = [], burns = [], colps = [];
   for (let i = 0; i < pks.length; i += 100) {
     const infos = await conn.getMultipleAccountsInfo(pks.slice(i, i + 100));
     infos.forEach((info, j) => {
@@ -143,10 +243,90 @@ export async function scanRequestsViaSignatures(conn, program, vault, sigLimit =
       } else if (disc.equals(DISCRIMINATORS.burnRequest)) {
         const req = program.coder.accounts.decode('burnRequest', data);
         if (req.lpVault.equals(vault)) burns.push({ pubkey: pks[i + j], request: req });
+      } else if (disc.equals(DISCRIMINATORS.coLpRequest)) {
+        const req = program.coder.accounts.decode('coLpRequest', data);
+        if (req.vault.equals(vault)) colps.push({ pubkey: pks[i + j], request: req });
       }
     });
   }
-  return { mints, burns };
+  return { mints, burns, colps };
+}
+
+// Generic signature-indexed account scan. This is the browser recovery path
+// for RPCs where getProgramAccounts is unavailable. Anchor it at an address
+// that is guaranteed to appear in the target transactions: the user's wallet
+// for their requests, globalState for vault creation, or marketPool for co-LP.
+export async function scanAccountsViaSignatures(
+  conn,
+  program,
+  anchorAddress,
+  { sigLimit = 50, txConcurrency = 4 } = {}
+) {
+  const sigs = await conn.getSignaturesForAddress(anchorAddress, { limit: sigLimit });
+  const candidates = new Set();
+  const candidateTx = new Map();
+  const rows = { mints: [], burns: [], vaults: [], colpRequests: [], colpPositions: [] };
+
+  for (let i = 0; i < sigs.length; i += txConcurrency) {
+    const batch = sigs.slice(i, i + txConcurrency);
+    const txs = await Promise.all(batch.map(async (s) => ({
+      sig: s,
+      tx: await conn.getTransaction(s.signature, { maxSupportedTransactionVersion: 0 }).catch(() => null),
+    })));
+    for (const { sig, tx } of txs) {
+      if (!tx) continue;
+      const note = (k) => {
+        const b58 = (k.pubkey ?? k).toBase58();
+        candidates.add(b58);
+        // Signatures are newest-first. Overwriting while walking backwards leaves
+        // the oldest scanned touch — normally the creating transaction.
+        candidateTx.set(b58, { signature: sig.signature, blockTime: sig.blockTime || tx.blockTime || 0 });
+      };
+      const msg = tx.transaction.message;
+      const keys = msg.staticAccountKeys ?? msg.accountKeys ?? [];
+      for (const k of keys) note(k);
+      const la = tx.meta?.loadedAddresses;
+      if (la) for (const k of [...la.writable, ...la.readonly]) note(k);
+    }
+  }
+
+  const pks = [...candidates].map((b) => {
+    try { return new PublicKey(b); } catch { return null; }
+  }).filter(Boolean);
+  const seen = new Set();
+  const push = (kind, pubkey, account) => {
+    const key = kind + pubkey.toBase58();
+    if (seen.has(key)) return;
+    seen.add(key);
+    const meta = candidateTx.get(pubkey.toBase58()) || {};
+    rows[kind].push({ publicKey: pubkey, account, signature: meta.signature, blockTime: meta.blockTime || 0 });
+  };
+
+  for (let i = 0; i < pks.length; i += 100) {
+    const infos = await conn.getMultipleAccountsInfo(pks.slice(i, i + 100));
+    infos.forEach((info, j) => {
+      if (!info || !info.owner.equals(program.programId)) return;
+      const data = info.data;
+      const disc = Buffer.from(data.subarray(0, 8));
+      const pubkey = pks[i + j];
+      try {
+        if (disc.equals(DISCRIMINATORS.mintRequest)) push('mints', pubkey, program.coder.accounts.decode('mintRequest', data));
+        else if (disc.equals(DISCRIMINATORS.burnRequest)) push('burns', pubkey, program.coder.accounts.decode('burnRequest', data));
+        else if (disc.equals(DISCRIMINATORS.vault)) push('vaults', pubkey, program.coder.accounts.decode('vault', data));
+        else if (disc.equals(DISCRIMINATORS.coLpRequest)) push('colpRequests', pubkey, program.coder.accounts.decode('coLpRequest', data));
+        else if (disc.equals(DISCRIMINATORS.coLpPosition)) push('colpPositions', pubkey, program.coder.accounts.decode('coLpPosition', data));
+      } catch (_) { /* unrelated/corrupt candidate */ }
+    });
+  }
+  return rows;
+}
+
+export async function scanUserRequestsViaSignatures(conn, program, user, opts) {
+  const rows = await scanAccountsViaSignatures(conn, program, user, opts);
+  return {
+    mints: rows.mints.filter(({ account }) => account.initiator.equals(user)),
+    burns: rows.burns.filter(({ account }) => account.user.equals(user)),
+  };
 }
 
 /** Anchor enum → { pending: {} } → 'pending'. */

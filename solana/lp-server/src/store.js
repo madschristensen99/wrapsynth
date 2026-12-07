@@ -14,6 +14,9 @@ export class JsonStore {
     this.data = {};
     try {
       this.data = JSON.parse(fs.readFileSync(file, 'utf8'));
+      // Secret-bearing ledgers must not be world-readable. tmp+rename recreates
+      // the file on every flush, so enforce this both here and in flush().
+      try { fs.chmodSync(file, 0o600); } catch {}
     } catch {
       /* first run / corrupt file — start empty but keep a backup */
       if (fs.existsSync(file)) {
@@ -43,7 +46,8 @@ export class JsonStore {
     const dir = path.dirname(this.file);
     fs.mkdirSync(dir, { recursive: true });
     const tmp = this.file + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2));
+    fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2), { mode: 0o600 });
     fs.renameSync(tmp, this.file);
+    try { fs.chmodSync(this.file, 0o600); } catch {}
   }
 }

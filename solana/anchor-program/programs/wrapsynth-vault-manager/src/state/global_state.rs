@@ -31,8 +31,10 @@ pub struct GlobalState {
     /// Global nonce for request ID generation
     pub request_nonce: u64,
     pub bump: u8,
+    /// Non-zero pauses new mint initiation while keeping burns/exits/liquidations live
+    pub mint_paused: u8,
     /// Explicit padding so the struct is Pod-compatible (no implicit alignment padding)
-    pub _reserved: [u8; 7],
+    pub _reserved: [u8; 6],
 }
 
 impl GlobalState {

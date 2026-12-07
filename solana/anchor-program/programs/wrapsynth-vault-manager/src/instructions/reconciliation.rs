@@ -8,26 +8,45 @@ use anchor_lang::AccountDeserialize;
 
 /// Reconcile global_total_debt by summing actual debts from all provided vault PDAs.
 ///
-/// This replaces the EVM reconcileGlobalDebt loop.
-/// Vault PDAs are passed as remaining_accounts. Off-chain indexer (e.g. Helius)
-/// must supply ALL active vaults for the result to be accurate.
-///
-/// This instruction is non-destructive: it only updates global_total_debt.
-/// Anyone can call it.
+/// Restricted to `global_state.authority`. Every remaining account must be a
+/// unique, program-owned canonical `Vault` PDA so neither unauthorized callers
+/// nor spoofed/duplicate/omitted accounts can corrupt `global_total_debt` (which
+/// gates `bootstrap_debt_cap`).
 pub fn reconcile_global_debt(ctx: Context<ReconcileGlobalDebt>) -> Result<()> {
     let global = &mut ctx.accounts.global_state.load_mut()?;
+    require!(
+        ctx.accounts.authority.key() == global.authority,
+        WrapSynthError::OnlyDeployer
+    );
     let old_debt = global.global_total_debt;
+    require!(
+        old_debt == 0 || !ctx.remaining_accounts.is_empty(),
+        WrapSynthError::InvalidValue
+    );
 
     let mut computed_debt: u64 = 0;
-    for account_info in ctx.remaining_accounts.iter() {
-        // Deserialize each remaining account as a Vault via raw borsh (avoids lifetime issues).
-        let data = account_info.try_borrow_data()?;
-        // Skip 8-byte anchor discriminator
-        if data.len() < 8 {
-            continue;
+    for (idx, account_info) in ctx.remaining_accounts.iter().enumerate() {
+        for prev in &ctx.remaining_accounts[..idx] {
+            require!(
+                prev.key() != account_info.key(),
+                WrapSynthError::InvalidValue
+            );
         }
+        require!(
+            account_info.owner == &crate::ID,
+            WrapSynthError::VaultDoesNotExist
+        );
+        let data = account_info.try_borrow_data()?;
         let vault = Vault::try_deserialize(&mut &data[..])
             .map_err(|_| WrapSynthError::VaultDoesNotExist)?;
+        let (expected_pda, expected_bump) = Pubkey::find_program_address(
+            &[VAULT_SEED, vault.lp_address.as_ref()],
+            &crate::ID,
+        );
+        require!(
+            account_info.key() == expected_pda && vault.bump == expected_bump,
+            WrapSynthError::VaultDoesNotExist
+        );
 
         let actual = get_actual_debt(vault.normalized_debt, global.global_debt_index);
         computed_debt = computed_debt

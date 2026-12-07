@@ -27,6 +27,11 @@ import * as moneroWallet from '../moneroWallet.js';
 import { cfg } from './config.js';
 
 const ACTIVE = new Set(['pending', 'keyProvided', 'ready', 'secretRevealed']);
+// Terminal mints are scanned too: completed does not imply swept. The user can
+// reveal+finalize atomically (or simply finalize before the next poll), so the
+// LP must recover sweeps from terminal account state exactly like the EVM
+// startupSweepFinalizedMints path does from MintFinalized events.
+const SCAN = new Set([...ACTIVE, 'completed']);
 const DONE = new Set(['completed', 'cancelled', 'keyCancelled', 'expiredReady']);
 const CU = (u) => ComputeBudgetProgram.setComputeUnitLimit({ units: u });
 
@@ -46,7 +51,7 @@ export class MintPipeline {
 
   async tick() {
     const reqs = await this.client.fetchRetry(() =>
-      this.client.scanMintRequests(this.vault, ACTIVE)
+      this.client.scanMintRequests(this.vault, SCAN)
     );
     for (const { pubkey, request } of reqs) this.maybeProcess(pubkey, request);
     // prune finished entries from tracked
@@ -77,7 +82,22 @@ export class MintPipeline {
     meta.recipient = req.recipient.toBase58();
     meta.initiator = req.initiator.toBase58();
     meta.timeout = Number(req.timeout.toString());
+    meta.pda = pda.toBase58();
+    meta.lastSeenAt = Date.now();
     this.tracked.set(id, meta);
+
+    // Persistent lifecycle ledger. Writes only occur on transitions/new requests —
+    // the JSON store is also the crash-recovery record for secrets and sweeps.
+    const prior = this.store.get(id);
+    if (!prior || prior.status !== status || prior.pda !== meta.pda) {
+      this.store.set(id, {
+        status,
+        pda: meta.pda,
+        lastSeenAt: meta.lastSeenAt,
+        xmrAmount: meta.xmrAmount,
+        wsxmrAmount: meta.wsxmrAmount,
+      });
+    }
 
     switch (status) {
       case 'pending':
@@ -89,6 +109,8 @@ export class MintPipeline {
         return;
       case 'secretRevealed':
         return this.finalizeAndSweep(id, pda, req, meta);
+      case 'completed':
+        return this.recoverCompleted(id, pda, req, meta);
       default:
         return;
     }
@@ -206,13 +228,14 @@ export class MintPipeline {
       this.log(`[mint ${id.slice(0, 8)}] scanning for ${expected} XMR atomic → ${depositAddress}`);
       try {
         const height = await moneroWallet.getDaemonHeight().catch(() => 0);
-        const restoreHeight = Math.max(0, height - 1000);
+        const restoreHeight = Math.max(0, height - cfg.depositRestoreBlocks);
         const depositTx = await moneroWallet.pollForDeposit(expected, {
           depositAddress,
           viewKeyHex: entry.lpSecret.replace(/^0x/, ''),
           restoreHeight,
           toleranceBps: cfg.depositToleranceBps,
           intervalMs: cfg.depositPollIntervalMs,
+          daemonScanIntervalMs: cfg.daemonScanIntervalMs,
           maxWaitMs: cfg.depositMaxWaitMs,
           shouldAbort: async () => {
             const r = await this.refreshReq(pda).catch(() => null);
@@ -257,7 +280,6 @@ export class MintPipeline {
 
   // ── Stage 3: finalize_mint + sweep the Monero deposit ──────────────────
   async finalizeAndSweep(id, pda, req, meta) {
-    const entry = this.store.get(id);
     const lp = this.client.payer;
 
     const recipientWsxmrAta = getAssociatedTokenAddressSync(
@@ -285,7 +307,7 @@ export class MintPipeline {
       }
     }
 
-    const cur = await this.refreshReq(pda);
+    let cur = await this.refreshReq(pda);
     if (accounts.statusName(cur.status) === 'secretRevealed') {
       await this.client.rpcIx(
         this.client.program.methods.finalizeMint()
@@ -308,20 +330,74 @@ export class MintPipeline {
         []
       );
       this.log(`[mint ${id.slice(0, 8)}] finalize_mint confirmed`);
+      cur = await this.refreshReq(pda);
     }
 
-    // Sweep the locked Monero deposit: user_secret + lp_secret → combined spend.
-    if (!entry?.lpSecret || !cfg.lpMoneroAddress) {
-      this.log(`[mint ${id.slice(0, 8)}] finalized — sweep skipped (${!entry?.lpSecret ? 'no lpSecret' : 'LP_MONERO_ADDRESS unset'})`);
+    await this.sweepIfNeeded(id, pda, cur, meta);
+    meta.finalStatus = accounts.statusName(cur.status);
+  }
+
+  // ── Terminal recovery: completed mint ≠ swept XMR ─────────────────────────
+  // This path is required even if the frontend uses separate reveal/finalize
+  // transactions: the LP may miss the short-lived secretRevealed state, and a
+  // restart must be able to reconstruct everything from chain + persistent
+  // secrets. It is the Solana equivalent of EVM startupSweepFinalizedMints.
+  async recoverCompleted(id, pda, req, meta) {
+    const entry = this.store.get(id);
+    if (entry?.swept || entry?.sweepStatus === 'swept') {
       meta.finalStatus = 'completed';
       return;
     }
-    const revealed = Buffer.from(req.revealedSecret);
-    if (revealed.equals(Buffer.alloc(32))) {
-      // re-fetch — revealed_secret may have landed after our last read
-      const r2 = await this.refreshReq(pda);
-      revealed.copy(Buffer.from(r2.revealedSecret));
+    await this.sweepIfNeeded(id, pda, req, meta, { terminal: true });
+    meta.finalStatus = 'completed';
+  }
+
+  async sweepIfNeeded(id, pda, req, meta, { terminal = false } = {}) {
+    const entry = this.store.get(id);
+    if (entry?.swept || entry?.sweepStatus === 'swept') return;
+
+    const now = Date.now();
+    if (terminal && entry?.sweepNextAttemptAt && entry.sweepNextAttemptAt > now) return;
+
+    if (!entry?.lpSecret || !cfg.lpMoneroAddress) {
+      const reason = !entry?.lpSecret ? 'no persisted lpSecret' : 'LP_MONERO_ADDRESS unset';
+      if (!entry?.sweepManualLogged) {
+        this.log(`[mint ${id.slice(0, 8)}] completed — sweep requires manual recovery (${reason})`);
+        this.store.set(id, {
+          sweepStatus: 'manual-required',
+          sweepError: reason,
+          sweepManualLogged: true,
+        });
+      }
+      meta.autoProcessError = 'sweep-manual-required: ' + reason;
+      return;
     }
+
+    let latest = req;
+    let revealed = Buffer.from(latest.revealedSecret || []);
+    if (revealed.length !== 32 || revealed.equals(Buffer.alloc(32))) {
+      latest = await this.refreshReq(pda);
+      revealed = Buffer.from(latest.revealedSecret || []);
+    }
+    if (revealed.length !== 32 || revealed.equals(Buffer.alloc(32))) {
+      // A completed mint should always carry the user secret in storage. Keep
+      // this as an explicit abnormal state rather than silently dropping it.
+      this.store.set(id, {
+        sweepStatus: 'missing-user-secret',
+        sweepError: 'completed mint has no revealed_secret in account storage',
+      });
+      this.log(`[mint ${id.slice(0, 8)}] completed but revealed_secret is missing — manual inspection required`);
+      return;
+    }
+
+    const attempts = Number(entry?.sweepAttempts || 0);
+    this.store.set(id, {
+      sweepStatus: 'attempting',
+      sweepLastAttemptAt: now,
+      sweepAttempts: attempts + 1,
+      sweepError: null,
+    });
+
     try {
       const res = await moneroWallet.sweepMintDeposit({
         userSecretHex: leToBeHex(revealed),
@@ -331,13 +407,39 @@ export class MintPipeline {
         depositHeight: entry.depositHeight || 0,
         viewKeyLeHex: entry.lpSecret.replace(/^0x/, ''),
       });
-      this.log(`[mint ${id.slice(0, 8)}] sweep: ${res.swept ? `swept ${res.amount}` : 'nothing found'} txs=${res.txHashes.length}`);
-      this.store.set(id, { swept: res.swept, sweepTxs: res.txHashes });
+      if (res.swept) {
+        this.store.set(id, {
+          swept: true,
+          sweepStatus: 'swept',
+          sweepTxs: res.txHashes,
+          sweptAt: Date.now(),
+          sweepAmount: res.amount?.toString?.() ?? String(res.amount ?? ''),
+          sweepError: null,
+          sweepNextAttemptAt: null,
+        });
+        this.log(`[mint ${id.slice(0, 8)}] sweep complete: ${res.amount} atomic, txs=${res.txHashes.length}`);
+      } else {
+        const backoff = Math.min(cfg.sweepRetryMaxMs, cfg.sweepRetryBaseMs * (2 ** Math.min(attempts, 8)));
+        this.store.set(id, {
+          swept: false,
+          sweepStatus: 'retrying',
+          sweepTxs: res.txHashes || [],
+          sweepLastBalance: res.balance?.toString?.() ?? String(res.balance ?? ''),
+          sweepNextAttemptAt: Date.now() + backoff,
+          sweepError: 'no unlocked deposit output found yet',
+        });
+        this.log(`[mint ${id.slice(0, 8)}] sweep not ready/found — retry in ${Math.round(backoff / 1000)}s`);
+      }
     } catch (e) {
-      this.log(`[mint ${id.slice(0, 8)}] sweep failed: ${e.message} — secret persisted, can retry`);
-      meta.autoProcessError = 'sweep: ' + e.message;
-      return;
+      const backoff = Math.min(cfg.sweepRetryMaxMs, cfg.sweepRetryBaseMs * (2 ** Math.min(attempts, 8)));
+      this.store.set(id, {
+        swept: false,
+        sweepStatus: 'failed',
+        sweepError: e.message ?? String(e),
+        sweepNextAttemptAt: Date.now() + backoff,
+      });
+      meta.autoProcessError = 'sweep: ' + (e.message ?? e);
+      this.log(`[mint ${id.slice(0, 8)}] sweep failed: ${e.message ?? e} — retry in ${Math.round(backoff / 1000)}s`);
     }
-    meta.finalStatus = 'completed';
   }
 }

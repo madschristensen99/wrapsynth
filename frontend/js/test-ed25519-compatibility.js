@@ -11,7 +11,9 @@ const ED25519_L = 2n**252n + 27742317777372353535851937790883648493n;
  * Shared test vector — MUST match wrapsynth-vault-manager::utils::ed25519_verify.
  * If this diverges from the Rust test, the JS side cannot verify on-chain commitments.
  */
-const TEST_VECTOR_SECRET_HEX = '0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef';
+// Canonical little-endian scalar (< L). The on-chain Solana syscall rejects
+// non-canonical scalar encodings even when they reduce to the same point mod L.
+const TEST_VECTOR_SECRET_HEX = '0x1c9de4621f40cc1e5aa0cb8e63019ccb1134567890abcdef1234567890abcd0f';
 const TEST_VECTOR_COMMITMENT   = '0xda3db2d5b61d1ca3b11f21e747b2e5c63b276604a7e3e1cf987b70411864c878';
 
 /**

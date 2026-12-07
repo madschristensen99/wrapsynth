@@ -6,7 +6,7 @@ resolution = true
 skip-lint = false
 
 [programs.localnet]
-wrapsynth_vault_manager = "8avpPRoygFnvfxxXbSXvhhDxjVkybwzncuYk7o3cT7Em"
+wrapsynth_vault_manager = "38jbcSgBENeQ9xV2oqVVPYue6wdgpTBprAhJ3oUjpczZ"
 
 [registry]
 url = "https://api.apr.dev"

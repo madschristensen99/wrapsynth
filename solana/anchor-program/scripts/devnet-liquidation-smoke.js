@@ -130,23 +130,100 @@ async function main() {
   if (BigInt(before.normalizedDebt.toString()) === 0n)
     throw new Error("vault has no debt; run devnet-smoke first");
 
+  // The smoke vault is intentionally very over-collateralized at its normal
+  // static terms. For this bounded challenge-path proof, temporarily raise the
+  // vault's own declared terms far enough that the same vault is honestly
+  // under-covered, then restore the original terms after the grace cancel. This
+  // exercises the production kick path rather than using test-only program code.
+  const poolBefore = await program.account.marketPool.fetch(marketPool);
+  const globalBefore = await program.account.globalState.fetch(globalState);
+  const WSXMR_DECIMALS = 100_000_000n;
+  const DEBT_INDEX_PRECISION = 1_000_000_000_000_000_000n;
+  const BPS_DENOMINATOR = 10_000n;
+  const DEPLOYED_HAIRCUT_BPS = 7_000n;
+  const bi = (x) => BigInt(x.toString());
+  const actualDebt =
+    (bi(before.normalizedDebt) * bi(globalBefore.globalDebtIndex)) /
+    DEBT_INDEX_PRECISION;
+  const obligations = actualDebt + bi(before.pendingDebt);
+  const principalReserve =
+    bi(poolBefore.collateralReserve) - bi(poolBefore.collateralFeesUnclaimed || 0);
+  const currentCollateralLeg =
+    bi(poolBefore.totalShares) === 0n
+      ? 0n
+      : (principalReserve * bi(before.coLpShares)) / bi(poolBefore.totalShares);
+  const conservativeLeg =
+    currentCollateralLeg < bi(before.deployedCollateral)
+      ? currentCollateralLeg
+      : bi(before.deployedCollateral);
+  const deployedBacking = (conservativeLeg * DEPLOYED_HAIRCUT_BPS) / BPS_DENOMINATOR;
+  const freeCollateral = bi(before.collateralAmount) - bi(before.lockedCollateral);
+  const backingBefore = freeCollateral + deployedBacking;
+  if (obligations === 0n) throw new Error("vault has no actual debt");
+
+  // Target a meaningful but recoverable shortfall: required backing is about
+  // 250 collateral units above current backing. Exact integer requirements are
+  // recomputed after selecting the threshold, then the LP deposits the precise
+  // amount needed to become covered again in grace.
+  const targetShortfall = 250n * COLLATERAL_UNIT;
+  const challengeThreshold =
+    ((backingBefore + targetShortfall) * WSXMR_DECIMALS) / obligations + 1n;
+  const originalThreshold = bi(before.thresholdLamportsPerWsxmr);
+  evidence.checks.challengeSetup = {
+    originalThreshold: originalThreshold.toString(),
+    challengeThreshold: challengeThreshold.toString(),
+    backingBefore: backingBefore.toString(),
+    obligations: obligations.toString(),
+  };
   await tx(
-    "kick",
-    program.methods.kick().accounts({
-      kicker: kicker.publicKey,
-      vault,
-      auction,
-      collateralMint,
-      kickerCollateralAta: collAta(kicker.publicKey),
-      bondEscrow,
-      globalState,
-      marketPool,
-      collateralTokenProgram: TOKEN_PROGRAM_ID,
-      systemProgram: SystemProgram.programId,
-    }),
-    [kicker],
-    kicker
+    "raise_threshold_for_challenge",
+    program.methods
+      .setThreshold(new BN(challengeThreshold.toString()))
+      .accounts({ lp: lp.publicKey, vault }),
+    [lp],
+    lp
   );
+  const requiredAtChallenge = (obligations * challengeThreshold) / WSXMR_DECIMALS;
+  if (requiredAtChallenge <= backingBefore)
+    throw new Error("challenge threshold did not make vault under-covered");
+  const recoveryDeposit = requiredAtChallenge - backingBefore + 1n;
+  evidence.checks.challengeSetup.requiredAtChallenge = requiredAtChallenge.toString();
+  evidence.checks.challengeSetup.recoveryDeposit = recoveryDeposit.toString();
+
+  try {
+    await tx(
+      "kick",
+      program.methods.kick().accounts({
+        kicker: kicker.publicKey,
+        vault,
+        auction,
+        collateralMint,
+        kickerCollateralAta: collAta(kicker.publicKey),
+        bondEscrow,
+        globalState,
+        marketPool,
+        collateralTokenProgram: TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      }),
+      [kicker],
+      kicker
+    );
+  } catch (e) {
+    // If kick never activated (for example because this vault is still in the
+    // production cooldown from a prior proof), do not leave the smoke vault
+    // pinned at the artificially high challenge terms.
+    await tx(
+      "restore_threshold_after_failed_kick",
+      program.methods
+        .setThreshold(new BN(originalThreshold.toString()))
+        .accounts({ lp: lp.publicKey, vault }),
+      [lp],
+      lp
+    ).catch((restoreErr) => {
+      console.error("threshold restore after failed kick also failed:", restoreErr.message);
+    });
+    throw e;
+  }
 
   const kicked = await program.account.vault.fetch(vault);
   const auctionAfterKick = await program.account.auction.fetch(auction);
@@ -161,7 +238,7 @@ async function main() {
   // becomes vault equity rather than being returned to the kicker.
   await tx(
     "grace_deposit_cancels_kick",
-    program.methods.depositCollateral(new BN("1")).accounts({
+    program.methods.depositCollateral(new BN(recoveryDeposit.toString())).accounts({
       lp: lp.publicKey,
       vault,
       globalState,
@@ -189,12 +266,21 @@ async function main() {
     vault: vault.toBase58(),
     debt: after.normalizedDebt.toString(),
     collateralAmount: after.collateralAmount.toString(),
-    note: "bond plus one-unit deposit should be credited to vault collateral when cancellation succeeds",
+    note: "bond plus recovery deposit should be credited to vault collateral when cancellation succeeds",
   };
   if (after.kickActive || auctionAfterCancel.active)
     throw new Error("kick was not cancelled in grace");
   if (collateralDelta < BigInt(auctionAfterKick.bond.toString()))
     throw new Error("bond was not paid into vault equity");
+
+  await tx(
+    "restore_threshold",
+    program.methods
+      .setThreshold(new BN(originalThreshold.toString()))
+      .accounts({ lp: lp.publicKey, vault }),
+    [lp],
+    lp
+  );
 
   evidence.completedAt = new Date().toISOString();
   const out = path.join(L.KEY_DIR, "devnet-liquidation-evidence.json");

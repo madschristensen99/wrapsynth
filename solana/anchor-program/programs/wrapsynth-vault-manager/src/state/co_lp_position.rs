@@ -2,8 +2,8 @@ use anchor_lang::prelude::*;
 
 /// A full-range co-market-making position in the protocol-owned wsXMR/collateral
 /// pool. The LP vault supplies the collateral leg and the user supplies the
-/// wsXMR leg. Shares are jointly owned; unwind proceeds in each token split
-/// 50/50, with the vault's wsXMR half burned against debt first.
+/// wsXMR leg. Principal unwinds along asset legs — collateral to the vault,
+/// wsXMR to the user — while accrued trading fees in both tokens split 50/50.
 #[account]
 pub struct CoLPPosition {
     /// LP vault that supplied the collateral leg
@@ -23,8 +23,15 @@ pub struct CoLPPosition {
     /// True while the position is open. The account is retained for indexing/audit.
     pub active: bool,
     pub bump: u8,
+    /// Risk-weighted external liquidity credit attributable to this position.
+    /// Zero for LP self-opens; discounted for user-requested positions.
+    pub oracle_credit: u128,
+    /// Market collateral fee index checkpoint at position open.
+    pub collateral_fee_index_checkpoint: u128,
+    /// Market wsXMR fee index checkpoint at position open.
+    pub wsxmr_fee_index_checkpoint: u128,
 }
 
 impl CoLPPosition {
-    pub const LEN: usize = 8 + 32 + 32 + 8 + 8 + 16 + 8 + 8 + 1 + 1 + 32;
+    pub const LEN: usize = 8 + 32 + 32 + 8 + 8 + 16 + 8 + 8 + 1 + 1 + 16 + 16 + 16;
 }

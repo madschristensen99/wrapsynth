@@ -15,6 +15,7 @@
 //   every N ticks → reconcile_global_debt (authority only — skipped if our
 //     signer isn't the protocol authority)
 
+import anchor from '@coral-xyz/anchor';
 import { SystemProgram, ComputeBudgetProgram, Transaction } from '@solana/web3.js';
 import {
   TOKEN_PROGRAM_ID,
@@ -36,6 +37,7 @@ export class Cranks {
     this.mintStore = mintStore;
     this.log = log;
     this.tickCount = 0;
+    this.missingSecretWarned = new Set();
   }
 
   wsxmrAta = (owner) =>
@@ -62,7 +64,10 @@ export class Cranks {
     const mints = await this.client.fetchRetry(() =>
       this.client.scanMintRequests(this.vault,
         new Set(['pending', 'keyProvided', 'ready', 'secretRevealed', 'keyCancelled', 'expiredReady']))
-    );
+    ).catch((e) => {
+      this.log(`[crank] mint scan failed: ${e.message}`);
+      return [];
+    });
     for (const { pubkey, request: req } of mints) {
       const id = hex(req.requestId).slice(0, 8);
       const status = accounts.statusName(req.status);
@@ -70,8 +75,23 @@ export class Cranks {
       try {
         if (['pending', 'keyProvided', 'ready', 'secretRevealed'].includes(status) && now >= timeout) {
           await this.cancelMint(id, pubkey, req);
-        } else if (status === 'keyCancelled') {
-          await this.abandonKeyed(id, pubkey);
+        } else if (status === 'keyCancelled' && now < timeout) {
+          await this.abandonKeyed(id, pubkey, req);
+        } else if (status === 'keyCancelled' && now >= timeout) {
+          await this.client.rpcIx(
+            this.client.program.methods.reclaimParkedDeposit().accounts({
+              caller: this.client.payer.publicKey,
+              vault: this.vault,
+              globalState: this.client.globalState,
+              mintRequest: pubkey,
+              initiatorReturns: this.client.pendingReturns(req.initiator),
+              ...this.client.collateralAccounts(this.vault),
+              tokenProgram: TOKEN_2022_PROGRAM_ID,
+              systemProgram: SystemProgram.programId,
+            }),
+            []
+          );
+          this.log(`[crank] reclaimed parked deposit for expired key-cancelled mint ${id}`);
         } else if (status === 'expiredReady' && now >= timeout) {
           await this.client.rpcIx(
             this.client.program.methods.sweepUnclaimedExpiredMint().accounts({
@@ -93,17 +113,22 @@ export class Cranks {
       }
     }
 
-    // ── Burn deadline: committed past deadline → force settle ──────────────
+    // ── Burn settlement: committed with revealed secret → settle_burn ──────
     const burns = await this.client.fetchRetry(() =>
       this.client.scanBurnRequests(this.vault, new Set(['committed']))
-    );
+    ).catch((e) => {
+      this.log(`[crank] burn scan failed: ${e.message}`);
+      return [];
+    });
     for (const { pubkey, request: req } of burns) {
       const id = hex(req.requestId).slice(0, 8);
-      if (Number(req.deadline.toString()) > now) continue;
+      const hasSecret = Buffer.from(req.revealedSecret).some((b) => b !== 0);
+      if (!hasSecret) continue;
       try {
         await this.client.rpcIx(
-          this.client.program.methods.forceSettleBurn().accounts({
+          this.client.program.methods.settleBurn().accounts({
             caller: this.client.payer.publicKey,
+            vaultLp: this.client.payer.publicKey,
             vault: this.vault,
             globalState: this.client.globalState,
             burnRequest: pubkey,
@@ -114,9 +139,9 @@ export class Cranks {
           }),
           []
         );
-        this.log(`[crank] force-settled committed burn ${id}`);
+        this.log(`[crank] settled revealed burn ${id}`);
       } catch (e) {
-        this.log(`[crank] force_settle ${id} failed: ${e.message}`);
+        this.log(`[crank] settle_burn ${id} failed: ${e.message}`);
       }
     }
 
@@ -156,7 +181,7 @@ export class Cranks {
           const exact = (w * cr + wr - 1n) / wr;
           const pos = this.client.coLpPositionPda(this.vault, req.user, BigInt(req.positionNonce.toString()));
           await this.client.rpcIx(
-            this.client.program.methods.fulfillCoLp(exact.toString()).preInstructions([CU(400_000)]).accounts({
+            this.client.program.methods.fulfillCoLp(new anchor.BN(exact.toString())).preInstructions([CU(400_000)]).accounts({
               lp: this.client.payer.publicKey,
               vault: this.vault,
               globalState: this.client.globalState,
@@ -190,14 +215,25 @@ export class Cranks {
         const gs = await this.client.fetchRetry(() =>
           this.client.program.account.globalState.fetch(this.client.globalState));
         if (gs.authority.equals(this.client.payer.publicKey)) {
+          const vaults = await this.client.fetchRetry(() =>
+            this.client.program.account.vault.all());
           await this.client.rpcIx(
-            this.client.program.methods.reconcileGlobalDebt().accounts({
-              authority: this.client.payer.publicKey,
-              globalState: this.client.globalState,
-            }),
+            this.client.program.methods
+              .reconcileGlobalDebt()
+              .accounts({
+                authority: this.client.payer.publicKey,
+                globalState: this.client.globalState,
+              })
+              .remainingAccounts(
+                vaults.map((v) => ({
+                  pubkey: v.publicKey,
+                  isWritable: false,
+                  isSigner: false,
+                }))
+              ),
             []
           );
-          this.log('[crank] reconcile_global_debt ok');
+          this.log(`[crank] reconcile_global_debt ok (${vaults.length} vaults)`);
         }
       } catch (e) {
         this.log(`[crank] reconcile failed: ${e.message}`);
@@ -244,11 +280,29 @@ export class Cranks {
     }
   }
 
-  async abandonKeyed(id, pda) {
-    const full = Object.keys(this.mintStore.data).find((k) => k.startsWith(id));
+  async abandonKeyed(id, pda, req = null) {
+    const requestIdHex = req ? hex(req.requestId) : null;
+    const full = (requestIdHex && this.mintStore.get(requestIdHex) && requestIdHex)
+      || Object.keys(this.mintStore.data).find((k) => k.startsWith(id));
     const entry = full && this.mintStore.get(full);
     if (!entry?.lpSecret) {
-      this.log(`[crank] mint ${id} keyCancelled but no lpSecret persisted — cannot abandon`);
+      // This is terminal for the automated path: without the LP secret we can
+      // never publish it or claim the parked deposit. Persist the manual state so
+      // restarts do not keep rediscovering it as a new warning.
+      const key = full || requestIdHex || id;
+      const prior = this.mintStore.get(key) || {};
+      if (!prior.manualRecoveryRequired) {
+        this.mintStore.set(key, {
+          requestId: key,
+          lastKnownStatus: 'keyCancelled',
+          manualRecoveryRequired: true,
+          manualRecoveryReason: 'keyCancelled mint predates persistent LP secret storage',
+        });
+      }
+      if (!prior.manualRecoveryRequired && !this.missingSecretWarned.has(id)) {
+        this.log(`[crank] mint ${id} keyCancelled but no lpSecret persisted — marked manual-recovery-required`);
+        this.missingSecretWarned.add(id);
+      }
       return;
     }
     const lpSecret = Buffer.from(entry.lpSecret.replace(/^0x/, ''), 'hex');

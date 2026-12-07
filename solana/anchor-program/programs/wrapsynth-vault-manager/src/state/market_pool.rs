@@ -44,9 +44,9 @@ pub struct MarketPool {
     pub total_shares: u128,
 
     /// Current open co-LP shares. Included in total_shares; tracked separately
-    /// for transparency/concentration checks.
+    /// for transparency/concentration checks. Despite the legacy name this is
+    /// all position shares, including user-requested positions.
     pub protocol_colp_shares: u128,
-
     /// Pool creation timestamp; risk windows are unavailable before they have fully elapsed.
     pub created_at: i64,
     /// Last timestamp through which risk buckets have been accrued.
@@ -66,18 +66,47 @@ pub struct MarketPool {
     /// at least the long window plus boundary slack.
     pub buckets: [RiskBucket; RISK_BUCKET_COUNT],
     pub bump: u8,
+    /// Risk-weighted external liquidity credit. Direct LP self-opens contribute
+    /// zero; user-requested positions contribute only a discount of their shares
+    /// because the vault still supplies the collateral leg.
+    pub external_colp_credit: u128,
+    /// Deployment-governed hard cap on total wsXMR debt while the endogenous
+    /// oracle is inactive. Zero means static-fallback minting is disabled.
+    pub bootstrap_debt_cap: u64,
+    /// Per-vault wsXMR debt cap while the endogenous oracle is inactive.
+    pub bootstrap_vault_debt_cap: u64,
+    /// Global wsXMR-denominated mint exposure reserved by unresolved requests.
+    /// This prevents parallel pending mints from racing around the bootstrap cap.
+    pub pending_mint_debt: u64,
+    /// Cumulative collateral-input trading fees per pool share, scaled by
+    /// FEE_INDEX_PRECISION. Positions checkpoint this index at open so fees
+    /// can be split 50/50 independently of asset-leg principal.
+    pub collateral_fee_index: u128,
+    /// Cumulative wsXMR-input trading fees per pool share, scaled by
+    /// FEE_INDEX_PRECISION.
+    pub wsxmr_fee_index: u128,
+    /// Exact collateral-input fees not yet removed by a co-LP unwind. This is a
+    /// deliberately conservative backing ledger: index/rounding dust can leave
+    /// it slightly high, but it must never overstate principal backing.
+    pub collateral_fees_unclaimed: u64,
+    /// Exact wsXMR-input fees not yet removed by a co-LP unwind.
+    pub wsxmr_fees_unclaimed: u64,
 }
 
 impl MarketPool {
+    // Exact serialized v2 size. Mainnet is a fresh deployment; devnet markets
+    // are intentionally reinitialized rather than migrated through slack math.
     pub const LEN: usize = 8
-        + 32 * 5
-        + 8 * 2
-        + 16 * 2
-        + 8 * 3
-        + 4 * 3
-        + 16
-        + 8
+        + 32 * 5       // mints/vaults/escrow keys
+        + 8 * 2        // token reserves
+        + 16 * 3       // total/protocol/external shares/credit
+        + 8 * 3        // created_at/last_update/bucket_width
+        + 4 * 3        // TWAP windows
+        + 16           // min_liquidity
+        + 8            // min_depth_value
         + RiskBucket::LEN * RISK_BUCKET_COUNT
-        + 1
-        + 64; // alignment/future-proofing slack
+        + 1            // bump
+        + 8 * 3        // bootstrap caps + pending mint debt
+        + 16 * 2       // collateral/wsXMR cumulative fee indices
+        + 8 * 2; // unclaimed input-fee backing ledgers
 }

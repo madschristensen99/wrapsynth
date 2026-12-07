@@ -43,7 +43,8 @@ const ED25519_BASE_COMPRESSED: [u8; 32] = [
 fn basepoint_compress(secret: &[u8; 32]) -> Option<[u8; 32]> {
     use anchor_lang::solana_program::syscalls::sol_curve_multiscalar_mul;
     const CURVE25519_EDWARDS: u64 = 0;
-    // The syscall reduces the scalar internally — raw secret bytes are fine.
+    // `sol_curve_multiscalar_mul` enforces canonical scalar encoding (< L) via
+    // `Scalar::from_canonical_bytes`; non-canonical scalars return rc != 0.
     let mut out = [0u8; 32];
     let rc = unsafe {
         sol_curve_multiscalar_mul(
@@ -63,21 +64,25 @@ fn basepoint_compress(secret: &[u8; 32]) -> Option<[u8; 32]> {
 
 #[cfg(not(target_os = "solana"))]
 fn basepoint_compress(secret: &[u8; 32]) -> Option<[u8; 32]> {
-    let scalar = Scalar::from_bytes_mod_order(*secret);
-    let point: EdwardsPoint = ED25519_BASEPOINT_POINT * scalar;
+    let scalar: Option<Scalar> = Scalar::from_canonical_bytes(*secret).into();
+    let point: EdwardsPoint = ED25519_BASEPOINT_POINT * scalar?;
     Some(point.compress().to_bytes())
 }
 
-/// Known-answer test vector — fixed secret → expected commitment.
-/// Both the on-chain verifier and the LP-server / off-chain generators must
-/// assert this identical mapping so the two sides cannot silently drift.
-///
-/// Secret: 0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef
-/// Commitment (keccak256(compress(secret·G))):
-///   0x59fbe6d1dd510c9a71d025b42ba7a8b5f8a85b94f3f5d6c7e8f9a0b1c2d3e4f5
+/// Known-answer test vector — canonical scalar (< L) reduced from
+/// `0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef` (LE mod L)
+/// so both the host `from_canonical_bytes` path and the on-chain
+/// `sol_curve_multiscalar_mul` syscall accept the exact same 32-byte secret and
+/// produce `TEST_VECTOR_COMMITMENT`.
+pub const TEST_VECTOR_SECRET_UNREDUCED: [u8; 32] = [
+    0x12, 0x34, 0x56, 0x78, 0x90, 0xab, 0xcd, 0xef, 0x12, 0x34, 0x56, 0x78, 0x90, 0xab, 0xcd, 0xef,
+    0x12, 0x34, 0x56, 0x78, 0x90, 0xab, 0xcd, 0xef, 0x12, 0x34, 0x56, 0x78, 0x90, 0xab, 0xcd, 0xef,
+];
+
+/// Canonical mod-L reduction of `TEST_VECTOR_SECRET_UNREDUCED` (little-endian, < L).
 pub const TEST_VECTOR_SECRET: [u8; 32] = [
-    0x12, 0x34, 0x56, 0x78, 0x90, 0xab, 0xcd, 0xef, 0x12, 0x34, 0x56, 0x78, 0x90, 0xab, 0xcd, 0xef,
-    0x12, 0x34, 0x56, 0x78, 0x90, 0xab, 0xcd, 0xef, 0x12, 0x34, 0x56, 0x78, 0x90, 0xab, 0xcd, 0xef,
+    0x1c, 0x9d, 0xe4, 0x62, 0x1f, 0x40, 0xcc, 0x1e, 0x5a, 0xa0, 0xcb, 0x8e, 0x63, 0x01, 0x9c, 0xcb,
+    0x11, 0x34, 0x56, 0x78, 0x90, 0xab, 0xcd, 0xef, 0x12, 0x34, 0x56, 0x78, 0x90, 0xab, 0xcd, 0x0f,
 ];
 
 /// Commitment generated from TEST_VECTOR_SECRET using the dalek compressed scheme.
@@ -140,7 +145,18 @@ mod tests {
 
     #[test]
     fn verify_wrong_secret_fails() {
-        let wrong = [0xffu8; 32];
+        let wrong = [0x01u8; 32];
         assert!(!mul_verify(&wrong, &TEST_VECTOR_COMMITMENT));
+    }
+
+    #[test]
+    fn reject_non_canonical_scalar_matching_sbf_syscall() {
+        assert_eq!(
+            Scalar::from_bytes_mod_order(TEST_VECTOR_SECRET_UNREDUCED).to_bytes(),
+            TEST_VECTOR_SECRET
+        );
+        assert!(basepoint_compress(&TEST_VECTOR_SECRET_UNREDUCED).is_none());
+        assert!(!mul_verify(&TEST_VECTOR_SECRET_UNREDUCED, &TEST_VECTOR_COMMITMENT));
+        assert!(basepoint_compress(&[0xffu8; 32]).is_none());
     }
 }

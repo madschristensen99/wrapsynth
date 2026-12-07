@@ -15,9 +15,9 @@ import BN from 'bn.js';
 import * as ed from '@noble/ed25519';
 import { keccak_256 } from '@noble/hashes/sha3';
 import {
-  cfg, conn, program, attachWallet, walletTx, confirm, fetchRetry,
+  cfg, conn, program, attachWallet, walletTx, sendWalletTransaction, confirm, fetchRetry,
   vaultPda, pendingReturns, collateralAccounts, nextNonce,
-  listVaults, pdas, accounts, secrets,
+  listVaults, scanMintsForUser, scanBurnsForUser, pdas, accounts, secrets,
 } from './browserClient.js';
 
 const $ = (id) => document.getElementById(id);
@@ -99,9 +99,7 @@ async function ensureAta(mint, owner) {
   if (!(await conn.getAccountInfo(ata))) {
     const tx = new Transaction().add(createAssociatedTokenAccountInstruction(
       wallet.publicKey, ata, owner, mint, TOKEN_2022_PROGRAM_ID));
-    tx.feePayer = wallet.publicKey;
-    tx.recentBlockhash = (await conn.getLatestBlockhash('confirmed')).blockhash;
-    const sig = await conn.sendRawTransaction((await wallet.signTransaction(tx)).serialize());
+    const sig = await sendWalletTransaction(tx, wallet);
     await confirm(sig);
   }
   return ata;
@@ -188,7 +186,7 @@ $('mintBtn').onclick = async () => {
     ).accounts({
       initiator: wallet.publicKey, recipient: wallet.publicKey,
       vault: vpda, globalState: cfg.globalState, marketPool: cfg.marketPool, mintRequest: pda,
-      griefingEscrow: cfg.raw.deployerAuthority || cfg.raw.authority || wallet.publicKey,
+      griefingEscrow: cfg.solEscrow,
       initiatorPendingReturns: pr,
       systemProgram: SystemProgram.programId,
     }), wallet);
@@ -368,8 +366,8 @@ async function watchRequests() {
     if (!wallet) return;
     try {
       const [mints, burns] = await Promise.all([
-        program.account.mintRequest.all().then((a) => a.filter((r) => r.account.initiator.equals(wallet.publicKey))),
-        program.account.burnRequest.all().then((a) => a.filter((r) => r.account.user.equals(wallet.publicKey))),
+        scanMintsForUser(wallet.publicKey),
+        scanBurnsForUser(wallet.publicKey),
       ]);
       const rows = [
         ...mints.map((r) => ({ type: 'mint', status: statusName(r.account.status), amt: Number(r.account.xmrAmount) / 1e12 + ' XMR', pda: r.publicKey })),

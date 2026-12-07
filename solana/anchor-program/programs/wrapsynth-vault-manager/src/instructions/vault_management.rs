@@ -9,7 +9,10 @@ use crate::constants::*;
 use crate::errors::WrapSynthError;
 use crate::state::{Auction, GlobalState, KickPhase, Vault};
 use crate::utils::market::coverage_threshold;
-use crate::utils::math::{free_collateral, get_actual_debt, required_collateral, total_backing};
+use crate::utils::math::{
+    deployed_collateral_backing, free_collateral, get_actual_debt, required_collateral,
+    total_backing_with_market,
+};
 
 // ─── create_vault ────────────────────────────────────────────────────────────
 
@@ -162,7 +165,9 @@ pub fn deposit_collateral(ctx: Context<DepositCollateral>, amount: u64) -> Resul
                     ctx.accounts.global_state.load()?.global_debt_index,
                 )
                 .saturating_add(vault.pending_debt);
-                if total_backing(vault) >= required_collateral(obligations, threshold) {
+                if total_backing_with_market(&ctx.accounts.market_pool, vault)
+                    >= required_collateral(obligations, threshold)
+                {
                     cancel_kick_bond_to_lp(
                         vault,
                         auction,
@@ -309,7 +314,8 @@ pub fn withdraw_collateral(ctx: Context<WithdrawCollateral>, amount: u64) -> Res
     let new_collateral = vault.collateral_amount - amount;
     if obligations > 0 {
         let free_after = new_collateral.saturating_sub(vault.locked_collateral);
-        let backing_after = free_after.saturating_add(vault.deployed_collateral);
+        let backing_after =
+            free_after.saturating_add(deployed_collateral_backing(&ctx.accounts.market_pool, vault));
         let required = required_collateral(obligations, threshold);
         require!(
             backing_after >= required,
@@ -370,8 +376,14 @@ pub fn repay_debt(ctx: Context<RepayDebt>, wsxmr_amount: u64) -> Result<()> {
             WrapSynthError::InvalidValue
         );
         require!(
-            ctx.accounts.collateral_mint.is_some(),
-            WrapSynthError::InvalidValue
+            ctx.accounts.collateral_mint.is_some()
+                && ctx.accounts.collateral_token_program.is_some(),
+            WrapSynthError::InvalidCollateralAccount
+        );
+        require!(
+            ctx.accounts.collateral_mint.as_ref().unwrap().key()
+                == ctx.accounts.global_state.load()?.collateral_mint,
+            WrapSynthError::InvalidCollateralAccount
         );
         if kick_phase(auction) != KickPhase::Grace {
             require!(wsxmr_amount == debt, WrapSynthError::InsufficientDebt);
@@ -410,7 +422,9 @@ pub fn repay_debt(ctx: Context<RepayDebt>, wsxmr_amount: u64) -> Result<()> {
         let threshold = coverage_threshold(&mut ctx.accounts.market_pool, vault)?;
         let post_debt = get_actual_debt(vault.normalized_debt, global_debt_index);
         let obligations = post_debt.saturating_add(vault.pending_debt);
-        if total_backing(vault) >= required_collateral(obligations, threshold) {
+        if total_backing_with_market(&ctx.accounts.market_pool, vault)
+            >= required_collateral(obligations, threshold)
+        {
             let auction = ctx.accounts.auction.as_mut().unwrap();
             cancel_kick_bond_to_lp(
                 vault,
@@ -613,6 +627,7 @@ pub struct DepositCollateral<'info> {
 
     #[account(mut, seeds = [MARKET_POOL_SEED], bump = market_pool.bump)]
     pub market_pool: Box<Account<'info, crate::state::MarketPool>>,
+    #[account(constraint = collateral_mint.key() == global_state.load()?.collateral_mint @ WrapSynthError::InvalidCollateralAccount)]
     pub collateral_mint: Box<Account<'info, CollateralMint>>,
     #[account(mut, constraint = lp_collateral_ata.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount, constraint = lp_collateral_ata.owner == lp.key() @ WrapSynthError::Unauthorized)]
     pub lp_collateral_ata: Box<Account<'info, CollateralTokenAccount>>,
@@ -637,6 +652,7 @@ pub struct WithdrawCollateral<'info> {
 
     #[account(mut, seeds = [MARKET_POOL_SEED], bump = market_pool.bump)]
     pub market_pool: Box<Account<'info, crate::state::MarketPool>>,
+    #[account(constraint = collateral_mint.key() == global_state.load()?.collateral_mint @ WrapSynthError::InvalidCollateralAccount)]
     pub collateral_mint: Box<Account<'info, CollateralMint>>,
     #[account(mut, constraint = lp_collateral_ata.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount, constraint = lp_collateral_ata.owner == lp.key() @ WrapSynthError::Unauthorized)]
     pub lp_collateral_ata: Box<Account<'info, CollateralTokenAccount>>,
@@ -656,9 +672,9 @@ pub struct RepayDebt<'info> {
 
     #[account(mut, seeds = [MARKET_POOL_SEED], bump = market_pool.bump)]
     pub market_pool: Box<Account<'info, crate::state::MarketPool>>,
-    #[account(mut)]
+    #[account(mut, constraint = wsxmr_mint.key() == global_state.load()?.wsxmr_mint @ WrapSynthError::InvalidWsxmrAccount)]
     pub wsxmr_mint: Box<InterfaceAccount<'info, Mint>>,
-    #[account(mut, constraint = lp_wsxmr_ata.owner == lp.key() @ WrapSynthError::Unauthorized)]
+    #[account(mut, constraint = lp_wsxmr_ata.mint == wsxmr_mint.key() @ WrapSynthError::InvalidWsxmrAccount, constraint = lp_wsxmr_ata.owner == lp.key() @ WrapSynthError::Unauthorized)]
     pub lp_wsxmr_ata: Box<InterfaceAccount<'info, TokenAccount>>,
     #[account(mut, seeds = [AUCTION_SEED, vault.key().as_ref()], bump = auction.bump)]
     pub auction: Option<Box<Account<'info, Auction>>>,

@@ -8,7 +8,7 @@ pub mod utils;
 
 use instructions::*;
 
-declare_id!("8avpPRoygFnvfxxXbSXvhhDxjVkybwzncuYk7o3cT7Em");
+declare_id!("38jbcSgBENeQ9xV2oqVVPYue6wdgpTBprAhJ3oUjpczZ");
 
 #[program]
 pub mod wrapsynth_vault_manager {
@@ -22,6 +22,17 @@ pub mod wrapsynth_vault_manager {
 
     pub fn set_liquidity_router(ctx: Context<SetLiquidityRouter>, router: Pubkey) -> Result<()> {
         initialize::set_liquidity_router(ctx, router)
+    }
+
+    pub fn transfer_authority(
+        ctx: Context<UpdateGlobalAuthority>,
+        new_authority: Pubkey,
+    ) -> Result<()> {
+        initialize::transfer_authority(ctx, new_authority)
+    }
+
+    pub fn set_mint_paused(ctx: Context<UpdateGlobalAuthority>, paused: bool) -> Result<()> {
+        initialize::set_mint_paused(ctx, paused)
     }
 
     // ── Vault Management ──────────────────────────────────────────────────────
@@ -319,6 +330,14 @@ pub mod wrapsynth_vault_manager {
             min_liquidity,
             min_depth_value,
         )
+    }
+
+    pub fn set_bootstrap_debt_caps(
+        ctx: Context<SetBootstrapDebtCaps>,
+        global_cap: u64,
+        vault_cap: u64,
+    ) -> Result<()> {
+        co_lp::set_bootstrap_debt_caps(ctx, global_cap, vault_cap)
     }
 
     /// Legacy LP range preference, retained for compatibility; native positions are full-range.

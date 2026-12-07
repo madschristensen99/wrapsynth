@@ -313,6 +313,15 @@ export function showResumeBanner(swaps, onResume, onResolve) {
         });
         row.appendChild(btn);
 
+        if (swap.dismissible) {
+            const dismissBtn = document.createElement('button');
+            dismissBtn.className = 'btn-small secondary';
+            dismissBtn.textContent = 'Dismiss';
+            dismissBtn.style.marginLeft = '6px';
+            dismissBtn.addEventListener('click', () => { if (onResolve) onResolve(swap); });
+            row.appendChild(dismissBtn);
+        }
+
         container.appendChild(row);
 
         // Show deposit address for mints waiting for XMR or LP verification
@@ -346,6 +355,8 @@ function formatSwapState(state) {
         'lp-propose': 'LP Proposing',
         'confirm-lock': 'Verifying XMR',
         'lp-finalize': 'LP Finalizing',
+        'sweeping': 'Sweeping XMR',
+        'sweep-failed': 'XMR claim keys',
         'committed': 'Committed',
         'completed': 'Complete',
         'expired': 'Expired',
@@ -1507,8 +1518,8 @@ export function showSuccess(title, message) {
 /**
  * Show mint complete inline banner + confetti (no modal)
  */
-export function showMintComplete(amount) {
-    const mintPanel = document.getElementById('mint-panel');
+export function showMintComplete(amount, panelId = 'mint-panel') {
+    const mintPanel = document.getElementById(panelId);
     if (!mintPanel) return;
 
     // Remove any existing banner
@@ -1546,8 +1557,8 @@ export function showMintComplete(amount) {
 /**
  * Show burn complete inline banner + fire animation (no modal)
  */
-export function showBurnComplete(amount) {
-    const burnPanel = document.getElementById('burn-panel');
+export function showBurnComplete(amount, panelId = 'burn-panel') {
+    const burnPanel = document.getElementById(panelId);
     if (!burnPanel) return;
 
     const existing = burnPanel.querySelector('.burn-complete-banner');

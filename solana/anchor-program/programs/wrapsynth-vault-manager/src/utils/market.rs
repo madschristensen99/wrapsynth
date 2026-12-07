@@ -161,6 +161,18 @@ pub fn endogenous_risk(pool: &mut MarketPool) -> Result<EndogenousRisk> {
         return Ok(r);
     }
 
+    // Circularity guard: activation requires meaningful risk-weighted external
+    // participation. LP self-opens receive zero credit; user co-LP positions are
+    // discounted because the vault still supplies the collateral leg. This avoids
+    // the circular case where vaults bootstrap the very oracle that rates them.
+    let required_external_credit = pool
+        .total_shares
+        .saturating_mul(ORACLE_MIN_EXTERNAL_CREDIT_BPS as u128)
+        / BPS_DENOMINATOR as u128;
+    if pool.external_colp_credit < required_external_credit {
+        return Ok(r);
+    }
+
     let max_price = short_price.max(medium_price).max(long_price);
     let min_price = short_price.min(medium_price).min(long_price);
 
@@ -193,27 +205,73 @@ pub fn endogenous_risk(pool: &mut MarketPool) -> Result<EndogenousRisk> {
     Ok(r)
 }
 
-/// Effective coverage threshold for new risk. LP quotes are a floor for their
-/// own terms; an active endogenous market can only make terms stricter.
-pub fn coverage_threshold(pool: &mut MarketPool, vault: &Vault) -> Result<u128> {
+/// Effective coverage threshold plus the risk snapshot used to derive it.
+/// LP quotes are a floor for their own terms; an active endogenous market can
+/// only make terms stricter.
+pub fn coverage_threshold_with_risk(
+    pool: &mut MarketPool,
+    vault: &Vault,
+) -> Result<(u128, EndogenousRisk)> {
     let declared = vault.threshold_lamports_per_wsxmr;
     let risk = endogenous_risk(pool)?;
     if risk.active && risk.mint_threshold > declared {
-        Ok(risk.mint_threshold)
+        Ok((risk.mint_threshold, risk))
     } else {
-        Ok(declared)
+        Ok((declared, risk))
     }
 }
 
-/// Market-priced liquidation coverage. Idle free collateral and deployed
-/// collateral both count at face value; user-owned wsXMR in co-LP never nets
-/// against debt before an unwind actually burns the vault share.
+/// Effective coverage threshold for new risk.
+pub fn coverage_threshold(pool: &mut MarketPool, vault: &Vault) -> Result<u128> {
+    Ok(coverage_threshold_with_risk(pool, vault)?.0)
+}
+
+/// Enforce the deployment-governed bootstrap debt cap whenever the endogenous
+/// oracle is inactive. The cap is a total-exposure cap: actual debt plus all
+/// unresolved mint reservations plus the new request. A zero cap disables
+/// static-fallback minting entirely, matching the hardened EVM deployment rule.
+pub fn enforce_bootstrap_debt_caps(
+    risk: &EndogenousRisk,
+    pool: &MarketPool,
+    global_total_debt: u64,
+    vault_total_debt: u64,
+    additional_debt: u64,
+) -> Result<()> {
+    if risk.active {
+        return Ok(());
+    }
+    require!(
+        pool.bootstrap_debt_cap > 0 && pool.bootstrap_vault_debt_cap > 0,
+        WrapSynthError::BootstrapDebtCapExceeded
+    );
+    let global_exposure = (global_total_debt as u128)
+        .checked_add(pool.pending_mint_debt as u128)
+        .and_then(|v| v.checked_add(additional_debt as u128))
+        .ok_or(WrapSynthError::MathOverflow)?;
+    require!(
+        global_exposure <= pool.bootstrap_debt_cap as u128,
+        WrapSynthError::BootstrapDebtCapExceeded
+    );
+    let vault_exposure = (vault_total_debt as u128)
+        .checked_add(additional_debt as u128)
+        .ok_or(WrapSynthError::MathOverflow)?;
+    require!(
+        vault_exposure <= pool.bootstrap_vault_debt_cap as u128,
+        WrapSynthError::BootstrapDebtCapExceeded
+    );
+    Ok(())
+}
+
+/// Market-priced liquidation coverage. Idle collateral counts in full and only
+/// the vault-owned collateral leg of co-LP counts, conservatively haircut;
+/// user-owned wsXMR never nets against debt or counts as backing.
 pub fn market_liquidation_coverage_ok(
+    pool: &MarketPool,
     vault: &Vault,
     obligations: u64,
     liquidation_threshold: u128,
 ) -> bool {
-    let backing = crate::utils::math::total_backing(vault);
+    let backing = crate::utils::math::total_backing_with_market(pool, vault);
     backing >= crate::utils::math::required_collateral(obligations, liquidation_threshold)
 }
 
@@ -281,4 +339,56 @@ pub fn swap_quote(amount_in: u64, reserve_in: u64, reserve_out: u64) -> Result<u
         WrapSynthError::ZeroAmount
     );
     Ok(out as u64)
+}
+
+/// Input-token amount retained by the constant-product curve as a fee. Because
+/// `swap_quote` floors the effective input, the retained amount is exactly
+/// `amount_in - floor(amount_in * 997 / 1000)`; this intentionally includes
+/// integer-rounding dust so reserves and the fee index cannot diverge.
+pub fn input_fee_amount(amount_in: u64) -> Result<u64> {
+    let effective_in = (amount_in as u128)
+        .checked_mul(SWAP_FEE_NUMERATOR)
+        .ok_or(WrapSynthError::MathOverflow)?
+        / SWAP_FEE_DENOMINATOR;
+    let fee = (amount_in as u128)
+        .checked_sub(effective_in)
+        .ok_or(WrapSynthError::MathOverflow)?;
+    require!(fee <= u64::MAX as u128, WrapSynthError::MathOverflow);
+    Ok(fee as u64)
+}
+
+/// Accrue input-token fees pro-rata across shares outstanding at swap time.
+/// Fees physically remain inside pool reserves; this index is the ownership
+/// ledger that prevents reserve-principal withdrawals from double-counting them.
+pub fn increment_fee_index(index: &mut u128, fee_amount: u64, total_shares: u128) -> Result<()> {
+    if fee_amount == 0 {
+        return Ok(());
+    }
+    require!(total_shares > 0, WrapSynthError::MarketNotActive);
+    let delta = (fee_amount as u128)
+        .checked_mul(FEE_INDEX_PRECISION)
+        .ok_or(WrapSynthError::MathOverflow)?
+        / total_shares;
+    *index = index
+        .checked_add(delta)
+        .ok_or(WrapSynthError::MathOverflow)?;
+    Ok(())
+}
+
+/// Fee entitlement earned by one position between its checkpoint and the
+/// current cumulative market index, floored to token base units.
+pub fn position_fee_entitlement(
+    liquidity: u128,
+    checkpoint: u128,
+    current_index: u128,
+) -> Result<u64> {
+    let delta = current_index
+        .checked_sub(checkpoint)
+        .ok_or(WrapSynthError::MathOverflow)?;
+    let amount = liquidity
+        .checked_mul(delta)
+        .ok_or(WrapSynthError::MathOverflow)?
+        / FEE_INDEX_PRECISION;
+    require!(amount <= u64::MAX as u128, WrapSynthError::MathOverflow);
+    Ok(amount as u64)
 }

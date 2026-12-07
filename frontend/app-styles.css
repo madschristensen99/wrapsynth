@@ -851,3 +851,21 @@ body:not(.js-loaded) .panel{display:none!important}
   }
 }
 
+
+/* Claim wsXMR action — shared by EVM and Solana flows. */
+.claim-wsxmr-btn{
+  position:relative;flex:1;overflow:hidden;padding:1.25rem 2rem;font-size:1.15rem;font-weight:700;
+  font-family:'Plus Jakarta Sans',sans-serif;background:linear-gradient(135deg,#ff6b00 0%,#f59e0b 50%,#fbbf24 100%);
+  border:none;border-radius:14px;color:#160a02;cursor:pointer;animation:claimPulse 2s ease-in-out infinite;
+  transition:transform .2s ease,box-shadow .2s ease,opacity .15s ease}
+.claim-wsxmr-btn:hover{transform:scale(1.03);animation:none;box-shadow:0 0 40px rgba(255,107,0,.45)}
+.claim-wsxmr-btn:active{transform:scale(.98)}
+.claim-wsxmr-btn:disabled{opacity:.65;cursor:not-allowed;transform:none;animation:none}
+.claim-glow{position:absolute;inset:-2px;border-radius:14px;
+  background:linear-gradient(135deg,#ff9f43,#ff6b00,#f59e0b,#ff9f43);background-size:300% 300%;
+  animation:glowRotate 3s linear infinite;z-index:0;opacity:.6}
+.claim-content{position:relative;z-index:1;display:flex;align-items:center;justify-content:center;gap:.6rem}
+.claim-icon{display:inline-flex;align-items:center;justify-content:center}
+.claim-icon svg{width:22px;height:22px;stroke-width:2.5}
+@keyframes claimPulse{0%,100%{box-shadow:0 0 20px rgba(255,107,0,.3)}50%{box-shadow:0 0 45px rgba(255,107,0,.55)}}
+@keyframes glowRotate{0%{background-position:0% 50%}50%{background-position:100% 50%}100%{background-position:0% 50%}}

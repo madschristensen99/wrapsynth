@@ -11,7 +11,7 @@ const ROOT = path.join(__dirname, "..");
 const KEY_DIR = path.join(ROOT, "devnet");
 
 const PROGRAM_ID = new PublicKey(
-  "8avpPRoygFnvfxxXbSXvhhDxjVkybwzncuYk7o3cT7Em"
+  "38jbcSgBENeQ9xV2oqVVPYue6wdgpTBprAhJ3oUjpczZ"
 ); // wrapsynth_vault_manager
 const TOKEN_2022 = new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
 const TOKEN_PROGRAM = new PublicKey(

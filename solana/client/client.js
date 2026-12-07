@@ -8,9 +8,10 @@ import * as conn_ from './connection.js';
 import * as pdas from './pdas.js';
 import * as accounts from './accounts.js';
 import * as secrets from './secrets.js';
+import * as events from './events.js';
 import { loadConfig, loadIdl, loadKeypair } from './config.js';
 
-export { conn_, pdas, accounts, secrets };
+export { conn_, pdas, accounts, secrets, events };
 export { TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID, SystemProgram, PublicKey };
 
 export class WrapSynthClient {
@@ -40,6 +41,7 @@ export class WrapSynthClient {
   // ── PDAs ────────────────────────────────────────────────────────────────
   vaultPda = (lp) => pdas.vaultPda(lp, this.programId);
   vaultCollateralEscrow = (vault) => pdas.vaultCollateralEscrowPda(vault, this.programId);
+  solEscrow = () => pdas.solEscrowPda(this.programId);
   // Legacy alias — same PDA, pre-SOL naming
   vaultCollateralAta = (vault) => this.vaultCollateralEscrow(vault);
   pendingReturns = (owner) => pdas.pendingReturnsPda(owner, this.programId);
@@ -71,13 +73,9 @@ export class WrapSynthClient {
   scanBurnRequests = (vault, statuses) =>
     accounts.scanBurnRequests(this.conn, this.program, vault, statuses);
   scanCoLpRequests = async (vault, statuses = null) => {
-    const all = await this.fetchRetry(() => this.program.account.coLpRequest.all());
-    return all.filter(({ account: r }) => {
-      if (vault && !r.vault.equals(vault)) return false;
-      if (!statuses) return true;
-      const status = Object.keys(r.status || {})[0];
-      return statuses.has(status);
-    });
+    const rows = await accounts.scanCoLpRequests(this.conn, this.program, vault, statuses);
+    // Preserve the program.account.*.all() shape used by cranks/frontend callers.
+    return rows.map(({ pubkey, request }) => ({ pubkey, account: request }));
   };
 
   // ── Common account sets ──────────────────────────────────────────────────

@@ -1,4 +1,6 @@
 use anchor_lang::prelude::*;
+use anchor_lang::solana_program::program::invoke;
+use anchor_lang::solana_program::system_instruction;
 use anchor_spl::token::{Mint as CollateralMint, Token, TokenAccount as CollateralTokenAccount};
 use anchor_spl::token_2022::{mint_to, MintTo, Token2022};
 use anchor_spl::token_interface::{Mint, TokenAccount};
@@ -6,12 +8,18 @@ use anchor_spl::token_interface::{Mint, TokenAccount};
 use crate::constants::*;
 use crate::errors::WrapSynthError;
 use crate::instructions::vault_management::slash_to_pool;
+use crate::state::events::{
+    emit_mint_lifecycle, MINT_EVENT_ABANDONED, MINT_EVENT_CANCELLED, MINT_EVENT_EXPIRED_READY,
+    MINT_EVENT_FINALIZED, MINT_EVENT_GRIEFING_CLAIMED, MINT_EVENT_INITIATED,
+    MINT_EVENT_KEY_CANCELLED, MINT_EVENT_KEY_PROVIDED, MINT_EVENT_PARKED_RECLAIMED,
+    MINT_EVENT_READY, MINT_EVENT_SECRET_REVEALED, MINT_EVENT_UNCLAIMED_SWEPT,
+};
 use crate::state::{GlobalState, MintRequest, MintStatus, PendingReturns, Vault};
 use crate::utils::{
-    market::coverage_threshold,
+    market::{coverage_threshold_with_risk, enforce_bootstrap_debt_caps},
     math::{
         free_collateral, get_actual_debt, normalize_debt, par_lock_for, required_lamports,
-        total_backing,
+        total_backing_with_market,
     },
     mul_verify,
 };
@@ -37,6 +45,14 @@ pub fn initiate_mint(
         user_public_key != [0u8; 32],
         WrapSynthError::InvalidCommitment
     );
+    require!(
+        ctx.accounts.recipient.key() != Pubkey::default(),
+        WrapSynthError::ZeroAddress
+    );
+    require!(
+        ctx.accounts.global_state.load()?.mint_paused == 0,
+        WrapSynthError::MintPaused
+    );
 
     let vault = &mut ctx.accounts.vault;
     require!(vault.active, WrapSynthError::VaultNotActive);
@@ -44,13 +60,27 @@ pub fn initiate_mint(
     // (EVM vaultNotBlocked parity).
     require!(!vault.kick_active, WrapSynthError::KickActive);
     require!(!vault.frozen, WrapSynthError::VaultFrozen);
-    let threshold = coverage_threshold(&mut ctx.accounts.market_pool, vault)?;
+    let wsxmr_amount = xmr_amount / XMR_TO_WSXMR_DIVISOR;
+    let (threshold, risk) = coverage_threshold_with_risk(&mut ctx.accounts.market_pool, vault)?;
     require!(
         threshold >= MIN_THRESHOLD_COLLATERAL,
         WrapSynthError::BelowMinThreshold
     );
 
-    let global_debt_index = ctx.accounts.global_state.load()?.global_debt_index;
+    let (global_debt_index, global_total_debt) = {
+        let global = ctx.accounts.global_state.load()?;
+        (global.global_debt_index, global.global_total_debt)
+    };
+    let vault_total_debt = get_actual_debt(vault.normalized_debt, global_debt_index)
+        .checked_add(vault.pending_debt)
+        .ok_or(WrapSynthError::MathOverflow)?;
+    enforce_bootstrap_debt_caps(
+        &risk,
+        &ctx.accounts.market_pool,
+        global_total_debt,
+        vault_total_debt,
+        wsxmr_amount,
+    )?;
 
     // Griefing deposit check — whitelisted minters bypass it (EVM parity)
     let is_whitelisted = {
@@ -64,14 +94,29 @@ pub fn initiate_mint(
         }
         found
     };
-    if !is_whitelisted {
-        require!(
-            ctx.accounts.griefing_escrow.lamports() >= vault.mint_griefing_deposit,
-            WrapSynthError::InsufficientDeposit
-        );
+    let griefing_deposit = if is_whitelisted {
+        0
+    } else {
+        vault.mint_griefing_deposit
+    };
+    if griefing_deposit > 0 {
+        // Custody the deposit in the canonical program-controlled SOL escrow.
+        // Merely checking a third-party balance would let the same lamports back
+        // unlimited requests and would leave later pending-return credits unbacked.
+        invoke(
+            &system_instruction::transfer(
+                &ctx.accounts.initiator.key(),
+                &ctx.accounts.griefing_escrow.key(),
+                griefing_deposit,
+            ),
+            &[
+                ctx.accounts.initiator.to_account_info(),
+                ctx.accounts.griefing_escrow.to_account_info(),
+                ctx.accounts.system_program.to_account_info(),
+            ],
+        )?;
     }
 
-    let wsxmr_amount = xmr_amount / XMR_TO_WSXMR_DIVISOR;
     let fee_amount = (wsxmr_amount as u128)
         .checked_mul(vault.mint_fee_bps as u128)
         .unwrap_or(0)
@@ -99,7 +144,8 @@ pub fn initiate_mint(
         idle_free >= bond_shares,
         WrapSynthError::InsufficientCollateral
     );
-    let backing_after_bond = total_backing(vault).saturating_sub(bond_shares);
+    let backing_after_bond =
+        total_backing_with_market(&ctx.accounts.market_pool, vault).saturating_sub(bond_shares);
     let other_obligations = actual_debt
         .checked_add(vault.pending_debt)
         .ok_or(WrapSynthError::MathOverflow)?;
@@ -107,6 +153,15 @@ pub fn initiate_mint(
         backing_after_bond >= required_lamports(other_obligations, threshold),
         WrapSynthError::InsufficientCollateral
     );
+
+    // Reserve global bootstrap exposure immediately. Without this reservation,
+    // parallel pending requests could each pass a debt-only check and race the cap.
+    ctx.accounts.market_pool.pending_mint_debt = ctx
+        .accounts
+        .market_pool
+        .pending_mint_debt
+        .checked_add(wsxmr_amount)
+        .ok_or(WrapSynthError::MathOverflow)?;
 
     // Increment nonce. Client pre-computed request_id = keccak(initiator, vault, amount, commitment, nonce+1).
     let gs = &mut ctx.accounts.global_state.load_mut()?;
@@ -147,7 +202,7 @@ pub fn initiate_mint(
     request.lp_public_view_key = [0u8; 32];
     request.lp_commitment = [0u8; 32];
     request.timeout = clock.unix_timestamp + vault.mint_timeout_seconds;
-    request.griefing_deposit = vault.mint_griefing_deposit;
+    request.griefing_deposit = griefing_deposit;
     request.locked_collateral = 0;
     request.threshold_at_ready = 0;
     request.normalized_debt_amount = 0;
@@ -155,6 +210,7 @@ pub fn initiate_mint(
     request.revealed_secret = [0u8; 32];
     request.status = MintStatus::Pending;
     request.bump = ctx.bumps.mint_request;
+    emit_mint_lifecycle(request, MINT_EVENT_INITIATED);
 
     msg!(
         "Mint initiated: {:?} for {} wsXMR",
@@ -222,9 +278,23 @@ pub fn provide_lp_key(
         .checked_add(request.wsxmr_amount)
         .ok_or(WrapSynthError::MathOverflow)?;
 
-    // Compute the par-value key bond at the vault's declared threshold — same
-    // sizing as the set_mint_ready lock (EVM _parLockFor parity).
-    let threshold = coverage_threshold(&mut ctx.accounts.market_pool, vault)?;
+    // Compute the par-value key bond at the effective threshold — same sizing as
+    // the set_mint_ready lock (EVM _parLockFor parity). Re-check the bootstrap cap
+    // before the LP first locks collateral; the reservation itself is already
+    // included in pending_mint_debt, so the additional amount is zero here.
+    let (threshold, risk) = coverage_threshold_with_risk(&mut ctx.accounts.market_pool, vault)?;
+    let global = ctx.accounts.global_state.load()?;
+    let vault_total_debt = get_actual_debt(vault.normalized_debt, global.global_debt_index)
+        .checked_add(vault.pending_debt)
+        .ok_or(WrapSynthError::MathOverflow)?;
+    enforce_bootstrap_debt_caps(
+        &risk,
+        &ctx.accounts.market_pool,
+        global.global_total_debt,
+        vault_total_debt,
+        0,
+    )?;
+    drop(global);
     let bond_shares = par_lock_for(request.wsxmr_amount, threshold);
 
     let idle_free = free_collateral(vault);
@@ -232,7 +302,8 @@ pub fn provide_lp_key(
         idle_free >= bond_shares,
         WrapSynthError::InsufficientCollateral
     );
-    let backing_after_bond = total_backing(vault).saturating_sub(bond_shares);
+    let backing_after_bond =
+        total_backing_with_market(&ctx.accounts.market_pool, vault).saturating_sub(bond_shares);
     let actual_debt = get_actual_debt(
         vault.normalized_debt,
         ctx.accounts.global_state.load()?.global_debt_index,
@@ -259,6 +330,7 @@ pub fn provide_lp_key(
     request.lp_public_view_key = lp_public_view_key;
     request.lp_commitment = lp_commitment;
     request.status = MintStatus::KeyProvided;
+    emit_mint_lifecycle(request, MINT_EVENT_KEY_PROVIDED);
 
     msg!("LP key provided for mint: {:?}", request.request_id);
     Ok(())
@@ -291,7 +363,20 @@ pub fn set_mint_ready(ctx: Context<SetMintReady>) -> Result<()> {
 
     // Snapshot the effective coverage threshold — market-priced when active,
     // otherwise the LP quote/static floor. This becomes the mint's par settlement rate.
-    let threshold = coverage_threshold(&mut ctx.accounts.market_pool, vault)?;
+    let (threshold, risk) = coverage_threshold_with_risk(&mut ctx.accounts.market_pool, vault)?;
+    {
+        let global = ctx.accounts.global_state.load()?;
+        let vault_total_debt = get_actual_debt(vault.normalized_debt, global.global_debt_index)
+            .checked_add(vault.pending_debt)
+            .ok_or(WrapSynthError::MathOverflow)?;
+        enforce_bootstrap_debt_caps(
+            &risk,
+            &ctx.accounts.market_pool,
+            global.global_total_debt,
+            vault_total_debt,
+            0,
+        )?;
+    }
     let lock_shares = par_lock_for(request.wsxmr_amount, threshold);
 
     let current_locked = request.locked_collateral;
@@ -302,7 +387,7 @@ pub fn set_mint_ready(ctx: Context<SetMintReady>) -> Result<()> {
         idle_before_reprice >= lock_shares,
         WrapSynthError::InsufficientCollateral
     );
-    let backing_before_reprice = total_backing(vault)
+    let backing_before_reprice = total_backing_with_market(&ctx.accounts.market_pool, vault)
         .checked_add(current_locked)
         .ok_or(WrapSynthError::MathOverflow)?;
     let backing_after_lock = backing_before_reprice.saturating_sub(lock_shares);
@@ -339,6 +424,7 @@ pub fn set_mint_ready(ctx: Context<SetMintReady>) -> Result<()> {
         .pending_mint_count
         .checked_add(1)
         .ok_or(WrapSynthError::MathOverflow)?;
+    emit_mint_lifecycle(request, MINT_EVENT_READY);
     msg!("Mint ready: {:?}", request.request_id);
     Ok(())
 }
@@ -364,6 +450,7 @@ pub fn reveal_secret(ctx: Context<RevealSecret>, secret: [u8; 32]) -> Result<()>
 
     request.revealed_secret = secret;
     request.status = MintStatus::SecretRevealed;
+    emit_mint_lifecycle(request, MINT_EVENT_SECRET_REVEALED);
     msg!("Secret revealed for mint: {:?}", request.request_id);
     Ok(())
 }
@@ -390,6 +477,7 @@ pub fn finalize_mint(ctx: Context<FinalizeMint>) -> Result<()> {
         request,
         &mut ctx.accounts.vault,
         &ctx.accounts.global_state,
+        &mut ctx.accounts.market_pool,
         &ctx.accounts.wsxmr_mint,
         &ctx.accounts.recipient_wsxmr_ata,
         &ctx.accounts.lp_wsxmr_ata,
@@ -413,6 +501,7 @@ fn execute_finalize<'a>(
     request: &mut MintRequest,
     vault: &mut Vault,
     global_state: &AccountLoader<'a, GlobalState>,
+    market_pool: &mut crate::state::MarketPool,
     wsxmr_mint: &InterfaceAccount<'a, Mint>,
     recipient_wsxmr_ata: &InterfaceAccount<'a, TokenAccount>,
     lp_wsxmr_ata: &InterfaceAccount<'a, TokenAccount>,
@@ -439,6 +528,9 @@ fn execute_finalize<'a>(
         // so the reservation is still held and must be freed here. The nonce
         // guard applies to collateral only, never to debt.
         vault.pending_debt = vault.pending_debt.saturating_sub(request.wsxmr_amount);
+        market_pool.pending_mint_debt = market_pool
+            .pending_mint_debt
+            .saturating_sub(request.wsxmr_amount);
 
         if request.locked_collateral > 0 && vault.locked_collateral >= request.locked_collateral {
             vault.locked_collateral -= request.locked_collateral;
@@ -479,6 +571,7 @@ fn execute_finalize<'a>(
                 .checked_add(request.griefing_deposit)
                 .ok_or(WrapSynthError::MathOverflow)?;
         }
+        emit_mint_lifecycle(request, MINT_EVENT_CANCELLED);
         msg!(
             "Mint cancelled (vault liquidated): {:?}",
             request.request_id
@@ -501,6 +594,9 @@ fn execute_finalize<'a>(
 
         // Release pending debt reservation and add to actual normalized debt
         vault.pending_debt = vault.pending_debt.saturating_sub(request.wsxmr_amount);
+        market_pool.pending_mint_debt = market_pool
+            .pending_mint_debt
+            .saturating_sub(request.wsxmr_amount);
         let normalized = normalize_debt(request.wsxmr_amount, global.global_debt_index);
         vault.normalized_debt = vault
             .normalized_debt
@@ -565,6 +661,7 @@ fn execute_finalize<'a>(
     }
     vault.pending_mint_count = vault.pending_mint_count.saturating_sub(1);
     request.status = MintStatus::Completed;
+    emit_mint_lifecycle(request, MINT_EVENT_FINALIZED);
     msg!("Mint finalized: {:?}", request.request_id);
     Ok(())
 }
@@ -598,10 +695,18 @@ pub fn cancel_mint(ctx: Context<CancelMint>) -> Result<()> {
     if original_status != MintStatus::Pending && original_status != MintStatus::SecretRevealed {
         vault.pending_debt = vault.pending_debt.saturating_sub(request.wsxmr_amount);
     }
+    if original_status != MintStatus::SecretRevealed {
+        ctx.accounts.market_pool.pending_mint_debt = ctx
+            .accounts
+            .market_pool
+            .pending_mint_debt
+            .saturating_sub(request.wsxmr_amount);
+    }
 
     if original_status == MintStatus::Pending {
         // LP never engaged — cancel and return the griefing deposit to the user.
         request.status = MintStatus::Cancelled;
+        emit_mint_lifecycle(request, MINT_EVENT_CANCELLED);
         if request.griefing_deposit > 0 {
             ctx.accounts.initiator_returns.sol_amount = ctx
                 .accounts
@@ -622,6 +727,7 @@ pub fn cancel_mint(ctx: Context<CancelMint>) -> Result<()> {
         // they don't (reclaim_parked_deposit). Park the deposit as the reveal bounty.
         request.status = MintStatus::KeyCancelled;
         request.timeout = clock.unix_timestamp + LP_CLAIM_WINDOW;
+        emit_mint_lifecycle(request, MINT_EVENT_KEY_CANCELLED);
         msg!("Mint key cancelled: {:?}", request.request_id);
     } else if original_status == MintStatus::SecretRevealed {
         // Secret already public via reveal_secret — mint anyway (see execute_finalize).
@@ -631,6 +737,7 @@ pub fn cancel_mint(ctx: Context<CancelMint>) -> Result<()> {
             request,
             vault,
             &ctx.accounts.global_state,
+            &mut ctx.accounts.market_pool,
             &ctx.accounts.wsxmr_mint,
             &ctx.accounts.recipient_wsxmr_ata,
             &ctx.accounts.lp_wsxmr_ata,
@@ -649,6 +756,7 @@ pub fn cancel_mint(ctx: Context<CancelMint>) -> Result<()> {
         // must claim with a secret reveal within the claim window.
         request.status = MintStatus::ExpiredReady;
         request.timeout = clock.unix_timestamp + LP_CLAIM_WINDOW;
+        emit_mint_lifecycle(request, MINT_EVENT_EXPIRED_READY);
         msg!("Mint expired ready: {:?}", request.request_id);
     }
 
@@ -684,8 +792,14 @@ pub fn abandon_key_provided_mint(
         // Release the debt reservation unconditionally — liquidation never touches
         // pending_debt, so it is still held even when the nonce no longer matches.
         vault.pending_debt = vault.pending_debt.saturating_sub(request.wsxmr_amount);
+        ctx.accounts.market_pool.pending_mint_debt = ctx
+            .accounts
+            .market_pool
+            .pending_mint_debt
+            .saturating_sub(request.wsxmr_amount);
     } else {
-        // KEY_CANCELLED — must claim within the parked-deposit window.
+        // KEY_CANCELLED — must claim within the parked-deposit window. cancel_mint
+        // already released both the vault and global pending reservations.
         require!(
             clock.unix_timestamp < request.timeout,
             WrapSynthError::DeadlineExpired
@@ -699,6 +813,7 @@ pub fn abandon_key_provided_mint(
     );
 
     request.status = MintStatus::Cancelled;
+    emit_mint_lifecycle(request, MINT_EVENT_ABANDONED);
 
     // Release the key bond — the LP fulfilled their obligation by publishing
     // lp_secret. Total model: only the reservation is released. Guard covers the
@@ -741,6 +856,7 @@ pub fn reclaim_parked_deposit(ctx: Context<ReclaimParkedDeposit>) -> Result<()> 
     );
 
     request.status = MintStatus::Cancelled;
+    emit_mint_lifecycle(request, MINT_EVENT_PARKED_RECLAIMED);
 
     let vault_account_info = ctx.accounts.vault.to_account_info();
     let vault = &mut ctx.accounts.vault;
@@ -836,6 +952,7 @@ pub fn claim_griefing_deposit(
 
     let vault = &mut ctx.accounts.vault;
     request.status = MintStatus::Cancelled;
+    emit_mint_lifecycle(request, MINT_EVENT_GRIEFING_CLAIMED);
     vault.pending_mint_count = vault.pending_mint_count.saturating_sub(1);
 
     // Release locked collateral back to vault — LP revealed their secret, user
@@ -882,6 +999,7 @@ pub fn sweep_unclaimed_expired_mint(ctx: Context<SweepUnclaimedExpiredMint>) -> 
     let vault_account_info = ctx.accounts.vault.to_account_info();
     let vault = &mut ctx.accounts.vault;
     request.status = MintStatus::Cancelled;
+    emit_mint_lifecycle(request, MINT_EVENT_UNCLAIMED_SWEPT);
     vault.pending_mint_count = vault.pending_mint_count.saturating_sub(1);
 
     // Release the par-value lock. If the vault was not liquidated, slash it to
@@ -980,9 +1098,9 @@ pub struct InitiateMint<'info> {
     )]
     pub mint_request: Box<Account<'info, MintRequest>>,
 
-    /// SOL escrow account for griefing deposit (created by initiator, lamports checked)
-    /// CHECK: balance verified in instruction
-    #[account(mut)]
+    /// Canonical program-controlled SOL escrow account for griefing deposits.
+    /// CHECK: validated by seed constraint; custody transfer is performed in the instruction.
+    #[account(mut, seeds = [SOL_ESCROW_SEED], bump)]
     pub griefing_escrow: AccountInfo<'info>,
 
     #[account(
@@ -1044,6 +1162,9 @@ pub struct FinalizeMint<'info> {
     )]
     pub global_state: AccountLoader<'info, GlobalState>,
 
+    #[account(mut, seeds = [MARKET_POOL_SEED], bump = market_pool.bump)]
+    pub market_pool: Box<Account<'info, crate::state::MarketPool>>,
+
     #[account(
         mut,
         seeds = [MINT_REQUEST_SEED, mint_request.request_id.as_ref()],
@@ -1052,18 +1173,31 @@ pub struct FinalizeMint<'info> {
     )]
     pub mint_request: Box<Account<'info, MintRequest>>,
 
-    #[account(mut)]
+    #[account(
+        mut,
+        constraint = wsxmr_mint.key() == global_state.load()?.wsxmr_mint @ WrapSynthError::InvalidWsxmrAccount,
+    )]
     pub wsxmr_mint: Box<InterfaceAccount<'info, Mint>>,
 
-    #[account(mut)]
+    #[account(
+        mut,
+        constraint = recipient_wsxmr_ata.mint == wsxmr_mint.key() @ WrapSynthError::InvalidWsxmrAccount,
+        constraint = recipient_wsxmr_ata.owner == mint_request.recipient @ WrapSynthError::Unauthorized,
+    )]
     pub recipient_wsxmr_ata: Box<InterfaceAccount<'info, TokenAccount>>,
 
-    #[account(mut)]
+    #[account(
+        mut,
+        constraint = lp_wsxmr_ata.mint == wsxmr_mint.key() @ WrapSynthError::InvalidWsxmrAccount,
+        constraint = lp_wsxmr_ata.owner == vault.lp_address @ WrapSynthError::Unauthorized,
+    )]
     pub lp_wsxmr_ata: Box<InterfaceAccount<'info, TokenAccount>>,
 
     /// Pre-existing PendingReturns for mint initiator. Created via initialize_pending_returns.
     #[account(
         mut,
+        seeds = [PENDING_RETURNS_SEED, mint_request.initiator.as_ref()],
+        bump = pending_returns.bump,
         constraint = pending_returns.owner == mint_request.initiator @ WrapSynthError::InvalidMintRequest,
     )]
     pub pending_returns: Account<'info, crate::state::PendingReturns>,
@@ -1155,6 +1289,9 @@ pub struct AbandonKeyProvidedMint<'info> {
     )]
     pub global_state: AccountLoader<'info, GlobalState>,
 
+    #[account(mut, seeds = [MARKET_POOL_SEED], bump = market_pool.bump)]
+    pub market_pool: Box<Account<'info, crate::state::MarketPool>>,
+
     #[account(
         mut,
         seeds = [MINT_REQUEST_SEED, mint_request.request_id.as_ref()],
@@ -1166,6 +1303,8 @@ pub struct AbandonKeyProvidedMint<'info> {
     /// Pre-existing PendingReturns for vault LP.
     #[account(
         mut,
+        seeds = [PENDING_RETURNS_SEED, vault.lp_address.as_ref()],
+        bump = lp_returns.bump,
         constraint = lp_returns.owner == vault.lp_address @ WrapSynthError::Unauthorized,
     )]
     pub lp_returns: Box<Account<'info, PendingReturns>>,
@@ -1197,12 +1336,15 @@ pub struct ReclaimParkedDeposit<'info> {
         mut,
         seeds = [MINT_REQUEST_SEED, mint_request.request_id.as_ref()],
         bump = mint_request.bump,
+        constraint = mint_request.lp_vault == vault.key() @ WrapSynthError::InvalidMintRequest,
     )]
     pub mint_request: Box<Account<'info, MintRequest>>,
 
     /// Pre-existing PendingReturns for mint initiator (collateral slash + SOL refund).
     #[account(
         mut,
+        seeds = [PENDING_RETURNS_SEED, mint_request.initiator.as_ref()],
+        bump = initiator_returns.bump,
         constraint = initiator_returns.owner == mint_request.initiator @ WrapSynthError::InvalidMintRequest,
     )]
     pub initiator_returns: Box<Account<'info, PendingReturns>>,
@@ -1261,6 +1403,8 @@ pub struct ClaimGriefingDeposit<'info> {
     /// Pre-existing PendingReturns for vault LP.
     #[account(
         mut,
+        seeds = [PENDING_RETURNS_SEED, vault.lp_address.as_ref()],
+        bump = lp_returns.bump,
         constraint = lp_returns.owner == vault.lp_address @ WrapSynthError::Unauthorized,
     )]
     pub lp_returns: Box<Account<'info, PendingReturns>>,
@@ -1292,12 +1436,15 @@ pub struct SweepUnclaimedExpiredMint<'info> {
         mut,
         seeds = [MINT_REQUEST_SEED, mint_request.request_id.as_ref()],
         bump = mint_request.bump,
+        constraint = mint_request.lp_vault == vault.key() @ WrapSynthError::InvalidMintRequest,
     )]
     pub mint_request: Box<Account<'info, MintRequest>>,
 
     /// Pre-existing PendingReturns for mint initiator (collateral slash + SOL refund).
     #[account(
         mut,
+        seeds = [PENDING_RETURNS_SEED, mint_request.initiator.as_ref()],
+        bump = initiator_returns.bump,
         constraint = initiator_returns.owner == mint_request.initiator @ WrapSynthError::InvalidMintRequest,
     )]
     pub initiator_returns: Box<Account<'info, PendingReturns>>,
@@ -1347,16 +1494,22 @@ pub struct CancelMint<'info> {
     )]
     pub global_state: AccountLoader<'info, GlobalState>,
 
+    #[account(mut, seeds = [MARKET_POOL_SEED], bump = market_pool.bump)]
+    pub market_pool: Box<Account<'info, crate::state::MarketPool>>,
+
     #[account(
         mut,
         seeds = [MINT_REQUEST_SEED, mint_request.request_id.as_ref()],
         bump = mint_request.bump,
+        constraint = mint_request.lp_vault == vault.key() @ WrapSynthError::InvalidMintRequest,
     )]
     pub mint_request: Box<Account<'info, MintRequest>>,
 
     /// Pre-existing PendingReturns for mint initiator (SOL refund + collateral slash).
     #[account(
         mut,
+        seeds = [PENDING_RETURNS_SEED, mint_request.initiator.as_ref()],
+        bump = initiator_returns.bump,
         constraint = initiator_returns.owner == mint_request.initiator @ WrapSynthError::InvalidMintRequest,
     )]
     pub initiator_returns: Box<Account<'info, PendingReturns>>,
@@ -1364,18 +1517,31 @@ pub struct CancelMint<'info> {
     /// Pre-existing PendingReturns for vault LP.
     #[account(
         mut,
+        seeds = [PENDING_RETURNS_SEED, vault.lp_address.as_ref()],
+        bump = lp_returns.bump,
         constraint = lp_returns.owner == vault.lp_address @ WrapSynthError::Unauthorized,
     )]
     pub lp_returns: Box<Account<'info, PendingReturns>>,
 
     // ── Accounts required only for the SECRET_REVEALED branch (inline finalize) ──
-    #[account(mut)]
+    #[account(
+        mut,
+        constraint = wsxmr_mint.key() == global_state.load()?.wsxmr_mint @ WrapSynthError::InvalidWsxmrAccount,
+    )]
     pub wsxmr_mint: Box<InterfaceAccount<'info, Mint>>,
 
-    #[account(mut)]
+    #[account(
+        mut,
+        constraint = recipient_wsxmr_ata.mint == wsxmr_mint.key() @ WrapSynthError::InvalidWsxmrAccount,
+        constraint = recipient_wsxmr_ata.owner == mint_request.recipient @ WrapSynthError::Unauthorized,
+    )]
     pub recipient_wsxmr_ata: Box<InterfaceAccount<'info, TokenAccount>>,
 
-    #[account(mut)]
+    #[account(
+        mut,
+        constraint = lp_wsxmr_ata.mint == wsxmr_mint.key() @ WrapSynthError::InvalidWsxmrAccount,
+        constraint = lp_wsxmr_ata.owner == vault.lp_address @ WrapSynthError::Unauthorized,
+    )]
     pub lp_wsxmr_ata: Box<InterfaceAccount<'info, TokenAccount>>,
 
     #[account(constraint = collateral_mint.key() == global_state.load()?.collateral_mint @ WrapSynthError::InvalidCollateralAccount)]

@@ -31,6 +31,8 @@ pub fn handler(ctx: Context<Initialize>) -> Result<()> {
     global.global_pending_burn_debt = 0;
     global.request_nonce = 0;
     global.bump = ctx.bumps.global_state;
+    global.mint_paused = 0;
+    global._reserved = [0u8; 6];
 
     // Manual Token-2022 mint allocation/initialization. Anchor 0.30/0.31's
     // InterfaceAccount<Mint> init path double-invokes InitializeMint2 on Token-2022.
@@ -93,6 +95,33 @@ pub fn set_liquidity_router(ctx: Context<SetLiquidityRouter>, router: Pubkey) ->
     Ok(())
 }
 
+/// Transfer `GlobalState.authority` (e.g. from deployer hot wallet to Squads multisig).
+pub fn transfer_authority(ctx: Context<UpdateGlobalAuthority>, new_authority: Pubkey) -> Result<()> {
+    let global = &mut ctx.accounts.global_state.load_mut()?;
+    require!(
+        ctx.accounts.authority.key() == global.authority,
+        WrapSynthError::OnlyDeployer
+    );
+    require!(new_authority != Pubkey::default(), WrapSynthError::ZeroAddress);
+    let prev = global.authority;
+    global.authority = new_authority;
+    msg!("Protocol authority transferred: {} -> {}", prev, new_authority);
+    Ok(())
+}
+
+/// Emergency kill-switch for new mint initiation. Burns, reveals, finalizations,
+/// co-LP unwinds, collateral withdrawals, and liquidations remain live so users can exit.
+pub fn set_mint_paused(ctx: Context<UpdateGlobalAuthority>, paused: bool) -> Result<()> {
+    let global = &mut ctx.accounts.global_state.load_mut()?;
+    require!(
+        ctx.accounts.authority.key() == global.authority,
+        WrapSynthError::OnlyDeployer
+    );
+    global.mint_paused = u8::from(paused);
+    msg!("Protocol mint_paused set to {}", paused);
+    Ok(())
+}
+
 // ─── Accounts ────────────────────────────────────────────────────────────────
 
 #[derive(Accounts)]
@@ -142,6 +171,17 @@ pub struct Initialize<'info> {
 
 #[derive(Accounts)]
 pub struct SetLiquidityRouter<'info> {
+    pub authority: Signer<'info>,
+    #[account(
+        mut,
+        seeds = [GLOBAL_STATE_SEED],
+        bump,
+    )]
+    pub global_state: AccountLoader<'info, GlobalState>,
+}
+
+#[derive(Accounts)]
+pub struct UpdateGlobalAuthority<'info> {
     pub authority: Signer<'info>,
     #[account(
         mut,

@@ -6,6 +6,11 @@ use anchor_spl::token_interface::{Mint, TokenAccount};
 use crate::constants::*;
 use crate::errors::WrapSynthError;
 use crate::instructions::vault_management::slash_to_pool;
+use crate::state::events::{
+    emit_burn_lifecycle, BURN_EVENT_ABANDONED, BURN_EVENT_CANCELLED, BURN_EVENT_COMMITTED,
+    BURN_EVENT_COMPLETED, BURN_EVENT_FORCE_SETTLED, BURN_EVENT_PROPOSAL_DECLINED,
+    BURN_EVENT_PROPOSED, BURN_EVENT_REQUESTED, BURN_EVENT_SECRET_REVEALED, BURN_EVENT_SLASHED,
+};
 use crate::state::{BurnRequest, BurnStatus, GlobalState, PendingReturns, Vault};
 use crate::utils::{
     market::coverage_threshold,
@@ -232,6 +237,7 @@ fn _request_burn(
     burn_req.abandoned = false;
     burn_req.status = BurnStatus::Requested;
     burn_req.bump = ctx.bumps.burn_request;
+    emit_burn_lifecycle(burn_req, BURN_EVENT_REQUESTED);
 
     msg!(
         "Burn requested: {:?} for {} wsXMR",
@@ -267,6 +273,15 @@ pub fn propose_hash(
         ctx.accounts.lp.key() == ctx.accounts.vault.lp_address,
         WrapSynthError::Unauthorized
     );
+    require!(
+        request.vault_liquidation_nonce == ctx.accounts.vault.liquidation_nonce,
+        WrapSynthError::BurnInvalidatedByLiquidation
+    );
+    let clock = Clock::get()?;
+    require!(
+        clock.unix_timestamp < request.deadline,
+        WrapSynthError::DeadlineExpired
+    );
     // Already provided
     require!(
         request.lp_public_spend_key == [0u8; 32],
@@ -277,8 +292,8 @@ pub fn propose_hash(
     request.lp_public_spend_key = lp_public_spend_key;
     request.lp_public_view_key = lp_public_view_key;
     request.status = BurnStatus::Proposed;
-    let clock = Clock::get()?;
     request.deadline = clock.unix_timestamp + BURN_COMMIT_TIMEOUT;
+    emit_burn_lifecycle(request, BURN_EVENT_PROPOSED);
     msg!("Hash proposed for burn: {:?}", request.request_id);
     Ok(())
 }
@@ -297,8 +312,13 @@ pub fn confirm_monero_lock(ctx: Context<ConfirmMoneroLock>) -> Result<()> {
     );
 
     let clock = Clock::get()?;
+    require!(
+        clock.unix_timestamp < request.deadline,
+        WrapSynthError::DeadlineExpired
+    );
     request.deadline = clock.unix_timestamp + BURN_COMMIT_TIMEOUT;
     request.status = BurnStatus::Committed;
+    emit_burn_lifecycle(request, BURN_EVENT_COMMITTED);
     msg!("Monero lock confirmed, deadline: {}", request.deadline);
     Ok(())
 }
@@ -333,6 +353,7 @@ pub fn reveal_burn_secret(ctx: Context<RevealBurnSecret>, secret: [u8; 32]) -> R
     );
 
     request.revealed_secret = secret;
+    emit_burn_lifecycle(request, BURN_EVENT_SECRET_REVEALED);
     msg!("Burn secret revealed: {:?}", request.request_id);
     Ok(())
 }
@@ -474,6 +495,7 @@ fn settle_burn_internal<'a>(
 
     vault.active_burn_count = vault.active_burn_count.saturating_sub(1);
     request.status = BurnStatus::Completed;
+    emit_burn_lifecycle(request, BURN_EVENT_COMPLETED);
     msg!(
         "Burn finalized: {:?}, reward: {}",
         request.request_id,
@@ -589,6 +611,7 @@ pub fn claim_slashed_collateral(
 
     vault.active_burn_count = vault.active_burn_count.saturating_sub(1);
     request.status = BurnStatus::Slashed;
+    emit_burn_lifecycle(request, BURN_EVENT_SLASHED);
     msg!(
         "Collateral slashed for burn {:?}: {} par-capped payout",
         request.request_id,
@@ -657,6 +680,7 @@ pub fn abort_burn(ctx: Context<AbortBurn>) -> Result<()> {
     mint_to(cpi_ctx, request.wsxmr_amount)?;
 
     request.status = BurnStatus::Cancelled;
+    emit_burn_lifecycle(request, BURN_EVENT_CANCELLED);
     msg!("Burn aborted: {:?}", request.request_id);
     Ok(())
 }
@@ -743,6 +767,7 @@ pub fn force_settle_burn(ctx: Context<ForceSettleBurn>) -> Result<()> {
 
     vault.active_burn_count = vault.active_burn_count.saturating_sub(1);
     request.status = BurnStatus::Slashed;
+    emit_burn_lifecycle(request, BURN_EVENT_FORCE_SETTLED);
     msg!(
         "Burn force-settled: {:?}, payout: {}",
         request.request_id,
@@ -807,6 +832,7 @@ pub fn resolve_declined_proposal(
 
         vault.active_burn_count = vault.active_burn_count.saturating_sub(1);
         request.status = BurnStatus::Cancelled;
+        emit_burn_lifecycle(request, BURN_EVENT_PROPOSAL_DECLINED);
     } else {
         // Clear the flag so the late claim cannot execute twice.
         request.abandoned = false;
@@ -874,6 +900,7 @@ pub fn abandon_proposed_burn(ctx: Context<AbandonProposedBurn>) -> Result<()> {
     // material to sweep the shared XMR output.
     request.abandoned = true;
     request.status = BurnStatus::Cancelled;
+    emit_burn_lifecycle(request, BURN_EVENT_ABANDONED);
     msg!("Burn abandoned by LP: {:?}", request.request_id);
     Ok(())
 }
@@ -913,10 +940,17 @@ pub struct RequestBurn<'info> {
     )]
     pub burn_request: Box<Account<'info, BurnRequest>>,
 
-    #[account(mut)]
+    #[account(
+        mut,
+        constraint = wsxmr_mint.key() == global_state.load()?.wsxmr_mint @ WrapSynthError::InvalidWsxmrAccount,
+    )]
     pub wsxmr_mint: Box<InterfaceAccount<'info, Mint>>,
 
-    #[account(mut)]
+    #[account(
+        mut,
+        constraint = user_wsxmr_ata.mint == wsxmr_mint.key() @ WrapSynthError::InvalidWsxmrAccount,
+        constraint = user_wsxmr_ata.owner == user.key() @ WrapSynthError::Unauthorized,
+    )]
     pub user_wsxmr_ata: Box<InterfaceAccount<'info, TokenAccount>>,
 
     pub token_program: Program<'info, Token2022>,
@@ -1004,6 +1038,8 @@ pub struct SettleBurn<'info> {
     /// Pre-existing PendingReturns for burn user. Created via initialize_pending_returns.
     #[account(
         mut,
+        seeds = [PENDING_RETURNS_SEED, burn_request.user.as_ref()],
+        bump = user_pending_returns.bump,
         constraint = user_pending_returns.owner == burn_request.user @ WrapSynthError::Unauthorized,
     )]
     pub user_pending_returns: Box<Account<'info, PendingReturns>>,
@@ -1068,6 +1104,8 @@ pub struct FinalizeBurn<'info> {
     /// Pre-existing PendingReturns for burn user. Created via initialize_pending_returns.
     #[account(
         mut,
+        seeds = [PENDING_RETURNS_SEED, burn_request.user.as_ref()],
+        bump = user_pending_returns.bump,
         constraint = user_pending_returns.owner == burn_request.user @ WrapSynthError::Unauthorized,
     )]
     pub user_pending_returns: Box<Account<'info, PendingReturns>>,
@@ -1168,6 +1206,8 @@ pub struct AbortBurn<'info> {
 
     #[account(
         mut,
+        seeds = [VAULT_SEED, vault.lp_address.as_ref()],
+        bump = vault.bump,
         constraint = burn_request.lp_vault == vault.key() @ WrapSynthError::Unauthorized,
     )]
     pub vault: Box<Account<'info, Vault>>,
@@ -1186,10 +1226,17 @@ pub struct AbortBurn<'info> {
     )]
     pub burn_request: Box<Account<'info, BurnRequest>>,
 
-    #[account(mut)]
+    #[account(
+        mut,
+        constraint = wsxmr_mint.key() == global_state.load()?.wsxmr_mint @ WrapSynthError::InvalidWsxmrAccount,
+    )]
     pub wsxmr_mint: Box<InterfaceAccount<'info, Mint>>,
 
-    #[account(mut)]
+    #[account(
+        mut,
+        constraint = user_wsxmr_ata.mint == wsxmr_mint.key() @ WrapSynthError::InvalidWsxmrAccount,
+        constraint = user_wsxmr_ata.owner == burn_request.user @ WrapSynthError::Unauthorized,
+    )]
     pub user_wsxmr_ata: Box<InterfaceAccount<'info, TokenAccount>>,
 
     pub token_program: Program<'info, Token2022>,
@@ -1203,6 +1250,8 @@ pub struct ForceSettleBurn<'info> {
 
     #[account(
         mut,
+        seeds = [VAULT_SEED, vault.lp_address.as_ref()],
+        bump = vault.bump,
         constraint = burn_request.lp_vault == vault.key() @ WrapSynthError::Unauthorized,
     )]
     pub vault: Box<Account<'info, Vault>>,
@@ -1224,6 +1273,8 @@ pub struct ForceSettleBurn<'info> {
     /// Pre-existing PendingReturns for burn user.
     #[account(
         mut,
+        seeds = [PENDING_RETURNS_SEED, burn_request.user.as_ref()],
+        bump = user_pending_returns.bump,
         constraint = user_pending_returns.owner == burn_request.user @ WrapSynthError::Unauthorized,
     )]
     pub user_pending_returns: Box<Account<'info, PendingReturns>>,
@@ -1261,6 +1312,8 @@ pub struct ResolveDeclinedProposal<'info> {
 
     #[account(
         mut,
+        seeds = [VAULT_SEED, vault.lp_address.as_ref()],
+        bump = vault.bump,
         constraint = burn_request.lp_vault == vault.key() @ WrapSynthError::Unauthorized,
     )]
     pub vault: Box<Account<'info, Vault>>,
@@ -1279,10 +1332,17 @@ pub struct ResolveDeclinedProposal<'info> {
     )]
     pub burn_request: Box<Account<'info, BurnRequest>>,
 
-    #[account(mut)]
+    #[account(
+        mut,
+        constraint = wsxmr_mint.key() == global_state.load()?.wsxmr_mint @ WrapSynthError::InvalidWsxmrAccount,
+    )]
     pub wsxmr_mint: Box<InterfaceAccount<'info, Mint>>,
 
-    #[account(mut)]
+    #[account(
+        mut,
+        constraint = user_wsxmr_ata.mint == wsxmr_mint.key() @ WrapSynthError::InvalidWsxmrAccount,
+        constraint = user_wsxmr_ata.owner == burn_request.user @ WrapSynthError::Unauthorized,
+    )]
     pub user_wsxmr_ata: Box<InterfaceAccount<'info, TokenAccount>>,
 
     pub token_program: Program<'info, Token2022>,

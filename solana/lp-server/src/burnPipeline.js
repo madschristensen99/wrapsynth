@@ -66,13 +66,26 @@ export class BurnPipeline {
     meta.xmrAmount = req.xmrAmount.toString();
     meta.user = req.user.toBase58();
     meta.deadline = Number(req.deadline.toString());
+    meta.pda = pda.toBase58();
+    meta.lastSeenAt = Date.now();
     this.tracked.set(id, meta);
+
+    const prior = this.store.get(id);
+    if (!prior || prior.status !== status || prior.pda !== meta.pda) {
+      this.store.set(id, {
+        status,
+        pda: meta.pda,
+        lastSeenAt: meta.lastSeenAt,
+        xmrAmount: meta.xmrAmount,
+        wsxmrAmount: meta.wsxmrAmount,
+      });
+    }
 
     switch (status) {
       case 'requested':
         return this.propose(id, pda, req, meta);
       case 'proposed':
-        return this.checkProposedDeadline(id, pda, req, meta);
+        return this.proposed(id, pda, req, meta);
       case 'committed':
         return this.finalize(id, pda, req, meta);
       case 'slashed':
@@ -143,31 +156,68 @@ export class BurnPipeline {
     this.store.set(id, { sharedAddress: meta.sharedAddress });
     this.log(`[burn ${id.slice(0, 8)}] shared address: ${meta.sharedAddress}`);
 
-    // Send the payout XMR — after the proposal is on-chain.
+    await this.ensurePayout(id, req, meta);
+  }
+
+  /**
+   * Ensure the proposed burn's Monero payout exists. This must also run while
+   * the request is already `proposed`: a daemon rejection or wallet restart can
+   * happen after propose_hash but before the payout is relayed, and the payout
+   * is not optional merely because the proposal landed.
+   */
+  async ensurePayout(id, req, meta) {
+    const entry = this.store.get(id);
+    if (entry?.moneroTxHash) {
+      meta.moneroTxHash = entry.moneroTxHash;
+      return true;
+    }
+    if (!entry?.lpSecret) {
+      meta.autoProcessError = 'xmr-send: missing persisted lpSecret';
+      this.log(`[burn ${id.slice(0, 8)}] cannot send payout — missing persisted lpSecret`);
+      return false;
+    }
+
+    if (!meta.sharedAddress) {
+      const lpPub = entry.lpPublicKey
+        ? entry.lpPublicKey.replace(/^0x/, '')
+        : hex(secrets.computePublicKey(Buffer.from(entry.lpSecret.replace(/^0x/, ''), 'hex')));
+      meta.sharedAddress = await moneroCrypto.computeBurnAddress(
+        hex(req.userPublicKey), hex(req.userViewKey), lpPub
+      );
+    }
+    if (entry.sharedAddress !== meta.sharedAddress) {
+      this.store.set(id, { sharedAddress: meta.sharedAddress });
+    }
+
     if (!moneroWallet.isWalletConfigured()) {
       if (process.env.SKIP_BURN_XMR_SEND === '1') {
         this.log(`[burn ${id.slice(0, 8)}] SKIP_BURN_XMR_SEND=1 — no XMR sent (devnet)`);
       } else {
         this.log(`[burn ${id.slice(0, 8)}] no Monero wallet — cannot send payout; user will not confirm`);
       }
-      return;
+      return false;
     }
-    if (!entry.moneroTxHash) {
-      try {
-        const res = await moneroWallet.sendXmr({
-          destination: meta.sharedAddress,
-          amountAtomic: BigInt(req.xmrAmount.toString()),
-        });
-        this.store.set(id, { moneroTxHash: res.txHash });
-        meta.moneroTxHash = res.txHash;
-        this.log(`[burn ${id.slice(0, 8)}] XMR sent: ${res.txHash}`);
-      } catch (e) {
-        meta.autoProcessError = 'xmr-send: ' + e.message;
-        this.log(`[burn ${id.slice(0, 8)}] XMR send failed: ${e.message} — will retry next tick`);
-      }
-    } else {
-      this.log(`[burn ${id.slice(0, 8)}] XMR already sent (${entry.moneroTxHash})`);
+
+    try {
+      const res = await moneroWallet.sendXmr({
+        destination: meta.sharedAddress,
+        amountAtomic: BigInt(req.xmrAmount.toString()),
+      });
+      this.store.set(id, { moneroTxHash: res.txHash });
+      meta.moneroTxHash = res.txHash;
+      meta.autoProcessError = null;
+      this.log(`[burn ${id.slice(0, 8)}] XMR sent: ${res.txHash}`);
+      return true;
+    } catch (e) {
+      meta.autoProcessError = 'xmr-send: ' + e.message;
+      this.log(`[burn ${id.slice(0, 8)}] XMR send failed: ${e.message} — will retry next tick`);
+      return false;
     }
+  }
+
+  async proposed(id, pda, req, meta) {
+    await this.ensurePayout(id, req, meta);
+    return this.checkProposedDeadline(id, pda, req, meta);
   }
 
   // ── Stage 1b: proposed waiting for user confirm — deadline check ─────────
@@ -202,6 +252,18 @@ export class BurnPipeline {
     const cur = await this.refreshReq(pda);
     if (accounts.statusName(cur.status) !== 'committed') {
       this.log(`[burn ${id.slice(0, 8)}] status moved to ${accounts.statusName(cur.status)} before finalize — skipping`);
+      return;
+    }
+    // Defense in depth: finalize reveals the LP secret, which is what makes the
+    // shared XMR spendable by the user. Never reveal it unless this process has
+    // a recorded payout transaction. This guards against crashes/operator error
+    // and against any frontend that confirms receipt prematurely.
+    if (!entry.moneroTxHash && process.env.SKIP_BURN_XMR_SEND !== '1') {
+      this.store.set(id, {
+        payoutMissing: true,
+        payoutError: 'committed burn has no recorded moneroTxHash; refusing to reveal secret',
+      });
+      this.log(`[burn ${id.slice(0, 8)}] committed but no payout tx recorded — refusing to reveal secret`);
       return;
     }
     const secret = Buffer.from(entry.lpSecret.replace(/^0x/, ''), 'hex');

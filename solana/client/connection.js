@@ -22,23 +22,26 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
  * Create a Connection. Some providers (Alchemy free tier) block
- * getProgramAccounts — when the primary URL isn't api.devnet.solana.com, GPA
- * calls are re-routed to `gpaUrl` (default: public devnet) with retries.
- * Everything else hits the primary endpoint.
+ * getProgramAccounts. GPA can optionally be re-routed with GPA_URL, but public
+ * devnet is no longer the implicit default: signature scanning is the normal
+ * discovery path, and unconditional public-devnet GPA retries caused sustained
+ * 429 cascades. Everything else hits the primary endpoint.
  */
-export function makeConnection(url, gpaUrl = process.env.GPA_URL || 'https://api.devnet.solana.com') {
+export function makeConnection(url, gpaUrl = process.env.GPA_URL || null) {
   const conn = new Connection(url, DEFAULT_COMMITMENT);
   if (!url.includes('api.devnet.solana.com') && gpaUrl && gpaUrl !== url) {
     const gpaConn = new Connection(gpaUrl, DEFAULT_COMMITMENT);
     const gpa = gpaConn.getProgramAccounts.bind(gpaConn);
+    const retries = Number(process.env.GPA_RETRIES || 3);
+    const retryDelayMs = Number(process.env.GPA_RETRY_DELAY_MS || 2000);
     conn.getProgramAccounts = async (...args) => {
       let last;
-      for (let i = 0; i < 12; i++) {
+      for (let i = 0; i < retries; i++) {
         try {
           return await gpa(...args);
         } catch (e) {
           last = e;
-          await sleep(4000);
+          if (i < retries - 1) await sleep(retryDelayMs);
         }
       }
       throw last;

@@ -3,7 +3,7 @@
 /// Threshold semantics: collateral base units per 1e8 wsXMR. For the devnet
 /// USDC substitute, 420_000_000 means 420 collateral units per 1 wsXMR.
 use crate::constants::*;
-use crate::state::Vault;
+use crate::state::{MarketPool, Vault};
 
 /// Compute actual debt from normalized debt and current global debt index.
 pub fn get_actual_debt(normalized_debt: u64, global_debt_index: u64) -> u64 {
@@ -62,9 +62,46 @@ pub fn free_collateral(v: &Vault) -> u64 {
     v.collateral_amount.saturating_sub(v.locked_collateral)
 }
 
-/// Total backing: idle free collateral plus the collateral leg deployed in co-LP.
-pub fn total_backing(v: &Vault) -> u64 {
+/// Nominal total collateral controlled by the vault before risk haircuts.
+/// Used only for sizing bonds/incentives, never for solvency/coverage checks.
+pub fn total_backing_nominal(v: &Vault) -> u64 {
     free_collateral(v).saturating_add(v.deployed_collateral)
+}
+
+/// Conservative backing value of the vault-owned collateral leg currently in
+/// the market. User-owned wsXMR never counts. The calculation starts from
+/// principal-only reserves (gross reserves less unclaimed input fees), takes
+/// the vault's current pro-rata collateral leg, caps that at original deployed
+/// face so collateral appreciation is not relied upon, and then applies the
+/// beta haircut for market/rounding risk.
+pub fn deployed_collateral_backing(pool: &MarketPool, v: &Vault) -> u64 {
+    if pool.total_shares == 0 || v.co_lp_shares == 0 {
+        return 0;
+    }
+    let principal_reserve = pool
+        .collateral_reserve
+        .saturating_sub(pool.collateral_fees_unclaimed);
+    let current_leg = ((principal_reserve as u128).saturating_mul(v.co_lp_shares)
+        / pool.total_shares)
+        .min(u64::MAX as u128) as u64;
+    let conservative_leg = current_leg.min(v.deployed_collateral);
+    ((conservative_leg as u128).saturating_mul(DEPLOYED_COLP_COLLATERAL_HAIRCUT_BPS as u128)
+        / BPS_DENOMINATOR as u128) as u64
+}
+
+/// Total backing used by solvency-sensitive paths when the market account is
+/// available: idle free collateral plus conservative current collateral-leg value.
+pub fn total_backing_with_market(pool: &MarketPool, v: &Vault) -> u64 {
+    free_collateral(v).saturating_add(deployed_collateral_backing(pool, v))
+}
+
+/// Legacy market-independent backing estimate. Do not use for solvency-critical
+/// market paths; retained only for the unused offline mint-capacity helper.
+pub fn total_backing(v: &Vault) -> u64 {
+    let deployed_haircut = ((v.deployed_collateral as u128)
+        .saturating_mul(DEPLOYED_COLP_COLLATERAL_HAIRCUT_BPS as u128)
+        / BPS_DENOMINATOR as u128) as u64;
+    free_collateral(v).saturating_add(deployed_haircut)
 }
 
 /// Coverage ratio: backing / (debt × threshold) × RATIO_PRECISION.

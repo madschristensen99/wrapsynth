@@ -20,8 +20,18 @@ if [ ! -f "$CREDS" ]; then
     echo "Missing $CREDS — create it from the header of deploy.sh (HOST/USER/PASS/...)." >&2
     exit 1
 fi
-# shellcheck disable=SC1090
-source "$CREDS"
+# Parse credentials literally. Sourcing this file would expand `$` characters
+# inside generated passwords and could execute shell syntax pasted by mistake.
+while IFS='=' read -r key value; do
+    case "$key" in
+        HOST) HOST="$value" ;;
+        USER) USER="$value" ;;
+        PASS) PASS="$value" ;;
+        PORT) PORT="$value" ;;
+        REMOTE_DIR) REMOTE_DIR="$value" ;;
+        PROTO) PROTO="$value" ;;
+    esac
+done < "$CREDS"
 
 if [ -z "${HOST:-}" ] || [ -z "${USER:-}" ] || [ -z "${PASS:-}" ]; then
     echo "Incomplete $CREDS — need HOST, USER, PASS." >&2
@@ -65,7 +75,9 @@ files = []
 for path in root.rglob('*'):
     if not path.is_file():
         continue
-    rel = path.as_posix().lstrip('./')
+    rel = path.as_posix()
+    if rel.startswith('./'):
+        rel = rel[2:]
     parts = set(rel.split('/'))
     if parts & exclude_names or rel.endswith('.log'):
         continue

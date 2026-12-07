@@ -21,6 +21,27 @@ import { BurnPipeline } from './src/burnPipeline.js';
 import { Cranks } from './src/cranks.js';
 import * as moneroWallet from './moneroWallet.js';
 
+// @solana/web3.js logs every internal 429 retry directly to console.error.
+// Keep the signal but collapse the transport noise into a periodic summary;
+// lifecycle errors still use the normal console path.
+const __origConsoleError = console.error.bind(console);
+let rpc429Count = 0;
+let rpc429WindowStart = Date.now();
+console.error = (...args) => {
+  const first = args[0];
+  if (typeof first === 'string' && first.includes('Server responded with 429 Too Many Requests')) {
+    rpc429Count += 1;
+    const now = Date.now();
+    if (now - rpc429WindowStart >= 60000) {
+      __origConsoleError(`[rpc] public RPC throttling: ${rpc429Count} 429 retries in the last minute`);
+      rpc429Count = 0;
+      rpc429WindowStart = now;
+    }
+    return;
+  }
+  __origConsoleError(...args);
+};
+
 const client = WrapSynthClient.fromDevnet(cfg.lpKeypairPath, cfg.devnetConfigPath);
 const lpPubkey = client.payer.publicKey;
 const vault = client.vaultPda(lpPubkey);
@@ -32,21 +53,59 @@ const cranks = new Cranks({ client, vault, mintStore: mintSecrets });
 
 const state = {
   startedAt: Date.now(),
-  lastScanAt: null,
-  lastScanError: null,
+  scans: {},
 };
 
-async function scanLoop() {
-  try {
-    await mints.tick();
-    await burns.tick();
-    await cranks.tick();
-    state.lastScanAt = Date.now();
-    state.lastScanError = null;
-  } catch (e) {
-    state.lastScanError = e.message ?? String(e);
-    console.error('[scan]', state.lastScanError);
+// Scan scheduler: each pipeline owns an independent non-overlapping loop.
+// Mint/burn scan failures must not starve the crank loop — cranks include
+// time-sensitive Co-LP fulfillment and timeout cleanup. A hung or failing
+// pipeline only backs off that pipeline; the others continue scanning.
+function scanDelayMs(consecutiveFailures) {
+  if (consecutiveFailures === 0) return cfg.pollMs;
+  const exp = Math.min(consecutiveFailures - 1, 5);
+  const base = Math.min(cfg.pollMs * (2 ** exp), 5 * 60 * 1000);
+  return Math.round(base + Math.random() * Math.min(base, 5000));
+}
+
+function startScanLoop(name, tick) {
+  const scanState = {
+    lastScanAt: null,
+    lastScanError: null,
+    consecutiveFailures: 0,
+    scanning: false,
+    nextScanAt: null,
+  };
+  state.scans[name] = scanState;
+
+  async function loop() {
+    if (scanState.scanning) return;
+    scanState.scanning = true;
+    try {
+      await tick();
+      if (scanState.consecutiveFailures > 0) {
+        console.log(`[scan:${name}] recovered after ${scanState.consecutiveFailures} failed scan(s)`);
+      }
+      scanState.lastScanAt = Date.now();
+      scanState.lastScanError = null;
+      scanState.consecutiveFailures = 0;
+    } catch (e) {
+      scanState.consecutiveFailures += 1;
+      scanState.lastScanError = e.message ?? String(e);
+      // Repeated identical RPC failures are expected during throttling. Keep the
+      // first occurrence visible, then summarize occasionally instead of spamming
+      // the service log every poll interval.
+      if (scanState.consecutiveFailures === 1 || scanState.consecutiveFailures % 5 === 0) {
+        console.error(`[scan:${name}] failure x${scanState.consecutiveFailures}:`, scanState.lastScanError);
+      }
+    } finally {
+      scanState.scanning = false;
+      const delay = scanDelayMs(scanState.consecutiveFailures);
+      scanState.nextScanAt = Date.now() + delay;
+      setTimeout(loop, delay);
+    }
   }
+
+  loop();
 }
 
 // ─── Start ──────────────────────────────────────────────────────────────────
@@ -144,5 +203,6 @@ async function startLpNode() {
 }
 
 startLpNode().catch((err) => console.error('[Startup] fatal startup error:', err));
-setInterval(scanLoop, cfg.pollMs);
-scanLoop();
+startScanLoop('mints', () => mints.tick());
+startScanLoop('burns', () => burns.tick());
+startScanLoop('cranks', () => cranks.tick());

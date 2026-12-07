@@ -5,7 +5,7 @@
  * IDL can be found at `target/idl/wrapsynth_vault_manager.json`.
  */
 export type WrapsynthVaultManager = {
-  "address": "C9kVasKgQiUX1BCngBjorvMA8QaFyERHvdkYdwPyy3H1",
+  "address": "38jbcSgBENeQ9xV2oqVVPYue6wdgpTBprAhJ3oUjpczZ",
   "metadata": {
     "name": "wrapsynthVaultManager",
     "version": "0.1.0",
@@ -78,6 +78,30 @@ export type WrapsynthVaultManager = {
           }
         },
         {
+          "name": "marketPool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116,
+                  95,
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
           "name": "mintRequest",
           "writable": true,
           "pda": {
@@ -112,7 +136,36 @@ export type WrapsynthVaultManager = {
           "docs": [
             "Pre-existing PendingReturns for vault LP."
           ],
-          "writable": true
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  101,
+                  110,
+                  100,
+                  105,
+                  110,
+                  103,
+                  95,
+                  114,
+                  101,
+                  116,
+                  117,
+                  114,
+                  110,
+                  115
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vault.lp_address",
+                "account": "vault"
+              }
+            ]
+          }
         },
         {
           "name": "systemProgram",
@@ -252,7 +305,26 @@ export type WrapsynthVaultManager = {
         },
         {
           "name": "vault",
-          "writable": true
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vault.lp_address",
+                "account": "vault"
+              }
+            ]
+          }
         },
         {
           "name": "globalState",
@@ -397,10 +469,6 @@ export type WrapsynthVaultManager = {
         },
         {
           "name": "auction",
-          "docs": [
-            "Optional auction record — pass when the old vault's kick is still",
-            "active-but-ended so it can be resolved to frozen inline."
-          ],
           "writable": true,
           "optional": true,
           "pda": {
@@ -423,11 +491,6 @@ export type WrapsynthVaultManager = {
               }
             ]
           }
-        },
-        {
-          "name": "kicker",
-          "writable": true,
-          "optional": true
         },
         {
           "name": "bondEscrow",
@@ -460,6 +523,11 @@ export type WrapsynthVaultManager = {
           }
         },
         {
+          "name": "kickerCollateralAta",
+          "writable": true,
+          "optional": true
+        },
+        {
           "name": "globalState",
           "writable": true,
           "pda": {
@@ -483,6 +551,9 @@ export type WrapsynthVaultManager = {
               }
             ]
           }
+        },
+        {
+          "name": "collateralMint"
         },
         {
           "name": "oldVaultCollateralEscrow",
@@ -549,6 +620,10 @@ export type WrapsynthVaultManager = {
               }
             ]
           }
+        },
+        {
+          "name": "collateralTokenProgram",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
         },
         {
           "name": "tokenProgram",
@@ -684,7 +759,14 @@ export type WrapsynthVaultManager = {
           }
         },
         {
-          "name": "kicker",
+          "name": "collateralMint"
+        },
+        {
+          "name": "kickerCollateralAta",
+          "writable": true
+        },
+        {
+          "name": "bidderCollateralAta",
           "writable": true
         },
         {
@@ -783,12 +865,126 @@ export type WrapsynthVaultManager = {
           }
         },
         {
-          "name": "tokenProgram",
-          "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+          "name": "collateralTokenProgram",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
         },
         {
-          "name": "systemProgram",
-          "address": "11111111111111111111111111111111"
+          "name": "tokenProgram",
+          "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "cancelCoLpRequest",
+      "docs": [
+        "Cancel an unfulfilled request and refund escrowed wsXMR."
+      ],
+      "discriminator": [
+        27,
+        3,
+        212,
+        166,
+        103,
+        51,
+        185,
+        169
+      ],
+      "accounts": [
+        {
+          "name": "caller",
+          "signer": true
+        },
+        {
+          "name": "vault",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vault.lp_address",
+                "account": "vault"
+              }
+            ]
+          }
+        },
+        {
+          "name": "coLpRequest",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  95,
+                  108,
+                  112,
+                  95,
+                  114,
+                  101,
+                  113,
+                  117,
+                  101,
+                  115,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "co_lp_request.request_id",
+                "account": "coLpRequest"
+              }
+            ]
+          }
+        },
+        {
+          "name": "marketPool",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116,
+                  95,
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "wsxmrMint"
+        },
+        {
+          "name": "userWsxmrAta",
+          "writable": true
+        },
+        {
+          "name": "colpRequestEscrow",
+          "writable": true
+        },
+        {
+          "name": "tokenProgram",
+          "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
         }
       ],
       "args": []
@@ -860,6 +1056,30 @@ export type WrapsynthVaultManager = {
           }
         },
         {
+          "name": "marketPool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116,
+                  95,
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
           "name": "mintRequest",
           "writable": true,
           "pda": {
@@ -894,14 +1114,72 @@ export type WrapsynthVaultManager = {
           "docs": [
             "Pre-existing PendingReturns for mint initiator (SOL refund + collateral slash)."
           ],
-          "writable": true
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  101,
+                  110,
+                  100,
+                  105,
+                  110,
+                  103,
+                  95,
+                  114,
+                  101,
+                  116,
+                  117,
+                  114,
+                  110,
+                  115
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint_request.initiator",
+                "account": "mintRequest"
+              }
+            ]
+          }
         },
         {
           "name": "lpReturns",
           "docs": [
             "Pre-existing PendingReturns for vault LP."
           ],
-          "writable": true
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  101,
+                  110,
+                  100,
+                  105,
+                  110,
+                  103,
+                  95,
+                  114,
+                  101,
+                  116,
+                  117,
+                  114,
+                  110,
+                  115
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vault.lp_address",
+                "account": "vault"
+              }
+            ]
+          }
         },
         {
           "name": "wsxmrMint",
@@ -914,6 +1192,9 @@ export type WrapsynthVaultManager = {
         {
           "name": "lpWsxmrAta",
           "writable": true
+        },
+        {
+          "name": "collateralMint"
         },
         {
           "name": "vaultCollateralEscrow",
@@ -978,6 +1259,10 @@ export type WrapsynthVaultManager = {
               }
             ]
           }
+        },
+        {
+          "name": "collateralTokenProgram",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
         },
         {
           "name": "tokenProgram",
@@ -1089,7 +1374,36 @@ export type WrapsynthVaultManager = {
           "docs": [
             "Pre-existing PendingReturns for vault LP."
           ],
-          "writable": true
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  101,
+                  110,
+                  100,
+                  105,
+                  110,
+                  103,
+                  95,
+                  114,
+                  101,
+                  116,
+                  117,
+                  114,
+                  110,
+                  115
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vault.lp_address",
+                "account": "vault"
+              }
+            ]
+          }
         },
         {
           "name": "systemProgram",
@@ -1239,6 +1553,9 @@ export type WrapsynthVaultManager = {
           }
         },
         {
+          "name": "collateralMint"
+        },
+        {
           "name": "vaultCollateralEscrow",
           "writable": true,
           "pda": {
@@ -1303,6 +1620,10 @@ export type WrapsynthVaultManager = {
           }
         },
         {
+          "name": "collateralTokenProgram",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
           "name": "tokenProgram",
           "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
         },
@@ -1322,273 +1643,6 @@ export type WrapsynthVaultManager = {
           }
         }
       ]
-    },
-    {
-      "name": "collectCoLpFees",
-      "docs": [
-        "LP or user collects accrued fees from a co-LP position."
-      ],
-      "discriminator": [
-        108,
-        252,
-        128,
-        173,
-        124,
-        40,
-        16,
-        33
-      ],
-      "accounts": [
-        {
-          "name": "caller",
-          "writable": true,
-          "signer": true
-        },
-        {
-          "name": "vault",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  118,
-                  97,
-                  117,
-                  108,
-                  116
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "vault.lp_address",
-                "account": "vault"
-              }
-            ]
-          }
-        },
-        {
-          "name": "globalState",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  103,
-                  108,
-                  111,
-                  98,
-                  97,
-                  108,
-                  95,
-                  115,
-                  116,
-                  97,
-                  116,
-                  101
-                ]
-              }
-            ]
-          }
-        },
-        {
-          "name": "coLpPosition",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  99,
-                  111,
-                  95,
-                  108,
-                  112,
-                  95,
-                  112,
-                  111,
-                  115,
-                  105,
-                  116,
-                  105,
-                  111,
-                  110
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "co_lp_position.vault",
-                "account": "coLpPosition"
-              },
-              {
-                "kind": "account",
-                "path": "co_lp_position.user",
-                "account": "coLpPosition"
-              },
-              {
-                "kind": "account",
-                "path": "co_lp_position.nonce",
-                "account": "coLpPosition"
-              }
-            ]
-          }
-        },
-        {
-          "name": "position",
-          "docs": [
-            "Orca Position account"
-          ],
-          "writable": true
-        },
-        {
-          "name": "whirlpool",
-          "docs": [
-            "Orca Whirlpool account"
-          ],
-          "writable": true
-        },
-        {
-          "name": "positionTokenAccount",
-          "writable": true
-        },
-        {
-          "name": "positionCollateralAta",
-          "writable": true
-        },
-        {
-          "name": "positionWsxmrAta",
-          "writable": true
-        },
-        {
-          "name": "vaultCollateralEscrow",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  118,
-                  97,
-                  117,
-                  108,
-                  116,
-                  95,
-                  99,
-                  111,
-                  108,
-                  108,
-                  97,
-                  116,
-                  101,
-                  114,
-                  97,
-                  108
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "vault"
-              }
-            ]
-          }
-        },
-        {
-          "name": "vaultWsolAta",
-          "docs": [
-            "wSOL ATA owned by the vault PDA — staging for unwrap-back-to-escrow.",
-            "Caller pays rent if it must be created; it is closed again before the",
-            "instruction returns."
-          ],
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "account",
-                "path": "vault"
-              },
-              {
-                "kind": "account",
-                "path": "collateralTokenProgram"
-              },
-              {
-                "kind": "account",
-                "path": "collateralMint"
-              }
-            ],
-            "program": {
-              "kind": "const",
-              "value": [
-                140,
-                151,
-                37,
-                143,
-                78,
-                36,
-                137,
-                241,
-                187,
-                61,
-                16,
-                41,
-                20,
-                142,
-                13,
-                131,
-                11,
-                90,
-                19,
-                153,
-                218,
-                255,
-                16,
-                132,
-                4,
-                142,
-                123,
-                216,
-                219,
-                233,
-                248,
-                89
-              ]
-            }
-          }
-        },
-        {
-          "name": "userWsxmrAta",
-          "writable": true
-        },
-        {
-          "name": "collateralMint",
-          "docs": [
-            "wSOL mint (spl-token program)"
-          ]
-        },
-        {
-          "name": "wsxmrMint"
-        },
-        {
-          "name": "tokenProgram",
-          "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
-        },
-        {
-          "name": "collateralTokenProgram",
-          "docs": [
-            "SPL Token (legacy) program for the wSOL leg"
-          ],
-          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
-        },
-        {
-          "name": "associatedTokenProgram",
-          "address": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
-        },
-        {
-          "name": "systemProgram",
-          "address": "11111111111111111111111111111111"
-        }
-      ],
-      "args": []
     },
     {
       "name": "confirmMoneroLock",
@@ -1682,7 +1736,6 @@ export type WrapsynthVaultManager = {
         },
         {
           "name": "globalState",
-          "writable": true,
           "pda": {
             "seeds": [
               {
@@ -1704,6 +1757,46 @@ export type WrapsynthVaultManager = {
               }
             ]
           }
+        },
+        {
+          "name": "collateralMint"
+        },
+        {
+          "name": "vaultCollateralEscrow",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116,
+                  95,
+                  99,
+                  111,
+                  108,
+                  108,
+                  97,
+                  116,
+                  101,
+                  114,
+                  97,
+                  108
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vault"
+              }
+            ]
+          }
+        },
+        {
+          "name": "collateralTokenProgram",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
         },
         {
           "name": "systemProgram",
@@ -1754,7 +1847,6 @@ export type WrapsynthVaultManager = {
         },
         {
           "name": "globalState",
-          "writable": true,
           "pda": {
             "seeds": [
               {
@@ -1822,7 +1914,6 @@ export type WrapsynthVaultManager = {
         },
         {
           "name": "globalState",
-          "writable": true,
           "pda": {
             "seeds": [
               {
@@ -1844,6 +1935,37 @@ export type WrapsynthVaultManager = {
               }
             ]
           }
+        },
+        {
+          "name": "marketPool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116,
+                  95,
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "collateralMint"
+        },
+        {
+          "name": "lpCollateralAta",
+          "writable": true
         },
         {
           "name": "vaultCollateralEscrow",
@@ -1880,10 +2002,6 @@ export type WrapsynthVaultManager = {
         },
         {
           "name": "auction",
-          "docs": [
-            "Optional auction record — pass the vault's auction PDA when a kick is",
-            "active so a GRACE-phase kick is cancelled by this deposit."
-          ],
           "writable": true,
           "optional": true,
           "pda": {
@@ -1938,8 +2056,8 @@ export type WrapsynthVaultManager = {
           }
         },
         {
-          "name": "systemProgram",
-          "address": "11111111111111111111111111111111"
+          "name": "collateralTokenProgram",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
         }
       ],
       "args": [
@@ -2052,7 +2170,39 @@ export type WrapsynthVaultManager = {
           "docs": [
             "Pre-existing PendingReturns for burn user. Created via initialize_pending_returns."
           ],
-          "writable": true
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  101,
+                  110,
+                  100,
+                  105,
+                  110,
+                  103,
+                  95,
+                  114,
+                  101,
+                  116,
+                  117,
+                  114,
+                  110,
+                  115
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "burn_request.user",
+                "account": "burnRequest"
+              }
+            ]
+          }
+        },
+        {
+          "name": "collateralMint"
         },
         {
           "name": "vaultCollateralEscrow",
@@ -2117,6 +2267,10 @@ export type WrapsynthVaultManager = {
               }
             ]
           }
+        },
+        {
+          "name": "collateralTokenProgram",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
         },
         {
           "name": "tokenProgram",
@@ -2206,6 +2360,30 @@ export type WrapsynthVaultManager = {
           }
         },
         {
+          "name": "marketPool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116,
+                  95,
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
           "name": "mintRequest",
           "writable": true,
           "pda": {
@@ -2252,7 +2430,39 @@ export type WrapsynthVaultManager = {
           "docs": [
             "Pre-existing PendingReturns for mint initiator. Created via initialize_pending_returns."
           ],
-          "writable": true
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  101,
+                  110,
+                  100,
+                  105,
+                  110,
+                  103,
+                  95,
+                  114,
+                  101,
+                  116,
+                  117,
+                  114,
+                  110,
+                  115
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint_request.initiator",
+                "account": "mintRequest"
+              }
+            ]
+          }
+        },
+        {
+          "name": "collateralMint"
         },
         {
           "name": "vaultCollateralEscrow",
@@ -2319,6 +2529,10 @@ export type WrapsynthVaultManager = {
           }
         },
         {
+          "name": "collateralTokenProgram",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
           "name": "tokenProgram",
           "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
         },
@@ -2349,7 +2563,26 @@ export type WrapsynthVaultManager = {
         },
         {
           "name": "vault",
-          "writable": true
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vault.lp_address",
+                "account": "vault"
+              }
+            ]
+          }
         },
         {
           "name": "globalState",
@@ -2411,7 +2644,39 @@ export type WrapsynthVaultManager = {
           "docs": [
             "Pre-existing PendingReturns for burn user."
           ],
-          "writable": true
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  101,
+                  110,
+                  100,
+                  105,
+                  110,
+                  103,
+                  95,
+                  114,
+                  101,
+                  116,
+                  117,
+                  114,
+                  110,
+                  115
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "burn_request.user",
+                "account": "burnRequest"
+              }
+            ]
+          }
+        },
+        {
+          "name": "collateralMint"
         },
         {
           "name": "vaultCollateralEscrow",
@@ -2478,6 +2743,10 @@ export type WrapsynthVaultManager = {
           }
         },
         {
+          "name": "collateralTokenProgram",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
           "name": "tokenProgram",
           "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
         },
@@ -2487,6 +2756,243 @@ export type WrapsynthVaultManager = {
         }
       ],
       "args": []
+    },
+    {
+      "name": "fulfillCoLp",
+      "docs": [
+        "LP fulfills an escrowed co-LP request at exact pool proportionality."
+      ],
+      "discriminator": [
+        11,
+        190,
+        227,
+        55,
+        113,
+        38,
+        223,
+        22
+      ],
+      "accounts": [
+        {
+          "name": "lp",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "lp"
+              }
+            ]
+          }
+        },
+        {
+          "name": "globalState",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108,
+                  95,
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "marketPool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116,
+                  95,
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "coLpRequest",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  95,
+                  108,
+                  112,
+                  95,
+                  114,
+                  101,
+                  113,
+                  117,
+                  101,
+                  115,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "co_lp_request.request_id",
+                "account": "coLpRequest"
+              }
+            ]
+          }
+        },
+        {
+          "name": "coLpPosition",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  95,
+                  108,
+                  112,
+                  95,
+                  112,
+                  111,
+                  115,
+                  105,
+                  116,
+                  105,
+                  111,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vault"
+              },
+              {
+                "kind": "account",
+                "path": "co_lp_request.user",
+                "account": "coLpRequest"
+              },
+              {
+                "kind": "account",
+                "path": "co_lp_request.position_nonce",
+                "account": "coLpRequest"
+              }
+            ]
+          }
+        },
+        {
+          "name": "collateralMint",
+          "writable": true
+        },
+        {
+          "name": "wsxmrMint",
+          "writable": true
+        },
+        {
+          "name": "vaultCollateralEscrow",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116,
+                  95,
+                  99,
+                  111,
+                  108,
+                  108,
+                  97,
+                  116,
+                  101,
+                  114,
+                  97,
+                  108
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vault"
+              }
+            ]
+          }
+        },
+        {
+          "name": "marketCollateralVault",
+          "writable": true
+        },
+        {
+          "name": "marketWsxmrVault",
+          "writable": true
+        },
+        {
+          "name": "colpRequestEscrow",
+          "writable": true
+        },
+        {
+          "name": "collateralTokenProgram",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "tokenProgram",
+          "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+        },
+        {
+          "name": "systemProgram",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "collateralAmount",
+          "type": "u64"
+        }
+      ]
     },
     {
       "name": "initialize",
@@ -2534,8 +3040,7 @@ export type WrapsynthVaultManager = {
         {
           "name": "wsxmrMint",
           "docs": [
-            "wsXMR Token-2022 mint PDA. Allocated and initialized manually in handler",
-            "to avoid Anchor 0.30 double-init bug with InterfaceAccount<Mint> + Token-2022."
+            "wsXMR Token-2022 mint PDA, manually allocated/initialized in the handler."
           ],
           "writable": true,
           "pda": {
@@ -2559,8 +3064,53 @@ export type WrapsynthVaultManager = {
           }
         },
         {
+          "name": "collateralMint",
+          "docs": [
+            "Existing 6-decimal collateral mint. Not created by the program: devnet",
+            "uses a labelled substitute minted by the deployment script."
+          ]
+        },
+        {
+          "name": "programCollateralVault",
+          "docs": [
+            "Program collateral pool backing pending collateral returns."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  103,
+                  114,
+                  97,
+                  109,
+                  95,
+                  99,
+                  111,
+                  108,
+                  108,
+                  97,
+                  116,
+                  101,
+                  114,
+                  97,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
           "name": "tokenProgram",
           "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+        },
+        {
+          "name": "collateralTokenProgram",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
         },
         {
           "name": "systemProgram",
@@ -2572,6 +3122,218 @@ export type WrapsynthVaultManager = {
         }
       ],
       "args": []
+    },
+    {
+      "name": "initializeMarket",
+      "docs": [
+        "Create the program-owned wsXMR/collateral market and risk oracle."
+      ],
+      "discriminator": [
+        35,
+        35,
+        189,
+        193,
+        155,
+        48,
+        170,
+        203
+      ],
+      "accounts": [
+        {
+          "name": "authority",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "globalState",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108,
+                  95,
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "marketPool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116,
+                  95,
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "collateralMint"
+        },
+        {
+          "name": "wsxmrMint"
+        },
+        {
+          "name": "marketCollateralVault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116,
+                  95,
+                  99,
+                  111,
+                  108,
+                  108,
+                  97,
+                  116,
+                  101,
+                  114,
+                  97,
+                  108,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "marketWsxmrVault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116,
+                  95,
+                  119,
+                  115,
+                  120,
+                  109,
+                  114,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "colpRequestEscrow",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  95,
+                  108,
+                  112,
+                  95,
+                  114,
+                  101,
+                  113,
+                  117,
+                  101,
+                  115,
+                  116,
+                  95,
+                  101,
+                  115,
+                  99,
+                  114,
+                  111,
+                  119
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "collateralTokenProgram",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "tokenProgram",
+          "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+        },
+        {
+          "name": "systemProgram",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "shortWindow",
+          "type": "u32"
+        },
+        {
+          "name": "mediumWindow",
+          "type": "u32"
+        },
+        {
+          "name": "longWindow",
+          "type": "u32"
+        },
+        {
+          "name": "minLiquidity",
+          "type": "u128"
+        },
+        {
+          "name": "minDepthValue",
+          "type": "u64"
+        }
+      ]
     },
     {
       "name": "initializePendingReturns",
@@ -2700,6 +3462,30 @@ export type WrapsynthVaultManager = {
           }
         },
         {
+          "name": "marketPool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116,
+                  95,
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
           "name": "mintRequest",
           "writable": true,
           "pda": {
@@ -2731,9 +3517,28 @@ export type WrapsynthVaultManager = {
         {
           "name": "griefingEscrow",
           "docs": [
-            "SOL escrow account for griefing deposit (created by initiator, lamports checked)"
+            "Canonical program-controlled SOL escrow account for griefing deposits."
           ],
-          "writable": true
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  111,
+                  108,
+                  95,
+                  101,
+                  115,
+                  99,
+                  114,
+                  111,
+                  119
+                ]
+              }
+            ]
+          }
         },
         {
           "name": "initiatorPendingReturns",
@@ -2876,6 +3681,13 @@ export type WrapsynthVaultManager = {
           }
         },
         {
+          "name": "collateralMint"
+        },
+        {
+          "name": "kickerCollateralAta",
+          "writable": true
+        },
+        {
           "name": "bondEscrow",
           "writable": true,
           "pda": {
@@ -2927,6 +3739,34 @@ export type WrapsynthVaultManager = {
               }
             ]
           }
+        },
+        {
+          "name": "marketPool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116,
+                  95,
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "collateralTokenProgram",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
         },
         {
           "name": "systemProgram",
@@ -3172,6 +4012,30 @@ export type WrapsynthVaultManager = {
           }
         },
         {
+          "name": "marketPool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116,
+                  95,
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
           "name": "mintRequest",
           "writable": true,
           "pda": {
@@ -3301,6 +4165,13 @@ export type WrapsynthVaultManager = {
           }
         },
         {
+          "name": "collateralMint"
+        },
+        {
+          "name": "kickerCollateralAta",
+          "writable": true
+        },
+        {
           "name": "bondEscrow",
           "writable": true,
           "pda": {
@@ -3354,291 +4225,15 @@ export type WrapsynthVaultManager = {
           }
         },
         {
+          "name": "collateralTokenProgram",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
           "name": "systemProgram",
           "address": "11111111111111111111111111111111"
         }
       ],
       "args": []
-    },
-    {
-      "name": "rebalanceCoLp",
-      "docs": [
-        "Keeper drains a co-LP position for rebalancing (re-open via user_open_co_lp)."
-      ],
-      "discriminator": [
-        54,
-        103,
-        200,
-        77,
-        47,
-        2,
-        60,
-        204
-      ],
-      "accounts": [
-        {
-          "name": "caller",
-          "writable": true,
-          "signer": true
-        },
-        {
-          "name": "vault",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  118,
-                  97,
-                  117,
-                  108,
-                  116
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "vault.lp_address",
-                "account": "vault"
-              }
-            ]
-          }
-        },
-        {
-          "name": "globalState",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  103,
-                  108,
-                  111,
-                  98,
-                  97,
-                  108,
-                  95,
-                  115,
-                  116,
-                  97,
-                  116,
-                  101
-                ]
-              }
-            ]
-          }
-        },
-        {
-          "name": "coLpPosition",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  99,
-                  111,
-                  95,
-                  108,
-                  112,
-                  95,
-                  112,
-                  111,
-                  115,
-                  105,
-                  116,
-                  105,
-                  111,
-                  110
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "co_lp_position.vault",
-                "account": "coLpPosition"
-              },
-              {
-                "kind": "account",
-                "path": "co_lp_position.user",
-                "account": "coLpPosition"
-              },
-              {
-                "kind": "account",
-                "path": "co_lp_position.nonce",
-                "account": "coLpPosition"
-              }
-            ]
-          }
-        },
-        {
-          "name": "position",
-          "docs": [
-            "Orca Position account"
-          ],
-          "writable": true
-        },
-        {
-          "name": "whirlpool",
-          "docs": [
-            "Orca Whirlpool account"
-          ],
-          "writable": true
-        },
-        {
-          "name": "positionTokenAccount",
-          "writable": true
-        },
-        {
-          "name": "tickArrayLower",
-          "writable": true
-        },
-        {
-          "name": "tickArrayUpper",
-          "writable": true
-        },
-        {
-          "name": "positionCollateralAta",
-          "writable": true
-        },
-        {
-          "name": "positionWsxmrAta",
-          "writable": true
-        },
-        {
-          "name": "vaultCollateralEscrow",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  118,
-                  97,
-                  117,
-                  108,
-                  116,
-                  95,
-                  99,
-                  111,
-                  108,
-                  108,
-                  97,
-                  116,
-                  101,
-                  114,
-                  97,
-                  108
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "vault"
-              }
-            ]
-          }
-        },
-        {
-          "name": "vaultWsolAta",
-          "docs": [
-            "wSOL ATA owned by the vault PDA — staging for unwrap-back-to-escrow.",
-            "Caller pays rent if it must be created; it is closed again before the",
-            "instruction returns."
-          ],
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "account",
-                "path": "vault"
-              },
-              {
-                "kind": "account",
-                "path": "collateralTokenProgram"
-              },
-              {
-                "kind": "account",
-                "path": "collateralMint"
-              }
-            ],
-            "program": {
-              "kind": "const",
-              "value": [
-                140,
-                151,
-                37,
-                143,
-                78,
-                36,
-                137,
-                241,
-                187,
-                61,
-                16,
-                41,
-                20,
-                142,
-                13,
-                131,
-                11,
-                90,
-                19,
-                153,
-                218,
-                255,
-                16,
-                132,
-                4,
-                142,
-                123,
-                216,
-                219,
-                233,
-                248,
-                89
-              ]
-            }
-          }
-        },
-        {
-          "name": "userWsxmrAta",
-          "writable": true
-        },
-        {
-          "name": "collateralMint",
-          "docs": [
-            "wSOL mint (spl-token program)"
-          ]
-        },
-        {
-          "name": "wsxmrMint"
-        },
-        {
-          "name": "tokenProgram",
-          "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
-        },
-        {
-          "name": "collateralTokenProgram",
-          "docs": [
-            "SPL Token (legacy) program for the wSOL leg"
-          ],
-          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
-        },
-        {
-          "name": "associatedTokenProgram",
-          "address": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
-        },
-        {
-          "name": "systemProgram",
-          "address": "11111111111111111111111111111111"
-        }
-      ],
-      "args": [
-        {
-          "name": "newRangeBps",
-          "type": "u16"
-        }
-      ]
     },
     {
       "name": "reclaimParkedDeposit",
@@ -3741,7 +4336,39 @@ export type WrapsynthVaultManager = {
           "docs": [
             "Pre-existing PendingReturns for mint initiator (collateral slash + SOL refund)."
           ],
-          "writable": true
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  101,
+                  110,
+                  100,
+                  105,
+                  110,
+                  103,
+                  95,
+                  114,
+                  101,
+                  116,
+                  117,
+                  114,
+                  110,
+                  115
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint_request.initiator",
+                "account": "mintRequest"
+              }
+            ]
+          }
+        },
+        {
+          "name": "collateralMint"
         },
         {
           "name": "vaultCollateralEscrow",
@@ -3806,6 +4433,10 @@ export type WrapsynthVaultManager = {
               }
             ]
           }
+        },
+        {
+          "name": "collateralTokenProgram",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
         },
         {
           "name": "tokenProgram",
@@ -3934,6 +4565,30 @@ export type WrapsynthVaultManager = {
           }
         },
         {
+          "name": "marketPool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116,
+                  95,
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
           "name": "wsxmrMint",
           "writable": true
         },
@@ -3943,10 +4598,6 @@ export type WrapsynthVaultManager = {
         },
         {
           "name": "auction",
-          "docs": [
-            "Optional auction record — pass when a kick is active (GRACE cancel or",
-            "full-debt post-grace rescue)."
-          ],
           "writable": true,
           "optional": true,
           "pda": {
@@ -4035,12 +4686,17 @@ export type WrapsynthVaultManager = {
           }
         },
         {
-          "name": "tokenProgram",
-          "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+          "name": "collateralMint",
+          "optional": true
         },
         {
-          "name": "systemProgram",
-          "address": "11111111111111111111111111111111"
+          "name": "collateralTokenProgram",
+          "optional": true,
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "tokenProgram",
+          "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
         }
       ],
       "args": [
@@ -4111,6 +4767,30 @@ export type WrapsynthVaultManager = {
                   97,
                   116,
                   101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "marketPool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116,
+                  95,
+                  112,
+                  111,
+                  111,
+                  108
                 ]
               }
             ]
@@ -4272,6 +4952,30 @@ export type WrapsynthVaultManager = {
           }
         },
         {
+          "name": "marketPool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116,
+                  95,
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
           "name": "burnRequest",
           "writable": true,
           "pda": {
@@ -4348,6 +5052,177 @@ export type WrapsynthVaultManager = {
               32
             ]
           }
+        },
+        {
+          "name": "requestId",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "requestCoLp",
+      "docs": [
+        "Third-party user escrows wsXMR on-chain for LP fulfillment."
+      ],
+      "discriminator": [
+        174,
+        117,
+        74,
+        26,
+        5,
+        143,
+        22,
+        38
+      ],
+      "accounts": [
+        {
+          "name": "user",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "vault",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vault.lp_address",
+                "account": "vault"
+              }
+            ]
+          }
+        },
+        {
+          "name": "globalState",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108,
+                  95,
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "marketPool",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116,
+                  95,
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "coLpRequest",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  95,
+                  108,
+                  112,
+                  95,
+                  114,
+                  101,
+                  113,
+                  117,
+                  101,
+                  115,
+                  116
+                ]
+              },
+              {
+                "kind": "arg",
+                "path": "requestId"
+              }
+            ]
+          }
+        },
+        {
+          "name": "wsxmrMint"
+        },
+        {
+          "name": "userWsxmrAta",
+          "writable": true
+        },
+        {
+          "name": "colpRequestEscrow",
+          "writable": true
+        },
+        {
+          "name": "marketCollateralVault"
+        },
+        {
+          "name": "marketWsxmrVault"
+        },
+        {
+          "name": "tokenProgram",
+          "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+        },
+        {
+          "name": "systemProgram",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "wsxmrAmount",
+          "type": "u64"
+        },
+        {
+          "name": "minCollateralAmount",
+          "type": "u64"
+        },
+        {
+          "name": "deadline",
+          "type": "i64"
         },
         {
           "name": "requestId",
@@ -4526,6 +5401,9 @@ export type WrapsynthVaultManager = {
           "writable": true
         },
         {
+          "name": "collateralMint"
+        },
+        {
           "name": "vaultCollateralEscrow",
           "writable": true,
           "pda": {
@@ -4590,6 +5468,10 @@ export type WrapsynthVaultManager = {
           }
         },
         {
+          "name": "collateralTokenProgram",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
           "name": "tokenProgram",
           "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
         },
@@ -4620,7 +5502,26 @@ export type WrapsynthVaultManager = {
         },
         {
           "name": "vault",
-          "writable": true
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vault.lp_address",
+                "account": "vault"
+              }
+            ]
+          }
         },
         {
           "name": "globalState",
@@ -4776,7 +5677,10 @@ export type WrapsynthVaultManager = {
           }
         },
         {
-          "name": "kicker",
+          "name": "collateralMint"
+        },
+        {
+          "name": "kickerCollateralAta",
           "writable": true
         },
         {
@@ -4866,8 +5770,8 @@ export type WrapsynthVaultManager = {
           }
         },
         {
-          "name": "systemProgram",
-          "address": "11111111111111111111111111111111"
+          "name": "collateralTokenProgram",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
         }
       ],
       "args": []
@@ -4995,6 +5899,83 @@ export type WrapsynthVaultManager = {
       ]
     },
     {
+      "name": "setBootstrapDebtCaps",
+      "discriminator": [
+        234,
+        21,
+        111,
+        70,
+        122,
+        35,
+        144,
+        15
+      ],
+      "accounts": [
+        {
+          "name": "authority",
+          "signer": true
+        },
+        {
+          "name": "globalState",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108,
+                  95,
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "marketPool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116,
+                  95,
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "args": [
+        {
+          "name": "globalCap",
+          "type": "u64"
+        },
+        {
+          "name": "vaultCap",
+          "type": "u64"
+        }
+      ]
+    },
+    {
       "name": "setBurnTimeout",
       "discriminator": [
         147,
@@ -5094,7 +6075,7 @@ export type WrapsynthVaultManager = {
     {
       "name": "setMaxCoLpRange",
       "docs": [
-        "LP sets the preferred max co-LP range width (basis points)."
+        "Legacy LP range preference, retained for compatibility; native positions are full-range."
       ],
       "discriminator": [
         50,
@@ -5287,6 +6268,56 @@ export type WrapsynthVaultManager = {
       ]
     },
     {
+      "name": "setMintPaused",
+      "discriminator": [
+        122,
+        112,
+        56,
+        49,
+        172,
+        101,
+        49,
+        228
+      ],
+      "accounts": [
+        {
+          "name": "authority",
+          "signer": true
+        },
+        {
+          "name": "globalState",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108,
+                  95,
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "args": [
+        {
+          "name": "paused",
+          "type": "bool"
+        }
+      ]
+    },
+    {
       "name": "setMintReady",
       "discriminator": [
         109,
@@ -5345,6 +6376,30 @@ export type WrapsynthVaultManager = {
                   97,
                   116,
                   101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "marketPool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116,
+                  95,
+                  112,
+                  111,
+                  111,
+                  108
                 ]
               }
             ]
@@ -5686,7 +6741,39 @@ export type WrapsynthVaultManager = {
           "docs": [
             "Pre-existing PendingReturns for burn user. Created via initialize_pending_returns."
           ],
-          "writable": true
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  101,
+                  110,
+                  100,
+                  105,
+                  110,
+                  103,
+                  95,
+                  114,
+                  101,
+                  116,
+                  117,
+                  114,
+                  110,
+                  115
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "burn_request.user",
+                "account": "burnRequest"
+              }
+            ]
+          }
+        },
+        {
+          "name": "collateralMint"
         },
         {
           "name": "vaultCollateralEscrow",
@@ -5753,6 +6840,10 @@ export type WrapsynthVaultManager = {
           }
         },
         {
+          "name": "collateralTokenProgram",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
           "name": "tokenProgram",
           "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
         },
@@ -5762,6 +6853,122 @@ export type WrapsynthVaultManager = {
         }
       ],
       "args": []
+    },
+    {
+      "name": "swap",
+      "docs": [
+        "Exact-in swap in the endogenous market."
+      ],
+      "discriminator": [
+        248,
+        198,
+        158,
+        145,
+        225,
+        117,
+        135,
+        200
+      ],
+      "accounts": [
+        {
+          "name": "user",
+          "signer": true
+        },
+        {
+          "name": "globalState",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108,
+                  95,
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "marketPool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116,
+                  95,
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "collateralMint",
+          "writable": true
+        },
+        {
+          "name": "wsxmrMint",
+          "writable": true
+        },
+        {
+          "name": "marketCollateralVault",
+          "writable": true
+        },
+        {
+          "name": "marketWsxmrVault",
+          "writable": true
+        },
+        {
+          "name": "userCollateralAta",
+          "writable": true
+        },
+        {
+          "name": "userWsxmrAta",
+          "writable": true
+        },
+        {
+          "name": "collateralTokenProgram",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "tokenProgram",
+          "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+        }
+      ],
+      "args": [
+        {
+          "name": "collateralIn",
+          "type": "bool"
+        },
+        {
+          "name": "amountIn",
+          "type": "u64"
+        },
+        {
+          "name": "minOut",
+          "type": "u64"
+        }
+      ]
     },
     {
       "name": "sweepUnclaimedExpiredMint",
@@ -5864,7 +7071,39 @@ export type WrapsynthVaultManager = {
           "docs": [
             "Pre-existing PendingReturns for mint initiator (collateral slash + SOL refund)."
           ],
-          "writable": true
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  101,
+                  110,
+                  100,
+                  105,
+                  110,
+                  103,
+                  95,
+                  114,
+                  101,
+                  116,
+                  117,
+                  114,
+                  110,
+                  115
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint_request.initiator",
+                "account": "mintRequest"
+              }
+            ]
+          }
+        },
+        {
+          "name": "collateralMint"
         },
         {
           "name": "vaultCollateralEscrow",
@@ -5931,6 +7170,10 @@ export type WrapsynthVaultManager = {
           }
         },
         {
+          "name": "collateralTokenProgram",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
           "name": "tokenProgram",
           "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
         },
@@ -5942,9 +7185,59 @@ export type WrapsynthVaultManager = {
       "args": []
     },
     {
+      "name": "transferAuthority",
+      "discriminator": [
+        48,
+        169,
+        76,
+        72,
+        229,
+        180,
+        55,
+        161
+      ],
+      "accounts": [
+        {
+          "name": "authority",
+          "signer": true
+        },
+        {
+          "name": "globalState",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108,
+                  95,
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "args": [
+        {
+          "name": "newAuthority",
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
       "name": "unwindCoLp",
       "docs": [
-        "LP or user closes a co-LP position and distributes proceeds."
+        "Close a co-LP position; permissionless while the vault is kicked."
       ],
       "discriminator": [
         198,
@@ -5959,7 +7252,6 @@ export type WrapsynthVaultManager = {
       "accounts": [
         {
           "name": "caller",
-          "writable": true,
           "signer": true
         },
         {
@@ -6005,6 +7297,30 @@ export type WrapsynthVaultManager = {
                   97,
                   116,
                   101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "marketPool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116,
+                  95,
+                  112,
+                  111,
+                  111,
+                  108
                 ]
               }
             ]
@@ -6053,44 +7369,11 @@ export type WrapsynthVaultManager = {
           }
         },
         {
-          "name": "position",
-          "docs": [
-            "Orca Position account"
-          ],
+          "name": "collateralMint",
           "writable": true
         },
         {
-          "name": "whirlpool",
-          "docs": [
-            "Orca Whirlpool account"
-          ],
-          "writable": true
-        },
-        {
-          "name": "positionMint",
-          "docs": [
-            "Position NFT mint"
-          ],
-          "writable": true
-        },
-        {
-          "name": "positionTokenAccount",
-          "writable": true
-        },
-        {
-          "name": "tickArrayLower",
-          "writable": true
-        },
-        {
-          "name": "tickArrayUpper",
-          "writable": true
-        },
-        {
-          "name": "positionCollateralAta",
-          "writable": true
-        },
-        {
-          "name": "positionWsxmrAta",
+          "name": "wsxmrMint",
           "writable": true
         },
         {
@@ -6127,98 +7410,32 @@ export type WrapsynthVaultManager = {
           }
         },
         {
-          "name": "vaultWsolAta",
-          "docs": [
-            "wSOL ATA owned by the vault PDA — staging for unwrap-back-to-escrow.",
-            "Caller pays rent if it must be created; it is closed again before the",
-            "instruction returns."
-          ],
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "account",
-                "path": "vault"
-              },
-              {
-                "kind": "account",
-                "path": "collateralTokenProgram"
-              },
-              {
-                "kind": "account",
-                "path": "collateralMint"
-              }
-            ],
-            "program": {
-              "kind": "const",
-              "value": [
-                140,
-                151,
-                37,
-                143,
-                78,
-                36,
-                137,
-                241,
-                187,
-                61,
-                16,
-                41,
-                20,
-                142,
-                13,
-                131,
-                11,
-                90,
-                19,
-                153,
-                218,
-                255,
-                16,
-                132,
-                4,
-                142,
-                123,
-                216,
-                219,
-                233,
-                248,
-                89
-              ]
-            }
-          }
+          "name": "marketCollateralVault",
+          "writable": true
+        },
+        {
+          "name": "marketWsxmrVault",
+          "writable": true
+        },
+        {
+          "name": "userCollateralAta",
+          "writable": true
+        },
+        {
+          "name": "lpWsxmrAta",
+          "writable": true
         },
         {
           "name": "userWsxmrAta",
           "writable": true
         },
         {
-          "name": "collateralMint",
-          "docs": [
-            "wSOL mint (spl-token program)"
-          ]
-        },
-        {
-          "name": "wsxmrMint"
+          "name": "collateralTokenProgram",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
         },
         {
           "name": "tokenProgram",
           "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
-        },
-        {
-          "name": "collateralTokenProgram",
-          "docs": [
-            "SPL Token (legacy) program for the wSOL leg"
-          ],
-          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
-        },
-        {
-          "name": "associatedTokenProgram",
-          "address": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
-        },
-        {
-          "name": "systemProgram",
-          "address": "11111111111111111111111111111111"
         }
       ],
       "args": []
@@ -6226,8 +7443,7 @@ export type WrapsynthVaultManager = {
     {
       "name": "userOpenCoLp",
       "docs": [
-        "User pairs wsXMR with vault idle SOL collateral to open a position.",
-        "Both leg amounts are caller-supplied (EVM userOpenCoLP parity)."
+        "LP-only direct co-LP bootstrap/open."
       ],
       "discriminator": [
         136,
@@ -6241,7 +7457,7 @@ export type WrapsynthVaultManager = {
       ],
       "accounts": [
         {
-          "name": "user",
+          "name": "lp",
           "writable": true,
           "signer": true
         },
@@ -6262,8 +7478,7 @@ export type WrapsynthVaultManager = {
               },
               {
                 "kind": "account",
-                "path": "vault.lp_address",
-                "account": "vault"
+                "path": "lp"
               }
             ]
           }
@@ -6288,6 +7503,30 @@ export type WrapsynthVaultManager = {
                   97,
                   116,
                   101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "marketPool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116,
+                  95,
+                  112,
+                  111,
+                  111,
+                  108
                 ]
               }
             ]
@@ -6323,7 +7562,7 @@ export type WrapsynthVaultManager = {
               },
               {
                 "kind": "account",
-                "path": "user"
+                "path": "lp"
               },
               {
                 "kind": "arg",
@@ -6333,63 +7572,11 @@ export type WrapsynthVaultManager = {
           }
         },
         {
-          "name": "positionMint",
-          "docs": [
-            "Position NFT mint (Token-2022 with metadata extensions) — created by the program"
-          ],
+          "name": "collateralMint",
           "writable": true
         },
         {
-          "name": "positionTokenAccount",
-          "docs": [
-            "ATA holding the position NFT — created by the program"
-          ],
-          "writable": true
-        },
-        {
-          "name": "position",
-          "docs": [
-            "Orca Position PDA (derived from position_mint)"
-          ],
-          "writable": true
-        },
-        {
-          "name": "whirlpool",
-          "docs": [
-            "Orca Whirlpool account (mutated by increase_liquidity)"
-          ],
-          "writable": true
-        },
-        {
-          "name": "tickArrayLower",
-          "docs": [
-            "Whirlpool-internal accounts (token_vault_a/b, token_badge_a/b,",
-            "whirlpools_config_extension, metadata_update_auth, whirlpool_program) are",
-            "passed via ctx.remaining_accounts — keeping them out of the struct avoids a",
-            "~4KB try_accounts stack frame overflow."
-          ],
-          "writable": true
-        },
-        {
-          "name": "tickArrayUpper",
-          "writable": true
-        },
-        {
-          "name": "positionCollateralAta",
-          "docs": [
-            "Program-owned QQQx ATA (position token_owner_account_a)"
-          ],
-          "writable": true
-        },
-        {
-          "name": "positionWsxmrAta",
-          "docs": [
-            "Program-owned wsXMR ATA (position token_owner_account_b)"
-          ],
-          "writable": true
-        },
-        {
-          "name": "userWsxmrAta",
+          "name": "wsxmrMint",
           "writable": true
         },
         {
@@ -6426,90 +7613,24 @@ export type WrapsynthVaultManager = {
           }
         },
         {
-          "name": "vaultWsolAta",
-          "docs": [
-            "wSOL ATA owned by the vault PDA — staging account for wrapping escrow",
-            "SOL into pool-deployable wSOL. Opened fresh and closed (unwrapped back",
-            "to the escrow) within each co-LP instruction."
-          ],
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "account",
-                "path": "vault"
-              },
-              {
-                "kind": "account",
-                "path": "collateralTokenProgram"
-              },
-              {
-                "kind": "account",
-                "path": "collateralMint"
-              }
-            ],
-            "program": {
-              "kind": "const",
-              "value": [
-                140,
-                151,
-                37,
-                143,
-                78,
-                36,
-                137,
-                241,
-                187,
-                61,
-                16,
-                41,
-                20,
-                142,
-                13,
-                131,
-                11,
-                90,
-                19,
-                153,
-                218,
-                255,
-                16,
-                132,
-                4,
-                142,
-                123,
-                216,
-                219,
-                233,
-                248,
-                89
-              ]
-            }
-          }
+          "name": "marketCollateralVault",
+          "writable": true
         },
         {
-          "name": "collateralMint",
-          "docs": [
-            "wSOL mint (spl-token program)"
-          ]
+          "name": "marketWsxmrVault",
+          "writable": true
         },
         {
-          "name": "wsxmrMint"
+          "name": "lpWsxmrAta",
+          "writable": true
+        },
+        {
+          "name": "collateralTokenProgram",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
         },
         {
           "name": "tokenProgram",
           "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
-        },
-        {
-          "name": "collateralTokenProgram",
-          "docs": [
-            "SPL Token (legacy) program for the wSOL leg"
-          ],
-          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
-        },
-        {
-          "name": "associatedTokenProgram",
-          "address": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
         },
         {
           "name": "systemProgram",
@@ -6573,7 +7694,6 @@ export type WrapsynthVaultManager = {
         },
         {
           "name": "globalState",
-          "writable": true,
           "pda": {
             "seeds": [
               {
@@ -6595,6 +7715,37 @@ export type WrapsynthVaultManager = {
               }
             ]
           }
+        },
+        {
+          "name": "marketPool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116,
+                  95,
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "collateralMint"
+        },
+        {
+          "name": "lpCollateralAta",
+          "writable": true
         },
         {
           "name": "vaultCollateralEscrow",
@@ -6630,8 +7781,8 @@ export type WrapsynthVaultManager = {
           }
         },
         {
-          "name": "systemProgram",
-          "address": "11111111111111111111111111111111"
+          "name": "collateralTokenProgram",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
         }
       ],
       "args": [
@@ -6717,6 +7868,9 @@ export type WrapsynthVaultManager = {
           }
         },
         {
+          "name": "collateralMint"
+        },
+        {
           "name": "collateralEscrow",
           "writable": true,
           "pda": {
@@ -6746,6 +7900,14 @@ export type WrapsynthVaultManager = {
               }
             ]
           }
+        },
+        {
+          "name": "ownerCollateralAta",
+          "writable": true
+        },
+        {
+          "name": "collateralTokenProgram",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
         },
         {
           "name": "systemProgram",
@@ -6904,6 +8066,19 @@ export type WrapsynthVaultManager = {
       ]
     },
     {
+      "name": "coLpRequest",
+      "discriminator": [
+        10,
+        119,
+        219,
+        8,
+        159,
+        234,
+        73,
+        24
+      ]
+    },
+    {
       "name": "globalState",
       "discriminator": [
         163,
@@ -6914,6 +8089,19 @@ export type WrapsynthVaultManager = {
         123,
         133,
         98
+      ]
+    },
+    {
+      "name": "marketPool",
+      "discriminator": [
+        180,
+        105,
+        154,
+        232,
+        165,
+        224,
+        174,
+        203
       ]
     },
     {
@@ -6953,6 +8141,34 @@ export type WrapsynthVaultManager = {
         152,
         117,
         119
+      ]
+    }
+  ],
+  "events": [
+    {
+      "name": "burnLifecycleEvent",
+      "discriminator": [
+        212,
+        218,
+        204,
+        174,
+        88,
+        97,
+        230,
+        61
+      ]
+    },
+    {
+      "name": "mintLifecycleEvent",
+      "discriminator": [
+        190,
+        113,
+        124,
+        18,
+        107,
+        81,
+        76,
+        96
       ]
     }
   ],
@@ -7191,6 +8407,71 @@ export type WrapsynthVaultManager = {
       "code": 6046,
       "name": "xmrAmountTooSmall",
       "msg": "XMR amount too small (minimum 1e4 atomic units)"
+    },
+    {
+      "code": 6047,
+      "name": "invalidCollateralAccount",
+      "msg": "Invalid collateral mint or token account"
+    },
+    {
+      "code": 6048,
+      "name": "invalidMarketPool",
+      "msg": "Invalid market pool or pool token account"
+    },
+    {
+      "code": 6049,
+      "name": "marketNotInitialized",
+      "msg": "Market pool is not initialized"
+    },
+    {
+      "code": 6050,
+      "name": "marketNotActive",
+      "msg": "Market liquidity or depth below activation floor"
+    },
+    {
+      "code": 6051,
+      "name": "invalidCoLpRequest",
+      "msg": "Co-LP request is invalid or expired"
+    },
+    {
+      "code": 6052,
+      "name": "coLpAmountMismatch",
+      "msg": "Co-LP amount does not match the pool-proportional requirement"
+    },
+    {
+      "code": 6053,
+      "name": "coLpConcentrationCap",
+      "msg": "Co-LP concentration cap exceeded"
+    },
+    {
+      "code": 6054,
+      "name": "insufficientLpBuffer",
+      "msg": "Insufficient idle redemption buffer"
+    },
+    {
+      "code": 6055,
+      "name": "slippageExceeded",
+      "msg": "Swap output below minimum"
+    },
+    {
+      "code": 6056,
+      "name": "vaultHealthyEndogenous",
+      "msg": "Vault is healthy under the active endogenous liquidation threshold"
+    },
+    {
+      "code": 6057,
+      "name": "bootstrapDebtCapExceeded",
+      "msg": "Bootstrap debt cap exceeded while the endogenous oracle is inactive"
+    },
+    {
+      "code": 6058,
+      "name": "invalidWsxmrAccount",
+      "msg": "Invalid wsXMR mint or token account"
+    },
+    {
+      "code": 6059,
+      "name": "mintPaused",
+      "msg": "Minting is paused by protocol governance"
     }
   ],
   "types": [
@@ -7290,6 +8571,47 @@ export type WrapsynthVaultManager = {
           {
             "name": "bump",
             "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "burnLifecycleEvent",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "requestId",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "vault",
+            "type": "pubkey"
+          },
+          {
+            "name": "user",
+            "type": "pubkey"
+          },
+          {
+            "name": "action",
+            "type": "u8"
+          },
+          {
+            "name": "xmrAmount",
+            "type": "u64"
+          },
+          {
+            "name": "wsxmrAmount",
+            "type": "u64"
+          },
+          {
+            "name": "deadline",
+            "type": "i64"
           }
         ]
       }
@@ -7513,10 +8835,10 @@ export type WrapsynthVaultManager = {
     {
       "name": "coLpPosition",
       "docs": [
-        "A co-LP position: a user pairs wsXMR with an LP vault's idle QQQx collateral",
-        "to open a concentrated-liquidity position on Orca Whirlpools (EVM",
-        "PositionMetadata parity). The vault manager program is the position authority;",
-        "the Orca Position account is referenced by `position_address`."
+        "A full-range co-market-making position in the protocol-owned wsXMR/collateral",
+        "pool. The LP vault supplies the collateral leg and the user supplies the",
+        "wsXMR leg. Principal unwinds along asset legs — collateral to the vault,",
+        "wsXMR to the user — while accrued trading fees in both tokens split 50/50."
       ],
       "type": {
         "kind": "struct",
@@ -7538,44 +8860,23 @@ export type WrapsynthVaultManager = {
           {
             "name": "collateralOriginal",
             "docs": [
-              "Raw QQQx deployed from the vault (8 decimals)"
+              "Collateral base units originally deployed from the vault"
             ],
             "type": "u64"
           },
           {
             "name": "wsxmrOriginal",
             "docs": [
-              "wsXMR deployed by the user (8 decimals)"
+              "wsXMR base units originally deployed by the user"
             ],
             "type": "u64"
           },
           {
-            "name": "tickLower",
-            "docs": [
-              "Lower tick of the concentrated range"
-            ],
-            "type": "i32"
-          },
-          {
-            "name": "tickUpper",
-            "docs": [
-              "Upper tick of the concentrated range"
-            ],
-            "type": "i32"
-          },
-          {
             "name": "liquidity",
             "docs": [
-              "Liquidity units deployed (Orca Position.liquidity)"
+              "Pool shares jointly owned by this position"
             ],
             "type": "u128"
-          },
-          {
-            "name": "positionAddress",
-            "docs": [
-              "Orca Whirlpools Position account address"
-            ],
-            "type": "pubkey"
           },
           {
             "name": "createdAt",
@@ -7592,8 +8893,120 @@ export type WrapsynthVaultManager = {
             "type": "u64"
           },
           {
+            "name": "active",
+            "docs": [
+              "True while the position is open. The account is retained for indexing/audit."
+            ],
+            "type": "bool"
+          },
+          {
             "name": "bump",
             "type": "u8"
+          },
+          {
+            "name": "oracleCredit",
+            "docs": [
+              "Risk-weighted external liquidity credit attributable to this position.",
+              "Zero for LP self-opens; discounted for user-requested positions."
+            ],
+            "type": "u128"
+          },
+          {
+            "name": "collateralFeeIndexCheckpoint",
+            "docs": [
+              "Market collateral fee index checkpoint at position open."
+            ],
+            "type": "u128"
+          },
+          {
+            "name": "wsxmrFeeIndexCheckpoint",
+            "docs": [
+              "Market wsXMR fee index checkpoint at position open."
+            ],
+            "type": "u128"
+          }
+        ]
+      }
+    },
+    {
+      "name": "coLpRequest",
+      "docs": [
+        "On-chain co-LP open request. The user's wsXMR is escrowed when the request",
+        "is created; the vault LP fulfills it by supplying the proportional collateral",
+        "leg. No off-chain signature or trusted keeper authorization is involved."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "requestId",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "vault",
+            "type": "pubkey"
+          },
+          {
+            "name": "user",
+            "type": "pubkey"
+          },
+          {
+            "name": "wsxmrAmount",
+            "type": "u64"
+          },
+          {
+            "name": "minCollateralAmount",
+            "docs": [
+              "Minimum collateral the user requires the LP to pair. Because fulfillment",
+              "uses the pool-proportional exact collateral amount, this is a direct",
+              "user-supplied anti-manipulation/fairness floor."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "deadline",
+            "type": "i64"
+          },
+          {
+            "name": "positionNonce",
+            "type": "u64"
+          },
+          {
+            "name": "status",
+            "type": {
+              "defined": {
+                "name": "coLpRequestStatus"
+              }
+            }
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "coLpRequestStatus",
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "invalid"
+          },
+          {
+            "name": "requested"
+          },
+          {
+            "name": "completed"
+          },
+          {
+            "name": "cancelled"
           }
         ]
       }
@@ -7624,7 +9037,7 @@ export type WrapsynthVaultManager = {
           {
             "name": "collateralMint",
             "docs": [
-              "Collateral SPL token mint (wSOL — SPL identity of the lamport collateral)"
+              "Collateral SPL token mint (devnet USDC substitute; exactly 6 decimals)"
             ],
             "type": "pubkey"
           },
@@ -7632,6 +9045,13 @@ export type WrapsynthVaultManager = {
             "name": "liquidityRouter",
             "docs": [
               "Authorized liquidity router program"
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "marketPool",
+            "docs": [
+              "Program-owned endogenous wsXMR/collateral market pool PDA"
             ],
             "type": "pubkey"
           },
@@ -7662,7 +9082,7 @@ export type WrapsynthVaultManager = {
           {
             "name": "globalPendingSol",
             "docs": [
-              "Pending SOL/lamport withdrawals queued in PendingReturns accounts"
+              "Pending SOL/lamport withdrawals queued in PendingReturns accounts (griefing deposits only)"
             ],
             "type": "u64"
           },
@@ -7692,6 +9112,13 @@ export type WrapsynthVaultManager = {
             "type": "u8"
           },
           {
+            "name": "mintPaused",
+            "docs": [
+              "Non-zero pauses new mint initiation while keeping burns/exits/liquidations live"
+            ],
+            "type": "u8"
+          },
+          {
             "name": "reserved",
             "docs": [
               "Explicit padding so the struct is Pod-compatible (no implicit alignment padding)"
@@ -7699,9 +9126,255 @@ export type WrapsynthVaultManager = {
             "type": {
               "array": [
                 "u8",
-                7
+                6
               ]
             }
+          }
+        ]
+      }
+    },
+    {
+      "name": "marketPool",
+      "docs": [
+        "Program-owned constant-product wsXMR/collateral market and its endogenous",
+        "risk oracle. This is deliberately not an Orca/Uniswap clone: Solana cannot",
+        "observe external pool history natively, so the protocol uses its own fully",
+        "instrumented full-range market. Every swap/liquidity transition accrues the",
+        "pre-transition state before mutating reserves."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "collateralMint",
+            "type": "pubkey"
+          },
+          {
+            "name": "wsxmrMint",
+            "type": "pubkey"
+          },
+          {
+            "name": "collateralVault",
+            "docs": [
+              "SPL token account holding the pool collateral leg; authority = this PDA."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "wsxmrVault",
+            "docs": [
+              "Token-2022 account holding the pool wsXMR leg; authority = this PDA."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "colpRequestEscrow",
+            "docs": [
+              "Collateral token account holding wsXMR escrowed in unfulfilled co-LP",
+              "requests (despite the legacy field name, this is a wsXMR account)."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "collateralReserve",
+            "type": "u64"
+          },
+          {
+            "name": "wsxmrReserve",
+            "type": "u64"
+          },
+          {
+            "name": "totalShares",
+            "type": "u128"
+          },
+          {
+            "name": "protocolColpShares",
+            "docs": [
+              "Current open co-LP shares. Included in total_shares; tracked separately",
+              "for transparency/concentration checks. Despite the legacy name this is",
+              "all position shares, including user-requested positions."
+            ],
+            "type": "u128"
+          },
+          {
+            "name": "createdAt",
+            "docs": [
+              "Pool creation timestamp; risk windows are unavailable before they have fully elapsed."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "lastUpdate",
+            "docs": [
+              "Last timestamp through which risk buckets have been accrued."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "bucketWidth",
+            "docs": [
+              "Width of one risk bucket in seconds. Chosen at initialization as",
+              "ceil(long_window/32), so the ring covers the long window plus boundary slack while staying inside Solana BPF stack/account limits."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "twapWindows",
+            "docs": [
+              "TWAP/risk windows in seconds: short, medium, long."
+            ],
+            "type": {
+              "array": [
+                "u32",
+                3
+              ]
+            }
+          },
+          {
+            "name": "minLiquidity",
+            "docs": [
+              "Minimum harmonic share liquidity required in every window (and currently)."
+            ],
+            "type": "u128"
+          },
+          {
+            "name": "minDepthValue",
+            "docs": [
+              "Minimum current balanced pool depth, denominated in collateral base units,",
+              "valuing wsXMR conservatively at the weakest window price."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "buckets",
+            "docs": [
+              "Ring of fixed-width buckets. `bucket_width` is selected so this covers",
+              "at least the long window plus boundary slack."
+            ],
+            "type": {
+              "array": [
+                {
+                  "defined": {
+                    "name": "riskBucket"
+                  }
+                },
+                32
+              ]
+            }
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "externalColpCredit",
+            "docs": [
+              "Risk-weighted external liquidity credit. Direct LP self-opens contribute",
+              "zero; user-requested positions contribute only a discount of their shares",
+              "because the vault still supplies the collateral leg."
+            ],
+            "type": "u128"
+          },
+          {
+            "name": "bootstrapDebtCap",
+            "docs": [
+              "Deployment-governed hard cap on total wsXMR debt while the endogenous",
+              "oracle is inactive. Zero means static-fallback minting is disabled."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "bootstrapVaultDebtCap",
+            "docs": [
+              "Per-vault wsXMR debt cap while the endogenous oracle is inactive."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "pendingMintDebt",
+            "docs": [
+              "Global wsXMR-denominated mint exposure reserved by unresolved requests.",
+              "This prevents parallel pending mints from racing around the bootstrap cap."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "collateralFeeIndex",
+            "docs": [
+              "Cumulative collateral-input trading fees per pool share, scaled by",
+              "FEE_INDEX_PRECISION. Positions checkpoint this index at open so fees",
+              "can be split 50/50 independently of asset-leg principal."
+            ],
+            "type": "u128"
+          },
+          {
+            "name": "wsxmrFeeIndex",
+            "docs": [
+              "Cumulative wsXMR-input trading fees per pool share, scaled by",
+              "FEE_INDEX_PRECISION."
+            ],
+            "type": "u128"
+          },
+          {
+            "name": "collateralFeesUnclaimed",
+            "docs": [
+              "Exact collateral-input fees not yet removed by a co-LP unwind. This is a",
+              "deliberately conservative backing ledger: index/rounding dust can leave",
+              "it slightly high, but it must never overstate principal backing."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "wsxmrFeesUnclaimed",
+            "docs": [
+              "Exact wsXMR-input fees not yet removed by a co-LP unwind."
+            ],
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "mintLifecycleEvent",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "requestId",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "vault",
+            "type": "pubkey"
+          },
+          {
+            "name": "initiator",
+            "type": "pubkey"
+          },
+          {
+            "name": "recipient",
+            "type": "pubkey"
+          },
+          {
+            "name": "action",
+            "type": "u8"
+          },
+          {
+            "name": "xmrAmount",
+            "type": "u64"
+          },
+          {
+            "name": "wsxmrAmount",
+            "type": "u64"
+          },
+          {
+            "name": "timeout",
+            "type": "i64"
           }
         ]
       }
@@ -7962,6 +9635,43 @@ export type WrapsynthVaultManager = {
       }
     },
     {
+      "name": "riskBucket",
+      "docs": [
+        "Fixed-width accumulator bucket used by the endogenous market-risk oracle.",
+        "",
+        "The program accrues the exact pre-state price/liquidity integral into these",
+        "buckets before every state transition. Because all swaps and liquidity moves",
+        "are protocol instructions (rather than external unobservable AMM CPIs), the",
+        "time integral is exact up to the small boundary proration in `sample_window`."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "index",
+            "docs": [
+              "Bucket index: floor(unix_timestamp / bucket_width). Zero/negative means empty."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "priceIntegral",
+            "docs": [
+              "Σ spot_price(collateral per 1e8 wsXMR) × elapsed_seconds inside this bucket."
+            ],
+            "type": "u128"
+          },
+          {
+            "name": "inverseLiquidityIntegralQ64",
+            "docs": [
+              "Σ elapsed_seconds×2^64 / total_shares inside this bucket. Saturated when empty."
+            ],
+            "type": "u128"
+          }
+        ]
+      }
+    },
+    {
       "name": "vault",
       "type": {
         "kind": "struct",
@@ -7976,8 +9686,8 @@ export type WrapsynthVaultManager = {
           {
             "name": "collateralAmount",
             "docs": [
-              "Raw lamport collateral held — TOTAL model: includes locked_collateral, so",
-              "available = collateral_amount - locked_collateral - deployed_collateral"
+              "Idle collateral base units held by the vault escrow — includes locked_collateral.",
+              "Deployed co-LP collateral is tracked separately in deployed_collateral."
             ],
             "type": "u64"
           },
@@ -8111,9 +9821,25 @@ export type WrapsynthVaultManager = {
           {
             "name": "deployedCollateral",
             "docs": [
-              "Collateral (lamports, deployed as wSOL) in co-LP positions (excluded from liquid balance)"
+              "Collateral base units currently deployed in co-LP positions. In the",
+              "deployed-vs-idle model this is NOT included in collateral_amount."
             ],
             "type": "u64"
+          },
+          {
+            "name": "deployedWsxmr",
+            "docs": [
+              "wsXMR leg currently deployed in co-LP positions (owned by position users,",
+              "tracked for transparency; never netted against debt before unwind)."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "coLpShares",
+            "docs": [
+              "Aggregate pool shares attributable to this vault's co-LP positions."
+            ],
+            "type": "u128"
           },
           {
             "name": "maxCoLpRangeBps",
@@ -8164,4 +9890,3 @@ export type WrapsynthVaultManager = {
     }
   ]
 };
-

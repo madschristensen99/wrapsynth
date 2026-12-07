@@ -19,9 +19,17 @@ export const cfg = {
   pollMs: Number(process.env.POLL_MS || 15000),
 
   // Mint pipeline tuning
-  depositPollIntervalMs: Number(process.env.DEPOSIT_POLL_INTERVAL_MS || 15000),
+  depositPollIntervalMs: Number(process.env.DEPOSIT_POLL_INTERVAL_MS || 30000),
   depositMaxWaitMs: Number(process.env.DEPOSIT_MAX_WAIT_MS || 2 * 60 * 60 * 1000),
   depositToleranceBps: Number(process.env.DEPOSIT_TOLERANCE_BPS || 300),
+  depositRestoreBlocks: Number(process.env.DEPOSIT_RESTORE_BLOCKS || 16),
+  daemonScanIntervalMs: Number(process.env.DAEMON_SCAN_INTERVAL_MS || 60000),
+
+  // Terminal sweep recovery retries. Sweep attempts are expensive because they
+  // create/refresh a temporary Monero wallet, so failures back off instead of
+  // running on every scan tick.
+  sweepRetryBaseMs: Number(process.env.SWEEP_RETRY_BASE_MS || 30000),
+  sweepRetryMaxMs: Number(process.env.SWEEP_RETRY_MAX_MS || 10 * 60 * 1000),
 
   // LP's main Monero wallet address — destination for swept mint deposits.
   lpMoneroAddress: process.env.LP_MONERO_ADDRESS || null,

@@ -5,6 +5,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { Keypair, PublicKey } from '@solana/web3.js';
+import { solEscrowPda } from './pdas.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const SOLANA_ROOT = path.join(__dirname, '..');
@@ -37,6 +38,7 @@ export function loadConfig(configPath = process.env.DEVNET_CONFIG || DEFAULT_CON
     programCollateralVault: new PublicKey(cfg.programCollateralVault ?? cfg.collateralEscrow ?? cfg.programCollateralAta),
     programCollateralAta: new PublicKey(cfg.programCollateralVault ?? cfg.collateralEscrow ?? cfg.programCollateralAta),
     marketPool: new PublicKey(cfg.market?.pool ?? cfg.marketPool),
+    solEscrow: solEscrowPda(new PublicKey(cfg.programId)),
     market: cfg.market,
     authority: new PublicKey(cfg.deployerAuthority ?? cfg.authority),
   };

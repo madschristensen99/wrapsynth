@@ -170,7 +170,35 @@ async function main() {
     console.log("market already initialized:", marketPool.toBase58());
   }
 
-  // ── 4. Deployment manifest/config ────────────────────────────────────────
+  // ── 4. Bootstrap debt caps ───────────────────────────────────────────────
+  // Static-fallback minting is disabled while these are zero. Configure the
+  // capped beta exposure immediately after market initialization; once the
+  // endogenous oracle activates these caps are no longer consulted.
+  const BOOTSTRAP_GLOBAL_CAP = new anchor.BN("2500000000"); // 25 wsXMR raw
+  const BOOTSTRAP_VAULT_CAP = new anchor.BN("500000000"); // 5 wsXMR raw
+  let bootstrapCapsTx = null;
+  const poolNow = await program.account.marketPool.fetch(marketPool);
+  if (
+    poolNow.bootstrapDebtCap.toString() !== BOOTSTRAP_GLOBAL_CAP.toString() ||
+    poolNow.bootstrapVaultDebtCap.toString() !== BOOTSTRAP_VAULT_CAP.toString()
+  ) {
+    bootstrapCapsTx = await L.rpcIx(
+      program.methods
+        .setBootstrapDebtCaps(BOOTSTRAP_GLOBAL_CAP, BOOTSTRAP_VAULT_CAP)
+        .accounts({
+          authority: admin.publicKey,
+          globalState,
+          marketPool,
+        }),
+      [],
+      admin
+    );
+    console.log("configured bootstrap debt caps:", bootstrapCapsTx);
+  } else {
+    console.log("bootstrap debt caps already configured");
+  }
+
+  // ── 5. Deployment manifest/config ────────────────────────────────────────
   const config = {
     cluster: "devnet",
     rpc: L.DEVNET_URL,
@@ -192,6 +220,8 @@ async function main() {
       twapWindowsSeconds: [SHORT_WINDOW, MEDIUM_WINDOW, LONG_WINDOW],
       minLiquidityShares: MIN_LIQUIDITY.toString(),
       minDepthCollateralRaw: MIN_DEPTH_VALUE.toString(),
+      bootstrapDebtCapRaw: BOOTSTRAP_GLOBAL_CAP.toString(),
+      bootstrapVaultDebtCapRaw: BOOTSTRAP_VAULT_CAP.toString(),
       circularityNote:
         "protocol co-LP depth counts toward activation by design; independent manipulation resistance is limited in capped beta",
     },
@@ -217,6 +247,7 @@ async function main() {
       collateralMint: collateralMintTx,
       initialize: initializeTx,
       initializeMarket: initializeMarketTx,
+      bootstrapCaps: bootstrapCapsTx,
     },
     generatedAt: new Date().toISOString(),
   };

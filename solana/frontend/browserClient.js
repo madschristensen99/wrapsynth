@@ -2,16 +2,24 @@
 // Same conventions as solana/client, minus the Node-only bits (fs/config/keypair):
 // config + IDL are bundled, signing is delegated to the injected wallet.
 
-import { Connection, PublicKey } from '@solana/web3.js';
+import {
+  ComputeBudgetProgram,
+  Connection,
+  PublicKey,
+  TransactionMessage,
+  VersionedTransaction,
+} from '@solana/web3.js';
 import * as anchor from '@coral-xyz/anchor';
+import bs58 from 'bs58';
 import * as conn_ from '../client/connection.js';
 import * as pdas from '../client/pdas.js';
 import * as accounts from '../client/accounts.js';
 import * as secrets from '../client/secrets.js';
+import * as events from '../client/events.js';
 import idl from './idl.json';
 import cfgJson from './devnet-config.json';
 
-export { pdas, accounts, secrets, conn_ };
+export { pdas, accounts, secrets, events, conn_ };
 export const cfg = {
   raw: cfgJson,
   rpc: cfgJson.rpc,
@@ -22,11 +30,54 @@ export const cfg = {
   programCollateralVault: new PublicKey(cfgJson.programCollateralVault),
   programCollateralAta: new PublicKey(cfgJson.programCollateralVault), // legacy alias
   marketPool: new PublicKey(cfgJson.market.pool),
+  solEscrow: pdas.solEscrowPda(new PublicKey(cfgJson.programId)),
   market: cfgJson.market,
 };
 
 export const conn = conn_.makeConnection(cfg.rpc);
-export const confirm = (sig, t) => conn_.confirm(conn, sig, t);
+
+const pendingBroadcasts = new Map(); // signature -> { raw, until }
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * HTTP-poll confirmation with rebroadcast for wallet-signed transactions.
+ * Wallets occasionally return a signature after a single best-effort send that
+ * never reaches a leader; rebroadcasting the same signed payload until the
+ * blockhash expires makes inclusion substantially more reliable on devnet.
+ */
+export async function confirm(sig, timeoutMs = 60_000) {
+  const t0 = Date.now();
+  let lastBroadcast = 0;
+  while (Date.now() - t0 < timeoutMs) {
+    let st = null;
+    try {
+      st = await conn.getSignatureStatuses([sig]);
+    } catch {
+      st = null;
+    }
+    const v = st?.value?.[0];
+    if (v?.err) {
+      pendingBroadcasts.delete(sig);
+      throw new Error('tx failed: ' + JSON.stringify(v.err));
+    }
+    if (v?.confirmationStatus === 'confirmed' || v?.confirmationStatus === 'finalized') {
+      pendingBroadcasts.delete(sig);
+      return v;
+    }
+    const pending = pendingBroadcasts.get(sig);
+    if (pending && Date.now() < pending.until && Date.now() - lastBroadcast >= 2000) {
+      lastBroadcast = Date.now();
+      conn.sendRawTransaction(pending.raw, {
+        preflightCommitment: 'processed',
+        skipPreflight: true,
+        maxRetries: 0,
+      }).catch(() => {});
+    }
+    await sleep(2500);
+  }
+  pendingBroadcasts.delete(sig);
+  throw new Error('confirmation timeout: ' + sig);
+}
 export const fetchRetry = conn_.fetchRetry;
 export const program = new anchor.Program(idl, makeProvider());
 export const programId = program.programId;
@@ -44,16 +95,81 @@ export function attachWallet(wallet) {
   return program;
 }
 
+const hasComputeBudget = (instructions) =>
+  instructions.some((ix) => ix.programId.equals(ComputeBudgetProgram.programId));
+
+/**
+ * Convert a legacy web3 Transaction into the v0 shape Phantom's simulation
+ * guidance expects, then locally simulate it before asking the user to sign.
+ * Phantom still performs its own simulation; this catches avoidable failures
+ * before they become misleading wallet warnings.
+ */
+export async function prepareWalletTransaction(tx, wallet, { computeUnits = 400_000 } = {}) {
+  const instructions = [...tx.instructions];
+  if (!hasComputeBudget(instructions)) {
+    instructions.unshift(ComputeBudgetProgram.setComputeUnitLimit({ units: computeUnits }));
+  }
+  const { blockhash } = await conn.getLatestBlockhash('confirmed');
+  const message = new TransactionMessage({
+    payerKey: wallet.publicKey,
+    recentBlockhash: blockhash,
+    instructions,
+  }).compileToV0Message();
+  const vtx = new VersionedTransaction(message);
+  const { value: simulation } = await conn.simulateTransaction(vtx, {
+    commitment: 'confirmed',
+    sigVerify: false,
+  });
+  if (simulation.err) {
+    const err = new Error('transaction simulation failed: ' + JSON.stringify(simulation.err));
+    err.simulation = simulation;
+    throw err;
+  }
+  return vtx;
+}
+
+/**
+ * Sign in the wallet, then submit through our configured RPC and keep the raw
+ * payload available for confirmation-time rebroadcast. signAndSendTransaction
+ * is only a fallback for wallets without plain signTransaction: it does not
+ * expose the signed bytes, so a dropped wallet-side broadcast cannot be retried.
+ */
+export async function sendWalletTransaction(tx, wallet, opts = {}) {
+  const prepared = await prepareWalletTransaction(tx, wallet, opts);
+  const sendOpts = {
+    preflightCommitment: 'confirmed',
+    skipPreflight: false,
+    maxRetries: 3,
+  };
+  if (typeof wallet.signTransaction === 'function') {
+    const signed = await wallet.signTransaction(prepared);
+    const raw = signed.serialize();
+    const firstSig = signed.signatures?.[0];
+    const sigBytes = firstSig instanceof Uint8Array ? firstSig : firstSig?.signature;
+    if (!sigBytes) throw new Error('wallet did not sign the transaction');
+    const sig = bs58.encode(sigBytes);
+    pendingBroadcasts.set(sig, { raw, until: Date.now() + 75_000 });
+    try {
+      await conn.sendRawTransaction(raw, sendOpts);
+    } catch {}
+    return sig;
+  }
+  if (typeof wallet.signAndSendTransaction === 'function') {
+    const result = await wallet.signAndSendTransaction(prepared, sendOpts);
+    const sig = typeof result === 'string' ? result : result?.signature;
+    if (!sig) throw new Error('wallet did not return a transaction signature');
+    return sig;
+  }
+  throw new Error('wallet does not support transaction signing');
+}
+
 /**
  * Build → wallet-sign → HTTP send → HTTP-poll confirm.
  * All wallet-side txs are single-signer (the connected wallet).
  */
 export async function walletTx(builder, wallet, { paceMs = 1500 } = {}) {
   const tx = await builder.transaction();
-  tx.feePayer = wallet.publicKey;
-  tx.recentBlockhash = (await conn.getLatestBlockhash('confirmed')).blockhash;
-  const signed = await wallet.signTransaction(tx);
-  const sig = await conn.sendRawTransaction(signed.serialize());
+  const sig = await sendWalletTransaction(tx, wallet);
   await confirm(sig);
   if (paceMs) await new Promise((r) => setTimeout(r, paceMs));
   return sig;
@@ -76,10 +192,25 @@ export const collateralAccounts = (v) => ({
   collateralEscrow: cfg.programCollateralVault,
 });
 export const nextNonce = () => pdas.nextRequestNonce(program, cfg.globalState);
-export const listVaults = () => fetchRetry(() => program.account.vault.all());
-export const scanMintsForUser = async (userPk) =>
-  fetchRetry(() => program.account.mintRequest.all()).then((all) =>
-    all.filter((r) => r.account.initiator.equals(userPk)));
-export const scanBurnsForUser = async (userPk) =>
-  fetchRetry(() => program.account.burnRequest.all()).then((all) =>
-    all.filter((r) => r.account.user.equals(userPk)));
+const withTimeout = (promise, ms, fallback = null) =>
+  Promise.race([promise, new Promise((r) => setTimeout(() => r(fallback), ms))]).catch(() => fallback);
+
+// GPA is unavailable on some free-tier RPCs. Try it briefly for completeness,
+// then use signature-indexed recovery scanning anchored at accounts that are
+// guaranteed to appear in the relevant transactions.
+export const listVaults = async () => {
+  const gpa = await withTimeout(program.account.vault.all(), 5000);
+  if (gpa) return gpa;
+  const scanned = await accounts.scanAccountsViaSignatures(conn, program, cfg.globalState, { sigLimit: 100 });
+  return scanned.vaults;
+};
+export const scanMintsForUser = async (userPk, opts = { sigLimit: 100 }) => {
+  const scanned = await accounts.scanUserRequestsViaSignatures(conn, program, userPk, opts);
+  return scanned.mints;
+};
+export const scanBurnsForUser = async (userPk, opts = { sigLimit: 100 }) => {
+  const scanned = await accounts.scanUserRequestsViaSignatures(conn, program, userPk, opts);
+  return scanned.burns;
+};
+export const scanMarketAccounts = (sigLimit = 100) =>
+  accounts.scanAccountsViaSignatures(conn, program, cfg.marketPool, { sigLimit });
