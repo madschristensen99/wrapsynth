@@ -1,6 +1,6 @@
 {
   "cluster": "devnet",
-  "rpc": "https://solana-devnet.g.alchemy.com/v2/alch_7wDL_t8oR_BiXDbZIsCEc",
+  "rpc": "https://api.devnet.solana.com",
   "programId": "38jbcSgBENeQ9xV2oqVVPYue6wdgpTBprAhJ3oUjpczZ",
   "deployerAuthority": "7FvX1WSggPmLNVsoQSWkYabEFHGSzetYJGfbz4vwyowU",
   "globalState": "A3zPwF85kEXrmwCGteF988i2vhh1xvfvvM5GyCbMdSsm",

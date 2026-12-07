@@ -16,7 +16,7 @@ import {
     cfg, conn, program, attachWallet, walletTx, sendWalletTransaction, confirm, fetchRetry,
     vaultPda, pendingReturns, collateralAccounts, nextNonce,
     listVaults, pdas, accounts, secrets,
-} from './sdk.js?v=6';
+} from './sdk.js?v=7';
 import { computeDepositAddress, computeBurnAddress } from '../moneroCrypto.js?v=3.74';
 import {
     initUI, showResumeBanner, hideResumeBanner,
@@ -798,17 +798,6 @@ function buildWorkspace() {
           </div>
         </div>
 
-        <h3 style="font-family:'Plus Jakarta Sans';font-size:14px;font-weight:600;margin:22px 0 8px">Request history</h3>
-        <table style="width:100%;font-size:12.5px;border-collapse:collapse">
-          <thead><tr style="color:var(--muted);text-align:left">
-            <th style="padding:4px 6px">Type</th><th style="padding:4px 6px">Amount</th>
-            <th style="padding:4px 6px">Status</th><th style="padding:4px 6px">ID</th>
-          </tr></thead>
-          <tbody id="sol-history"><tr><td colspan="4" style="color:var(--muted);padding:8px 6px">Connect wallet…</td></tr></tbody>
-        </table>
-
-        <h3 style="font-family:'Plus Jakarta Sans';font-size:14px;font-weight:600;margin:18px 0 8px">Log</h3>
-        <pre id="sol-log" style="background:var(--bg2,#1a1f2a);border:1px solid var(--line-2);border-radius:8px;padding:10px;font-size:11.5px;max-height:180px;overflow:auto;white-space:pre-wrap;color:var(--muted)"></pre>
       </div>
     `;
     const panels = card.querySelectorAll('.body.panel:not(#solana-panel)');
@@ -819,10 +808,6 @@ function buildWorkspace() {
 // ── Helpers ─────────────────────────────────────────────────────────────────
 const log = (msg) => {
     console.log('[solana]', msg);
-    const el = $('sol-log');
-    if (!el) return;
-    el.textContent += `[${new Date().toLocaleTimeString()}] ${msg}\n`;
-    el.scrollTop = el.scrollHeight;
 };
 const setStatus = (t) => { const el = $('sol-status'); if (el) el.textContent = t; };
 const explorerUrl = (kind, addr) =>
@@ -1019,14 +1004,14 @@ async function refreshVault() {
         const s = Number(sec?.toString?.() ?? sec ?? 0);
         return s >= 3600 ? `${(s / 3600).toFixed(1)}h · slash protected` : `${Math.round(s / 60)}m · slash protected`;
     };
-    const baseReq = cap.baseRequired;
-    const coverage = baseReq > 0n ? Number(cap.backing.backing) / Number(baseReq) * 100 : null;
+    const declaredRequired = requiredCollateralLamports(cap.baseDebt, toBig(v.thresholdLamportsPerWsxmr));
+    const coverage = declaredRequired > 0n ? Number(cap.backing.backing) / Number(declaredRequired) * 100 : null;
     // Per-tab meta rows
     const set = (id, t) => { const el = $(id); if (el) el.textContent = t; };
     set('sol-mint-fee', `${fee}%`);
     set('sol-mint-timeout', fmtTimeout(v.mintTimeoutSeconds));
     const riskBacking = fmtColl(cap.backing.backing);
-    set('sol-mint-backing', coverage != null ? `${riskBacking} risk-adj collateral · ${coverage.toFixed(0)}%` : `${riskBacking} risk-adj collateral`);
+    set('sol-mint-backing', coverage != null ? `${riskBacking} risk-adj collateral · ${coverage.toFixed(0)}% debt coverage` : `${riskBacking} risk-adj collateral`);
     set('sol-burn-reward', `${rwd}%`);
     set('sol-burn-min', `${fmtWsxmr(v.minBurnAmount)} wsXMR`);
     set('sol-burn-timeout', fmtTimeout(v.burnTimeoutSeconds));
@@ -1034,7 +1019,8 @@ async function refreshVault() {
     const lpColl = $('sol-lp-collateral'); if (lpColl) lpColl.textContent = `${coll} collateral`;
     const lpDebt = $('sol-lp-debt'); if (lpDebt) lpDebt.textContent = `${debt} wsXMR`;
     const lpPend = $('sol-lp-pending'); if (lpPend) lpPend.textContent = `${pend} wsXMR`;
-    const capStr = `${(Number(cap.maxWsxmrAtomic) / 1e8).toFixed(4)} XMR`;
+    const oracleAdjusted = effectiveCoverageThreshold(v) > toBig(v.thresholdLamportsPerWsxmr);
+    const capStr = `${(Number(cap.maxWsxmrAtomic) / 1e8).toFixed(4)} XMR${oracleAdjusted ? ' · oracle-adjusted' : ''}`;
     const lpCap = $('sol-lp-capacity');
     if (lpCap) lpCap.textContent = capStr;
     const mCap = $('sol-mint-capacity');
@@ -1145,8 +1131,6 @@ async function connectPhantom() {
         checkCluster();
         await refreshAll().catch((e) => log('refresh failed: ' + e.message));
         resumeTracked();
-        watchHistory();
-        refreshColpPositions();
     } catch (e) {
         log('connect failed: ' + e.message);
     }
@@ -1156,8 +1140,6 @@ async function disconnectPhantom() {
     try { await getSolanaProvider()?.disconnect(); } catch {}
     wallet = null;
     setWalletChrome();
-    const tb = $('sol-history');
-    if (tb) tb.innerHTML = '<tr><td colspan="4" style="color:var(--muted);padding:8px 6px">Connect wallet…</td></tr>';
     log('disconnected');
 }
 
@@ -1348,8 +1330,12 @@ function selectActiveMint() {
 
 async function trackMint(idHex) {
     const st = mintState[idHex];
+    // Stagger restored trackers: a browser with several historical requests
+    // otherwise fires all account fetches in the same 3-second tick and trips
+    // the public devnet RPC rate limit on page load.
+    await sleep(400 + (parseInt(idHex.slice(0, 6), 16) % 2600));
     for (let i = 0; i < 1200; i++) {
-        await sleep(3000);
+        await sleep(5000);
         let req = null;
         try { req = await program.account.mintRequest.fetch(st.pda); } catch {}
         if (!req) continue;
@@ -1358,6 +1344,11 @@ async function trackMint(idHex) {
         const previousStatus = st.lastStatus;
         st.lastStatus = status;
         const terminal = mintTerminal(status);
+        if (terminal && !previousStatus) {
+            markSolRequestTerminal('mint', idHex, status);
+            retireSolanaSwap('mint', idHex, st, { completed: status === 'completed' });
+            return;
+        }
         const selected = selectActiveMint() || (terminal ? idHex : null);
         if (selected !== idHex) {
             if (terminal) return;
@@ -1453,6 +1444,7 @@ async function trackMint(idHex) {
             if (cbtn && !st.claiming) setSolClaimLabel(status === 'ready' ? 'Reveal secret & claim wsXMR' : 'Finalize mint — claim wsXMR');
         }
         if (status === 'completed') {
+            markSolRequestTerminal('mint', idHex, status);
             $('sol-mint-claim-row')?.classList.add('hidden');
             setStep('sol-mint', 3, 'Completed — wsXMR delivered');
             setStatus('completed — wsXMR delivered');
@@ -1467,6 +1459,7 @@ async function trackMint(idHex) {
             return;
         }
         if (['cancelled', 'keyCancelled', 'expiredReady'].includes(status)) {
+            markSolRequestTerminal('mint', idHex, status);
             $('sol-mint-claim-row')?.classList.add('hidden');
             setStep('sol-mint', status === 'expiredReady' ? 3 : 2, 'Resolved: ' + status);
             setStatus('resolved: ' + status);
@@ -1620,6 +1613,17 @@ function markSolRequestCelebrated(kind, idHex) {
         if (!raw) return;
         const data = JSON.parse(raw);
         data.celebrated = true;
+        localStorage.setItem(key, JSON.stringify(data));
+    } catch {}
+}
+
+function markSolRequestTerminal(kind, idHex, status) {
+    try {
+        const key = `sol-${kind}-${idHex}`;
+        const raw = localStorage.getItem(key);
+        if (!raw) return;
+        const data = JSON.parse(raw);
+        data.terminalStatus = status;
         localStorage.setItem(key, JSON.stringify(data));
     } catch {}
 }
@@ -2031,8 +2035,12 @@ async function startBurnVerifier(idHex) {
 
 async function trackBurn(idHex) {
     const st = burnState[idHex];
+    // Stagger restored trackers: a browser with several historical requests
+    // otherwise fires all account fetches in the same 3-second tick and trips
+    // the public devnet RPC rate limit on page load.
+    await sleep(400 + (parseInt(idHex.slice(0, 6), 16) % 2600));
     for (let i = 0; i < 1200; i++) {
-        await sleep(3000);
+        await sleep(5000);
         let req = null;
         try { req = await program.account.burnRequest.fetch(st.pda); } catch {}
         if (!req) continue;
@@ -2040,6 +2048,11 @@ async function trackBurn(idHex) {
         const status = statusName(req.status);
         const previousStatus = st.lastStatus;
         st.lastStatus = status;
+        if (['completed', 'cancelled', 'slashed'].includes(status) && !previousStatus) {
+            markSolRequestTerminal('burn', idHex, status);
+            retireSolanaSwap('burn', idHex, st, { completed: status === 'completed' });
+            return;
+        }
         setStatus(status || '?');
         syncSolanaSwap('burn', idHex, st);
         // requested→0, proposed→1, committed→2, completed→4 (LP finalize = 3)
@@ -2102,6 +2115,7 @@ async function trackBurn(idHex) {
             startBurnVerifier(idHex);
         }
         if (status === 'completed') {
+            markSolRequestTerminal('burn', idHex, status);
             setStep('sol-burn', 4, 'Completed — import the XMR claim keys; collateral reward is in pending returns.');
             setStatus('completed — claim XMR keys');
             log(`burn ${idHex.slice(0, 8)} completed — claim XMR keys; reward is in pending returns`);
@@ -2116,6 +2130,7 @@ async function trackBurn(idHex) {
             return;
         }
         if (['slashed', 'cancelled'].includes(status)) {
+            markSolRequestTerminal('burn', idHex, status);
             setStep('sol-burn', 4, 'Resolved: ' + status);
             setStatus('resolved: ' + status);
             retireSolanaSwap('burn', idHex, st);
@@ -2649,52 +2664,23 @@ $('sol-cfg-save')?.addEventListener('click', async () => {
     await refreshVaults();
 });
 
-// ── History + resume ────────────────────────────────────────────────────────
-// History is rendered from locally-tracked requests (mintState/burnState,
-// restored from localStorage) with per-account fetches — avoids the
-// rate-limited getProgramAccounts scan entirely.
-async function watchHistory() {
-    const render = async () => {
-        if (!wallet) return;
-        const tb = $('sol-history');
-        if (!tb) return;
-        const entries = [
-            ...Object.entries(mintState).map(([id, st]) => ({ type: 'mint', st, id })),
-            ...Object.entries(burnState).map(([id, st]) => ({ type: 'burn', st, id })),
-        ];
-        if (!entries.length) {
-            tb.innerHTML = '<tr><td colspan="4" style="color:var(--muted);padding:8px 6px">no requests yet</td></tr>';
-            return;
-        }
-        const rows = await Promise.all(entries.map(async ({ type, st, id }) => {
-            let status = '?', amt = '';
-            try {
-                const acc = type === 'mint'
-                    ? await program.account.mintRequest.fetch(st.pda)
-                    : await program.account.burnRequest.fetch(st.pda);
-                status = statusName(acc.status) || '?';
-                amt = fmtWsxmr(acc.wsxmrAmount) + ' wsXMR';
-            } catch { /* request account not found yet */ }
-            return `<tr><td>${type}</td><td>${amt}</td><td>${status}</td><td>${id.slice(0, 10)}…</td></tr>`;
-        }));
-        tb.innerHTML = rows.join('');
-    };
-    render();
-    setInterval(render, 30000);
-}
-
+// ── Resume tracking ─────────────────────────────────────────────────────────
 function resumeTracked() {
     for (const k of Object.keys(localStorage)) {
         try {
             if (k.startsWith('sol-mint-')) {
-                const { secret, pda, celebrated } = JSON.parse(localStorage.getItem(k));
+                const data = JSON.parse(localStorage.getItem(k));
+                const { secret, pda, celebrated, terminalStatus } = data;
+                if (terminalStatus || celebrated) continue;
                 const id = k.slice(9);
                 if (!mintState[id]) {
                     mintState[id] = { secret: { secret: Buffer.from(secret, 'hex') }, pda: new PublicKey(pda), celebrated: !!celebrated };
                     trackMint(id);
                 }
             } else if (k.startsWith('sol-burn-')) {
-                const { secret, pda, celebrated } = JSON.parse(localStorage.getItem(k));
+                const data = JSON.parse(localStorage.getItem(k));
+                const { secret, pda, celebrated, terminalStatus } = data;
+                if (terminalStatus) continue;
                 const id = k.slice(9);
                 if (!burnState[id]) {
                     burnState[id] = { secret: { secret: Buffer.from(secret, 'hex') }, pda: new PublicKey(pda), celebrated: !!celebrated };
@@ -2828,8 +2814,6 @@ export async function initSolanaWorkspace() {
             checkCluster();
             refreshAll().catch(() => {});
             resumeTracked();
-            watchHistory();
-            refreshColpPositions();
             log(`auto-connected ${wallet.publicKey.toBase58()} via ${isPhantom(prov) ? "Phantom" : "solana wallet"}`);
         } catch { /* user gesture required */ }
     }
