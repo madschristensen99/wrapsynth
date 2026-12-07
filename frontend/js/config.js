@@ -275,19 +275,37 @@ export function validateDeploymentManifest(key, manifest) {
     return null;
 }
 
+const _manifestPromises = {};
+const _manifestMisses = {};
+const MANIFEST_MISS_RETRY_MS = 60_000;
+
 export async function loadDeployment(key) {
     if (!CHAINS[key]) throw new Error(`Unknown chain: ${key}`);
     if (_manifests[key]) return _manifests[key];
-    const res = await fetch(CHAINS[key].manifestUrl + '?t=' + Date.now());
-    if (!res.ok) return null;
-    const manifest = await res.json();
-    const invalid = validateDeploymentManifest(key, manifest);
-    if (invalid) {
-        console.warn(`[deployment] Refusing stale/invalid ${key} manifest: ${invalid}`);
-        return null;
-    }
-    _manifests[key] = manifest;
-    return _manifests[key];
+    // bootChain() and initChainPicker() both enumerate the registry at page
+    // startup. Share in-flight probes and remember misses briefly so one
+    // absent optional chain does not produce a burst of identical 404s.
+    if (_manifestPromises[key]) return _manifestPromises[key];
+    const missedAt = _manifestMisses[key] || 0;
+    if (missedAt && Date.now() - missedAt < MANIFEST_MISS_RETRY_MS) return null;
+    _manifestPromises[key] = (async () => {
+        const res = await fetch(CHAINS[key].manifestUrl + '?t=' + Date.now());
+        if (!res.ok) {
+            _manifestMisses[key] = Date.now();
+            return null;
+        }
+        const manifest = await res.json();
+        const invalid = validateDeploymentManifest(key, manifest);
+        if (invalid) {
+            console.warn(`[deployment] Refusing stale/invalid ${key} manifest: ${invalid}`);
+            _manifestMisses[key] = Date.now();
+            return null;
+        }
+        delete _manifestMisses[key];
+        _manifests[key] = manifest;
+        return _manifests[key];
+    })().finally(() => { delete _manifestPromises[key]; });
+    return _manifestPromises[key];
 }
 
 /** True when a chain's manifest is already cached or fetchable. */
