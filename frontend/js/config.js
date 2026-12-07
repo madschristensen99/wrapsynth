@@ -405,8 +405,8 @@ export const MONERO_CONFIG = {
             // their own local monerod over any public node list.
             'https://xmr-node.cakewallet.com:18081',
             'https://xmr.nodely.dev:18089',
-            'https://xmr.triplebit.org:443',
-            'https://node.sethforprivacy.com:443'
+            'https://kowalski.fiatfaucet.com',
+            'https://rpc.monerosafe.com'
         ],
         stagenet: [
             'http://stagenet.xmr-tw.org:38081',

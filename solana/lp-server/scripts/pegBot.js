@@ -28,6 +28,7 @@ import {
   TOKEN_PROGRAM_ID,
   TOKEN_2022_PROGRAM_ID,
 } from '@solana/spl-token';
+import { ComputeBudgetProgram } from '@solana/web3.js';
 import BN from 'bn.js';
 import { WrapSynthClient } from '../../client/client.js';
 
@@ -52,8 +53,13 @@ function quoteExactIn(amountIn, reserveIn, reserveOut) {
   reserveIn = BigInt(reserveIn);
   reserveOut = BigInt(reserveOut);
   if (amountIn <= 0n || reserveIn <= 0n || reserveOut <= 0n) return 0n;
-  const inWithFee = amountIn * 997n;
-  return (inWithFee * reserveOut) / (reserveIn * 1000n + inWithFee);
+  // Match the on-chain integer math exactly. The effective input is floored
+  // before the curve division; using the continuous Uniswap-style scaled
+  // denominator overestimates output for small devnet trades and caused every
+  // keeper swap to revert on SlippageExceeded.
+  const effectiveIn = amountIn * 997n / 1000n;
+  if (effectiveIn <= 0n) return 0n;
+  return (effectiveIn * reserveOut) / (reserveIn + effectiveIn);
 }
 
 function spotPrice(collateralReserve, wsxmrReserve) {
@@ -92,6 +98,17 @@ export function inputTowardTarget(collateralIn, maxIn, collateralReserve, wsxmrR
   return lo;
 }
 
+async function krakenXmrPrice() {
+  const res = await fetch('https://api.kraken.com/0/public/Ticker?pair=XMRUSD', {
+    signal: AbortSignal.timeout(8000),
+  });
+  const j = await res.json();
+  const k = Object.keys(j.result || {})[0];
+  const price = k ? Number(j.result[k].c[0]) : 0;
+  if (!price) throw new Error('no Kraken XMR-USD price');
+  return price;
+}
+
 async function yahooXmrPrice() {
   const res = await fetch('https://query1.finance.yahoo.com/v8/finance/chart/XMR-USD?interval=1d&range=1d', {
     signal: AbortSignal.timeout(8000),
@@ -116,7 +133,7 @@ let referenceAt = 0;
 async function referenceXmrUsd() {
   if (process.env.PEG_REFERENCE_XMR_USD) return { price: Number(process.env.PEG_REFERENCE_XMR_USD), src: 'env' };
   if (referenceCache && Date.now() - referenceAt < 45_000) return referenceCache;
-  for (const [src, fn] of [['yahoo', yahooXmrPrice], ['coingecko', coingeckoXmrPrice]]) {
+  for (const [src, fn] of [['kraken', krakenXmrPrice], ['yahoo', yahooXmrPrice], ['coingecko', coingeckoXmrPrice]]) {
     try {
       const price = await fn();
       if (price > 0) {
@@ -195,6 +212,10 @@ async function tick() {
     const expectedOut = collateralIn
       ? quoteExactIn(amountIn, collateralReserve, wsxmrReserve)
       : quoteExactIn(amountIn, wsxmrReserve, collateralReserve);
+    if (expectedOut <= 0n) {
+      console.log(`[peg-sol] drift ${drift}bps but ${symbol} inventory dust amountIn=${amountIn} yields zero output — skipping`);
+      return;
+    }
     const minOut = expectedOut * (BPS - SLIPPAGE_BPS) / BPS;
     console.log(`[peg-sol] drift ${drift}bps | XMR $${ref.price.toFixed(2)} (${ref.src}) | ${collateralIn ? 'buy wsXMR with collateral' : 'sell wsXMR'} amountIn=${amountIn} minOut=${minOut} spot=${spot} target=${target}${DRY_RUN ? ' | DRY RUN' : ''}`);
     if (DRY_RUN) return;
@@ -212,10 +233,25 @@ async function tick() {
         userWsxmrAta: wsxmrAta,
         collateralTokenProgram: TOKEN_PROGRAM_ID,
         tokenProgram: TOKEN_2022_PROGRAM_ID,
-      }),
+      }).preInstructions([
+        ComputeBudgetProgram.setComputeUnitLimit({ units: 400_000 }),
+      ]),
       []
     );
     console.log(`[peg-sol] swap sent: ${sig}`);
+
+    // Inventory depletion alert — an arb defender with a one-sided wallet
+    // cannot defend the peg in both directions. Warn loudly when either side
+    // falls below PEG_MIN_INVENTORY_PCT of the pool's matching reserve.
+    const minPct = BigInt(process.env.PEG_MIN_INVENTORY_PCT || 20);
+    const collBal = await tokenBalance(collateralAta, TOKEN_PROGRAM_ID);
+    const wxBal = await tokenBalance(wsxmrAta, TOKEN_2022_PROGRAM_ID);
+    if (collateralReserve > 0n && collBal * 100n < collateralReserve * minPct) {
+      console.log(`[peg-sol] WARNING: collateral inventory ${collBal} < ${minPct}% of pool reserve ${collateralReserve} — cannot defend a low-wsXMR-price manipulation`);
+    }
+    if (wsxmrReserve > 0n && wxBal * 100n < wsxmrReserve * minPct) {
+      console.log(`[peg-sol] WARNING: wsXMR inventory ${wxBal} < ${minPct}% of pool reserve ${wsxmrReserve} — cannot defend a high-wsXMR-price manipulation`);
+    }
   } catch (e) {
     console.log('[peg-sol] error:', (e?.message || String(e)).slice(0, 220));
   } finally {

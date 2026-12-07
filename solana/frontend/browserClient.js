@@ -19,11 +19,11 @@ import * as events from '../client/events.js';
 import idl from './idl.json';
 import cfgJson from './devnet-config.json';
 
-// Public-browser RPC policy: distribute normal reads/writes across the
-// official devnet RPC and OnFinality, with short cooldown failover when one
-// provider rate-limits. Tatum's unauthenticated devnet gateway is deliberately
-// excluded: several ordinary methods (including getBalance) are paid-plan only.
-// Filtered account scans use the same GPA-capable public providers.
+// Public-browser RPC policy: prefer the official devnet RPC for normal
+// reads/writes, then fail over to OnFinality with short cooldowns when one
+// provider rate-limits or is unreachable. Tatum's unauthenticated devnet
+// gateway is deliberately excluded: several ordinary methods (including
+// getBalance) are paid-plan-only there.
 const OFFICIAL_DEVNET_RPC = 'https://api.devnet.solana.com';
 const PUBLIC_DEVNET_RPC = 'https://solana-devnet.gateway.tatum.io';
 const PUBLIC_DEVNET_GPA_RPC = 'https://solana-devnet.api.onfinality.io/public';
@@ -34,10 +34,11 @@ const browserRpcEndpoints = [...new Set([
   PUBLIC_DEVNET_GPA_RPC,
   OFFICIAL_DEVNET_RPC,
 ])];
+const configuredGpaRpc = browserGpaRpc !== PUBLIC_DEVNET_GPA_RPC ? browserGpaRpc : OFFICIAL_DEVNET_RPC;
 const browserGpaEndpoints = [...new Set([
-  browserGpaRpc,
-  PUBLIC_DEVNET_GPA_RPC,
+  configuredGpaRpc,
   OFFICIAL_DEVNET_RPC,
+  PUBLIC_DEVNET_GPA_RPC,
 ])].filter((url) => !url.includes('gateway.tatum.io'));
 
 // web3.js normally retries a 429 against the same endpoint five times, which
@@ -47,19 +48,21 @@ const browserGpaEndpoints = [...new Set([
 // endpoints is safe: transaction inclusion is idempotent by signature.
 function makeFailoverFetch(endpoints) {
   const cooldownUntil = new Map();
-  let cursor = 0;
+  let preferred = endpoints[0];
   return async (_url, options) => {
     const now = Date.now();
     const ready = endpoints.filter((url) => (cooldownUntil.get(url) || 0) <= now);
     const candidates = ready.length ? ready : endpoints;
-    const start = cursor++ % candidates.length;
-    const ordered = candidates.slice(start).concat(candidates.slice(0, start));
+    // Stick with the last endpoint that succeeded. Fixed endpoint order would
+    // hit the rate-limited primary first on every request during an outage,
+    // doubling public-RPC pressure before even reaching the fallback.
+    const ordered = [...candidates].sort((a, b) => (a === preferred ? -1 : b === preferred ? 1 : 0));
     let lastError = null;
     for (const endpoint of ordered) {
       try {
         const res = await fetch(endpoint, options);
         if (res.status === 429 || res.status >= 500) {
-          cooldownUntil.set(endpoint, Date.now() + (res.status === 429 ? 15000 : 8000));
+          cooldownUntil.set(endpoint, Date.now() + (res.status === 429 ? 45000 : 10000));
           lastError = new Error(`${endpoint} returned ${res.status}`);
           continue;
         }
@@ -74,6 +77,7 @@ function makeFailoverFetch(endpoints) {
           continue;
         }
         cooldownUntil.delete(endpoint);
+        preferred = endpoint;
         return res;
       } catch (e) {
         cooldownUntil.set(endpoint, Date.now() + 10000);

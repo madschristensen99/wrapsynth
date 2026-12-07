@@ -204,12 +204,23 @@ export async function verifyTxPaysAddress(daemonUrl, txid, address, viewKeyLeHex
  * @param {number} requiredQuorum - minimum agreeing positive responses (default 2)
  * @returns {Promise<{found, amount, confirmations, blockHeight, inPool, outputIndex, quorumCount, nodesChecked, nodesReachable, verifyingNodes}>}
  */
+const verifyEndpointCooldownUntil = new Map();
+const VERIFY_ENDPOINT_COOLDOWN_MS = 180_000;
+
 export async function verifyTxPaysAddressQuorum(daemonUrls, txid, address, viewKeyLeHex, requiredQuorum = 2) {
     const urls = [...new Set((daemonUrls || []).filter(Boolean))];
-    const settled = await Promise.all(urls.map(async (url) => {
+    const now = Date.now();
+    let activeUrls = urls.filter((url) => (verifyEndpointCooldownUntil.get(url) || 0) <= now);
+    // Never quarantine ourselves into having no chance of quorum; after enough
+    // failures the full list is retried once the cooldown naturally expires.
+    if (activeUrls.length < requiredQuorum) activeUrls = urls;
+    const settled = await Promise.all(activeUrls.map(async (url) => {
         try {
-            return { url, reachable: true, ...(await verifyTxPaysAddress(url, txid, address, viewKeyLeHex)) };
+            const result = await verifyTxPaysAddress(url, txid, address, viewKeyLeHex);
+            verifyEndpointCooldownUntil.delete(url);
+            return { url, reachable: true, ...result };
         } catch (err) {
+            verifyEndpointCooldownUntil.set(url, Date.now() + VERIFY_ENDPOINT_COOLDOWN_MS);
             return { url, reachable: false, found: false, error: err && err.message ? err.message : String(err) };
         }
     }));
@@ -242,7 +253,7 @@ export async function verifyTxPaysAddressQuorum(daemonUrls, txid, address, viewK
             inPool,
             outputIndex: best[0].outputIndex,
             quorumCount: best.length,
-            nodesChecked: urls.length,
+            nodesChecked: activeUrls.length,
             nodesReachable,
             verifyingNodes: best.map(r => r.url),
         };
@@ -256,7 +267,7 @@ export async function verifyTxPaysAddressQuorum(daemonUrls, txid, address, viewK
         inPool: false,
         outputIndex: null,
         quorumCount: best.length,
-        nodesChecked: urls.length,
+        nodesChecked: activeUrls.length,
         nodesReachable,
         verifyingNodes: best.map(r => r.url),
     };

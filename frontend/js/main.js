@@ -309,7 +309,7 @@ async function init() {
     // Non-EVM chains (Solana) get their own workspace — Phantom wallet,
     // Anchor instructions, and request polling instead of viem + ABIs.
     if (getActiveChain()?.evm === false) {
-        const { initSolanaWorkspace } = await import('./solana/solanaApp.js?v=3.89');
+        const { initSolanaWorkspace } = await import('./solana/solanaApp.js?v=3.91');
         await initSolanaWorkspace();
         return;
     }

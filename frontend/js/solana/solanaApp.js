@@ -16,7 +16,7 @@ import {
     cfg, conn, program, attachWallet, walletTx, sendWalletTransaction, confirm, fetchRetry,
     vaultPda, pendingReturns, collateralAccounts, nextNonce,
     listVaults, pdas, accounts, secrets,
-} from './sdk.js?v=10';
+} from './sdk.js?v=12';
 import { computeDepositAddress, computeBurnAddress } from '../moneroCrypto.js?v=3.74';
 import {
     initUI, showResumeBanner, hideResumeBanner,
@@ -60,6 +60,7 @@ const fmtColl = (raw) => (Number(raw) / 1e6).toFixed(6).replace(/\.0+$/, '').rep
 const fmtXmr = (atomic) => (Number(atomic) / 1e12).toFixed(8);
 const bytesHex = (arr) => Array.from(arr || [], (b) => b.toString(16).padStart(2, '0')).join('');
 const isZero32 = (arr) => !arr || arr.length !== 32 || Array.from(arr).every((b) => b === 0);
+const escapeHtml = (s) => String(s ?? '').replace(/[&<>'"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[c]));
 
 // ── Mint capacity (mirrors mint_flow.rs initiate_mint checks) ────────────────
 // The mint's mutually-exclusive key bond is 110% of its par collateral. Other
@@ -651,8 +652,19 @@ function buildWorkspace() {
               <canvas id="sol-mint-qr" style="display:none;margin:16px auto;width:200px;height:200px;background:#fff;border-radius:8px;padding:8px"></canvas>
               <div id="sol-deposit-addrbox" style="display:none;margin:12px 0;padding:12px;background:var(--input);border:1px solid var(--line);border-radius:8px"></div>
               <div id="sol-deposit-amount" style="display:none;margin:8px 0;text-align:center;font-size:14px;color:var(--teal);font-weight:600"></div>
-              <button class="cta" id="sol-confirm-sent" style="width:100%;margin-top:12px;display:none">I've sent — check status</button>
-              <div style="margin-top:8px;text-align:center;font-size:11.5px;color:var(--faint)">No txid needed — the LP server scans this deposit address automatically.</div>
+              <button class="cta" id="sol-confirm-sent" style="width:100%;margin-top:12px;display:none">I've sent — track my transaction</button>
+              <div id="sol-mint-tx-checker" class="hidden" style="margin-top:12px;padding:12px;background:var(--input);border:1px solid var(--line);border-radius:8px;text-align:left">
+                <div style="font-size:12.5px;color:var(--text);margin-bottom:8px">
+                  Waiting for LP verification — the LP scans automatically after 10 confirmations.
+                </div>
+                <div style="display:flex;gap:8px;align-items:center">
+                  <input id="sol-mint-tx-input" type="text" placeholder="Paste your Monero txid to track confirmations" spellcheck="false" autocomplete="off"
+                    style="flex:1;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:7px 10px;font-family:'JetBrains Mono',monospace;font-size:11px;color:var(--text)" />
+                  <button class="mini" id="sol-mint-tx-check" style="white-space:nowrap;font-size:11px">Track</button>
+                </div>
+                <div id="sol-mint-tx-result" style="margin-top:8px;font-family:'JetBrains Mono',monospace;font-size:11px;line-height:1.6"></div>
+              </div>
+              <div style="margin-top:8px;text-align:center;font-size:11.5px;color:var(--faint)">Paste a txid for live status if you want — it is optional; the LP server scans this deposit address automatically.</div>
             </div>
             <div id="sol-mint-claim-row" class="hidden" style="margin-top:12px">
               <button class="claim-wsxmr-btn" id="sol-mint-claim" style="width:100%">
@@ -721,12 +733,12 @@ function buildWorkspace() {
             </div>
             <div id="sol-burn-verify" class="hidden" style="margin:12px 0;padding:12px;border:1px solid var(--line-2);border-radius:8px;font-size:13px">
               <div class="label-row"><span>Verify LP XMR payment</span></div>
-              <div style="color:var(--muted);margin-top:6px">The LP pays the shared Monero address below. The app scans the Monero daemon trustlessly with your view key and confirms automatically only after enough confirmations. Do not manually confirm unless you have independently verified the payment.</div>
+              <div style="color:var(--muted);margin-top:6px">The LP pays the shared Monero address below. The app scans Monero with your view key and confirms automatically after enough confirmations. Once the payment is verified, you can confirm earlier if you accept the remaining confirmation risk.</div>
               <div style="margin-top:10px;font-size:12px;color:var(--muted)">Shared XMR address</div>
               <div id="sol-burn-shared-address" style="word-break:break-all;font-size:12px;line-height:1.55;margin-top:3px;color:var(--fg)">—</div>
               <div id="sol-burn-scan-status" style="margin-top:10px;color:var(--muted);font-size:12.5px">Waiting for LP proposal…</div>
-              <button class="cta ghost" id="sol-burn-confirm-manual" style="width:100%;margin-top:12px">I verified the XMR — confirm receipt</button>
-              <div style="margin-top:7px;font-size:11.5px;color:var(--warning,#f5a623);line-height:1.45">Manual confirmation is a safety override. Confirming an unpaid burn can permanently lose the burned wsXMR.</div>
+              <button class="cta ghost" id="sol-burn-confirm-manual" style="width:100%;margin-top:12px">I verified the XMR independently — confirm receipt</button>
+              <div id="sol-burn-manual-note" style="margin-top:7px;font-size:11.5px;color:var(--warning,#f5a623);line-height:1.45">Manual confirmation is final. Wait for verification unless you have independently checked the payment in a Monero wallet or explorer.</div>
             </div>
             <div id="sol-burn-claim-panel" class="burn-keys-fallback hidden"></div>
             <div id="sol-burn-abort-row" class="hidden" style="margin-top:10px;text-align:center">
@@ -1390,7 +1402,7 @@ async function trackMint(idHex) {
     // the public devnet RPC rate limit on page load.
     await sleep(400 + (parseInt(idHex.slice(0, 6), 16) % 2600));
     for (let i = 0; i < 1200; i++) {
-        await sleep(5000);
+        await sleep(8000);
         let req = null;
         try { req = await program.account.mintRequest.fetch(st.pda); } catch {}
         if (!req) continue;
@@ -1458,6 +1470,7 @@ async function trackMint(idHex) {
             const box = $('sol-deposit-addrbox');
             if (box && box.dataset.addr !== addr) {
                 box.dataset.addr = addr;
+                resetSolMintTxTracker();
                 box.style.display = 'flex';
                 box.style.flexDirection = 'column';
                 box.style.gap = '12px';
@@ -1484,7 +1497,7 @@ async function trackMint(idHex) {
             const damt = $('sol-deposit-amount');
             if (damt) { damt.textContent = `${fmtXmr(req.xmrAmount)} XMR`; damt.style.display = 'block'; }
             const cs = $('sol-confirm-sent');
-            if (cs) cs.style.display = 'block';
+            if (cs && !cs.dataset.sent) cs.style.display = 'block';
         }
 
         // EVM parity: the user explicitly reveals — never auto-sign.
@@ -1499,6 +1512,7 @@ async function trackMint(idHex) {
             if (cbtn && !st.claiming) setSolClaimLabel(status === 'ready' ? 'Reveal secret & claim wsXMR' : 'Finalize mint — claim wsXMR');
         }
         if (status === 'completed') {
+            stopSolMintTxTracker();
             markSolRequestTerminal('mint', idHex, status);
             $('sol-mint-claim-row')?.classList.add('hidden');
             setStep('sol-mint', 3, 'Completed — wsXMR delivered');
@@ -1514,6 +1528,7 @@ async function trackMint(idHex) {
             return;
         }
         if (['cancelled', 'keyCancelled', 'expiredReady'].includes(status)) {
+            stopSolMintTxTracker();
             markSolRequestTerminal('mint', idHex, status);
             $('sol-mint-claim-row')?.classList.add('hidden');
             setStep('sol-mint', status === 'expiredReady' ? 3 : 2, 'Resolved: ' + status);
@@ -1597,25 +1612,62 @@ $('sol-mint-claim')?.addEventListener('click', async () => {
         }
 
         if (btn) setSolClaimLabel('Finalize mint — sign 2/2');
-        const finalizeSig = await walletTx(program.methods.finalizeMint()
-            .accounts({
-                caller: wallet.publicKey,
-                vault: req.lpVault,
-                globalState: cfg.globalState,
-                marketPool: cfg.marketPool,
-                mintRequest: st.pda,
-                wsxmrMint: cfg.wsxmrMint,
-                recipientWsxmrAta: ataOf(cfg.wsxmrMint, req.recipient),
-                lpWsxmrAta: ataOf(cfg.wsxmrMint, lp),
-                pendingReturns: pendingReturns(req.initiator),
-                collateralMint: cfg.collateralMint,
-                vaultCollateralEscrow: pdas.vaultCollateralAtaPda(req.lpVault, program.programId),
-                collateralEscrow: cfg.programCollateralVault,
-                collateralTokenProgram: TOKEN_PROGRAM_ID,
-                tokenProgram: TOKEN_2022_PROGRAM_ID,
-                systemProgram: SystemProgram.programId,
-            }), wallet);
-        log(`mint ${idHex.slice(0, 8)} finalized — wsXMR delivered (${finalizeSig.slice(0, 12)}…)`);
+        let finalizeSig = null;
+        // Public devnet RPC endpoints can lag each other by a slot or two. The
+        // reveal may be confirmed on one endpoint while the finalize simulation
+        // reads the pre-reveal status from another, producing InvalidStatus
+        // (6016). Re-read and retry briefly before surfacing a failure.
+        for (let attempt = 1; attempt <= 5 && !finalizeSig; attempt++) {
+            const fresh = await program.account.mintRequest.fetch(st.pda).catch(() => cur);
+            const freshStatus = statusName(fresh.status);
+            if (freshStatus === 'completed') {
+                finalizeSig = 'already-finalized';
+                break;
+            }
+            if (freshStatus !== 'secretRevealed') {
+                if (freshStatus === 'ready' && attempt < 5) {
+                    await sleep(2200);
+                    continue;
+                }
+                throw new Error('mint status changed to ' + (freshStatus || '?') + ' — cannot finalize');
+            }
+            try {
+                finalizeSig = await walletTx(program.methods.finalizeMint()
+                    .accounts({
+                        caller: wallet.publicKey,
+                        vault: req.lpVault,
+                        globalState: cfg.globalState,
+                        marketPool: cfg.marketPool,
+                        mintRequest: st.pda,
+                        wsxmrMint: cfg.wsxmrMint,
+                        recipientWsxmrAta: ataOf(cfg.wsxmrMint, req.recipient),
+                        lpWsxmrAta: ataOf(cfg.wsxmrMint, lp),
+                        pendingReturns: pendingReturns(req.initiator),
+                        collateralMint: cfg.collateralMint,
+                        vaultCollateralEscrow: pdas.vaultCollateralAtaPda(req.lpVault, program.programId),
+                        collateralEscrow: cfg.programCollateralVault,
+                        collateralTokenProgram: TOKEN_PROGRAM_ID,
+                        tokenProgram: TOKEN_2022_PROGRAM_ID,
+                        systemProgram: SystemProgram.programId,
+                    }), wallet);
+            } catch (e) {
+                const after = await program.account.mintRequest.fetch(st.pda).catch(() => null);
+                const afterStatus = after ? statusName(after.status) : null;
+                if (afterStatus === 'completed') {
+                    finalizeSig = 'already-finalized';
+                    break;
+                }
+                if (/6016|InvalidStatus/i.test(e.message || '') && attempt < 5) {
+                    await sleep(2200);
+                    continue;
+                }
+                throw e;
+            }
+        }
+        if (!finalizeSig) throw new Error('finalize did not confirm — retry from the resume panel');
+        log(finalizeSig === 'already-finalized'
+            ? `mint ${idHex.slice(0, 8)} already finalized — wsXMR delivered`
+            : `mint ${idHex.slice(0, 8)} finalized — wsXMR delivered (${finalizeSig.slice(0, 12)}…)`);
         $('sol-mint-claim-row')?.classList.add('hidden');
         setStatus('completed');
         await refreshAll();
@@ -1642,14 +1694,96 @@ $('sol-reset-mint')?.addEventListener('click', () => {
     setStatus('—');
 });
 
-$('sol-confirm-sent')?.addEventListener('click', async () => {
-    // No on-chain action — the LP server detects the XMR deposit. Just nudge
-    // the tracker and show feedback.
+let solMintTxPoll = null;
+let solMintTxChecking = false;
+
+function stopSolMintTxTracker() {
+    if (solMintTxPoll) clearInterval(solMintTxPoll);
+    solMintTxPoll = null;
+}
+
+function resetSolMintTxTracker() {
+    stopSolMintTxTracker();
+    const cs = $('sol-confirm-sent');
+    if (cs) {
+        delete cs.dataset.sent;
+        cs.disabled = false;
+        cs.textContent = "I've sent — track my transaction";
+        cs.style.display = 'block';
+    }
+    $('sol-mint-tx-checker')?.classList.add('hidden');
+    const input = $('sol-mint-tx-input');
+    const result = $('sol-mint-tx-result');
+    if (input) input.value = '';
+    if (result) result.innerHTML = '';
+}
+
+async function checkSolMintTxStatus() {
+    const input = $('sol-mint-tx-input');
+    const result = $('sol-mint-tx-result');
+    if (!input || !result || solMintTxChecking) return;
+    const txHash = input.value.trim().toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(txHash)) {
+        result.innerHTML = '<span style="color:#f87171">Invalid txid — Monero transaction hashes are 64 hex characters, without 0x.</span>';
+        return;
+    }
+    solMintTxChecking = true;
+    result.innerHTML = '<span style="color:var(--text-muted)">Checking transaction…</span>';
+    try {
+        const { getMoneroRpc } = await import('../moneroRpc.js?v=3.74');
+        const tx = await getMoneroRpc().verifyTransaction(txHash);
+        const REQUIRED = 10;
+        if (!tx?.found) {
+            result.innerHTML = '<span style="color:#f87171">Transaction not found yet. If you just broadcast it, wait a few seconds and try again.</span>';
+            return;
+        }
+        const confirmations = Number(tx.confirmations || 0);
+        const confirmed = confirmations >= REQUIRED;
+        const status = tx.inPool
+            ? 'In mempool (0 confirmations)'
+            : confirmed ? 'Confirmed — LP can credit this deposit' : `Confirming — ${confirmations}/${REQUIRED} confirmations`;
+        const statusColor = tx.inPool ? 'var(--text-muted)' : confirmed ? 'var(--teal)' : 'var(--accent-orange)';
+        result.innerHTML = `
+          <div style="display:flex;justify-content:space-between;gap:8px"><span style="color:var(--text-muted)">Status</span><span style="color:${statusColor}">${status}</span></div>
+          ${tx.blockHeight ? `<div style="display:flex;justify-content:space-between;gap:8px"><span style="color:var(--text-muted)">Block</span><span>${tx.blockHeight}</span></div>` : ''}
+          <div style="display:flex;justify-content:space-between;gap:8px"><span style="color:var(--text-muted)">Required</span><span>${confirmations} / ${REQUIRED} confirmations</span></div>
+          <div style="margin-top:6px"><a href="https://moneroblocks.info/search/${txHash}" target="_blank" rel="noopener" style="color:var(--teal);text-decoration:none;font-size:11px">View on moneroblocks.info ↗</a></div>`;
+    } catch (e) {
+        result.innerHTML = `<span style="color:#f87171">Could not check transaction: ${escapeHtml(e.message || String(e))}</span>`;
+    } finally {
+        solMintTxChecking = false;
+    }
+}
+
+function startSolMintTxTracking() {
+    stopSolMintTxTracker();
+    checkSolMintTxStatus();
+    solMintTxPoll = setInterval(checkSolMintTxStatus, 30000);
+}
+
+$('sol-confirm-sent')?.addEventListener('click', () => {
+    // No on-chain action — the LP server detects the XMR deposit. This only
+    // opens the optional transaction tracker for user feedback.
     const el = $('sol-confirm-sent');
-    if (el) { el.textContent = 'Checking…'; el.disabled = true; }
-    log('waiting for LP deposit scan — no txid needed; detection is automatic');
-    await sleep(4000);
-    if (el) { el.textContent = "I've sent — check status"; el.disabled = false; }
+    if (el) {
+        el.dataset.sent = '1';
+        el.style.display = 'none';
+    }
+    $('sol-mint-tx-checker')?.classList.remove('hidden');
+    const checkBtn = $('sol-mint-tx-check');
+    const input = $('sol-mint-tx-input');
+    if (checkBtn && !checkBtn.dataset.wired) {
+        checkBtn.dataset.wired = '1';
+        checkBtn.addEventListener('click', startSolMintTxTracking);
+    }
+    if (input && !input.dataset.wired) {
+        input.dataset.wired = '1';
+        input.addEventListener('keydown', (ev) => {
+            if (ev.key === 'Enter') startSolMintTxTracking();
+        });
+    }
+    input?.focus();
+    log('LP deposit scan is automatic — paste your txid here only if you want live confirmation status');
 });
 
 // (deposit copy button is rendered dynamically inside #sol-deposit-addrbox)
@@ -1726,11 +1860,49 @@ async function showSolBurnClaimKeys(idHex) {
         );
         updateSolBurnStorage(idHex, { sharedAddress: st.sharedAddress });
     }
-    const restoreHeight = st.moneroTxHeight
+    // Render immediately with any locally saved height. The daemon-derived
+    // fallback can touch slow public Monero nodes, so it fills in the height
+    // asynchronously instead of delaying access to the keys themselves.
+    const quickRestoreHeight = st.moneroTxHeight
         ? Math.max(0, st.moneroTxHeight - 5)
-        : Math.max(0, (st.restoreHeight || st.scanCursor || 0) - 5);
-    renderSolBurnClaimPanel(keys, restoreHeight, st.sharedAddress || '');
-    log(`burn ${idHex.slice(0, 8)} claim keys ready — import them into a Monero wallet to sweep the XMR`);
+        : Math.max(0, Number(st.restoreHeight || st.scanCursor || 0));
+    renderSolBurnClaimPanel(keys, quickRestoreHeight, st.sharedAddress || '');
+    inferSolBurnRestoreHeight(st, req).then((restoreHeight) => {
+        if (restoreHeight > 0 && restoreHeight !== quickRestoreHeight) {
+            updateSolBurnStorage(idHex, { restoreHeight });
+            renderSolBurnClaimPanel(keys, restoreHeight, st.sharedAddress || '');
+        }
+    }).catch(() => {});
+    if (!st.claimKeysLogged) {
+        st.claimKeysLogged = true;
+        log(`burn ${idHex.slice(0, 8)} claim keys ready — import them into a Monero wallet to sweep the XMR`);
+    }
+}
+
+async function inferSolBurnRestoreHeight(st, req) {
+    if (st.moneroTxHeight) return Math.max(0, st.moneroTxHeight - 5);
+    const saved = Number(st.restoreHeight || st.scanCursor || 0);
+    if (saved > 0) return saved;
+    // Burns created before tx-height persistence need a fallback. Once the LP
+    // proposes, the program resets `deadline` to proposal_time + 7200s and the
+    // LP sends the XMR immediately after that proposal. Estimate the proposal
+    // time from the on-chain deadline, convert elapsed time to Monero blocks
+    // (~2min/block), and add a safety margin. Earlier-than-necessary is safe;
+    // it only makes wallet sync scan a few extra blocks.
+    try {
+        const { getMoneroRpc } = await import('../moneroRpc.js?v=3.74');
+        const tip = await getMoneroRpc().getHeight();
+        const deadline = Number(toBig(req?.deadline));
+        const proposedAt = deadline - 7200; // BURN_COMMIT_TIMEOUT in the program
+        const now = Math.floor(Date.now() / 1000);
+        let blocksBack = 500; // ~16h fallback when deadline is unavailable
+        if (deadline > 0 && proposedAt > 0 && proposedAt < now) {
+            blocksBack = Math.ceil((now - proposedAt) / 120) + 20;
+        }
+        return Math.max(0, tip - Math.max(30, blocksBack));
+    } catch {
+        return 0;
+    }
 }
 
 function renderSolBurnClaimPanel(keys, restoreHeight, sharedAddress) {
@@ -2049,6 +2221,37 @@ function setBurnScanStatus(text) {
     setSolBurnLoading(text, 'Trustlessly scanning Monero with your burn view key. The on-chain receipt confirmation is submitted automatically after enough confirmations.');
 }
 
+function updateBurnManualButton(st, minConf = MONERO_CONFIG.confirmations || 10) {
+    const btn = $('sol-burn-confirm-manual');
+    const note = $('sol-burn-manual-note');
+    if (!btn) return;
+    const verified = !!st?.paymentVerified;
+    const confs = Number(st?.paymentConfirmations || 0);
+    const earlySafe = verified && !st?.paymentInPool && confs >= 2;
+    btn.classList.toggle('ghost', !earlySafe);
+    if (earlySafe) {
+        btn.textContent = `XMR verified — confirm receipt now (${confs}/${minConf} confirmations)`;
+        if (note) {
+            note.style.color = 'var(--teal)';
+            note.textContent = `Payment and amount verified by independent Monero nodes with ${confs} confirmation${confs === 1 ? '' : 's'}. Automatic confirmation still happens at ${minConf}; confirming now is the faster path.`;
+        }
+    } else if (verified) {
+        btn.textContent = st.paymentInPool
+            ? 'Payment seen in mempool — confirm at your risk'
+            : `Payment verified (${confs}/${minConf}) — confirm at your risk`;
+        if (note) {
+            note.style.color = 'var(--warning,#f5a623)';
+            note.textContent = 'Payment is verified, but it has fewer than 2 confirmations. Waiting is safer; manual confirmation is final.';
+        }
+    } else {
+        btn.textContent = 'I verified the XMR independently — confirm receipt';
+        if (note) {
+            note.style.color = 'var(--warning,#f5a623)';
+            note.textContent = 'Manual confirmation is final. Wait for verification unless you have independently checked the payment in a Monero wallet or explorer.';
+        }
+    }
+}
+
 async function confirmSolBurn(idHex, source = 'verified') {
     const st = burnState[idHex];
     if (!wallet || !st || st.confirming || st.confirmed) return;
@@ -2088,7 +2291,7 @@ async function startBurnVerifier(idHex) {
     try {
         const [{ getMoneroRpc }, verifyMod] = await Promise.all([
             import('../moneroRpc.js?v=3.74'),
-            import('../moneroVerify.js?v=3.74'),
+            import('../moneroVerify.js?v=3.75'),
         ]);
         const moneroRpc = getMoneroRpc();
         const daemonUrl = await moneroRpc.getConnectedUrl();
@@ -2106,9 +2309,11 @@ async function startBurnVerifier(idHex) {
         }
 
         while (!st.confirmed) {
-            const cur = await program.account.burnRequest.fetch(st.pda).catch(() => null);
+            // trackBurn already polls the Solana account. Reusing that state here
+            // avoids a second account fetch every Monero-verification iteration,
+            // which matters on rate-limited public devnet RPC endpoints.
+            const cur = st.req;
             if (!cur || statusName(cur.status) !== 'proposed') return;
-            st.req = cur;
 
             if (!st.moneroTxHash) {
                 const tip = await moneroRpc.getHeight();
@@ -2139,6 +2344,10 @@ async function startBurnVerifier(idHex) {
             const res = await verifyMod.verifyTxPaysAddressQuorum(nodes, st.moneroTxHash, st.sharedAddress, viewKeyLe, 2);
             const amountSufficient = res.amount != null && BigInt(res.amount.toString()) >= expectedAtomic;
             const amountXmr = res.amount != null ? (Number(res.amount) / 1e12).toFixed(8) : 'unknown';
+            st.paymentVerified = !!(res.found && amountSufficient);
+            st.paymentConfirmations = Number(res.confirmations || 0);
+            st.paymentInPool = !!res.inPool;
+            updateBurnManualButton(st, minConf);
             if (!res.found) {
                 setBurnScanStatus(`payment tx ${short(st.moneroTxHash, 8)} seen but output is not confirmed yet`);
             } else if (!amountSufficient) {
@@ -2146,7 +2355,10 @@ async function startBurnVerifier(idHex) {
             } else if (res.inPool) {
                 setBurnScanStatus(`verified ${amountXmr} XMR in mempool — waiting for confirmations (0/${minConf})`);
             } else if ((res.confirmations || 0) < minConf) {
-                setBurnScanStatus(`verified ${amountXmr} XMR — ${res.confirmations || 0}/${minConf} confirmations`);
+                const confs = res.confirmations || 0;
+                setBurnScanStatus(confs >= 2
+                    ? `verified ${amountXmr} XMR — ${confs}/${minConf} confirmations · you can confirm now or wait for automatic confirmation`
+                    : `verified ${amountXmr} XMR — ${confs}/${minConf} confirmations`);
             } else {
                 setBurnScanStatus(`verified ${amountXmr} XMR with ${res.confirmations}/${minConf} confirmations — confirming on-chain`);
                 await confirmSolBurn(idHex, 'daemon-verified');
@@ -2170,7 +2382,7 @@ async function trackBurn(idHex) {
     // the public devnet RPC rate limit on page load.
     await sleep(400 + (parseInt(idHex.slice(0, 6), 16) % 2600));
     for (let i = 0; i < 1200; i++) {
-        await sleep(5000);
+        await sleep(8000);
         let req = null;
         try { req = await program.account.burnRequest.fetch(st.pda); } catch {}
         if (!req) continue;
@@ -2291,11 +2503,17 @@ async function trackBurn(idHex) {
 $('sol-burn-confirm-manual')?.addEventListener('click', async () => {
     const active = Object.entries(burnState).find(([, st]) => st.req && statusName(st.req.status) === 'proposed' && !st.confirmed);
     if (!active) return;
-    const [idHex] = active;
-    const ok = window.confirm(
-        'Only confirm if you have independently verified that the LP paid the exact XMR amount to the shared address. Confirming an unpaid burn can permanently lose the burned wsXMR. Continue?'
-    );
-    if (ok) await confirmSolBurn(idHex, 'manual override');
+    const [idHex, st] = active;
+    const verified = !!st.paymentVerified;
+    const confs = Number(st.paymentConfirmations || 0);
+    const earlySafe = verified && !st.paymentInPool && confs >= 2;
+    if (!earlySafe) {
+        const message = verified
+            ? `The payment is verified but only has ${st.paymentInPool ? 'mempool status' : `${confs} confirmation${confs === 1 ? '' : 's'}`}. Automatic confirmation happens at ${MONERO_CONFIG.confirmations || 10}. Confirming early is final and cannot be undone. Continue?`
+            : 'The app has not verified this payment yet. Only confirm if you have independently verified that the LP paid the exact XMR amount to the shared address. Confirming an unpaid burn can permanently lose the burned wsXMR. Continue?';
+        if (!window.confirm(message)) return;
+    }
+    await confirmSolBurn(idHex, earlySafe ? `manual verified ${confs}-conf` : 'manual override');
 });
 
 $('sol-abort-burn')?.addEventListener('click', async () => {
