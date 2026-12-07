@@ -711,6 +711,7 @@ function buildWorkspace() {
               <div class="step" data-s="4"><div class="bar"></div><div class="t">Claim XMR<br>with keys</div></div>
             </div>
             <div class="step-note" id="sol-burn-step-note"><span class="k" id="sol-burn-step-num">01</span><span id="sol-burn-step-text"></span></div>
+            <div id="sol-burn-status-loading" class="burn-status-loading hidden"></div>
             <div id="sol-burn-deadline" class="hidden" style="margin:12px 0;padding:12px;background:var(--warning-bg);border:1px solid var(--warning-border);border-radius:8px;font-size:13px">
               <div id="sol-burn-time-remaining"></div>
             </div>
@@ -875,6 +876,21 @@ function setStep(prefix, idx, note) {
 function hideStep(prefix) {
     const wrap = $(prefix + '-progress');
     if (wrap) wrap.classList.remove('show');
+    if (prefix === 'sol-burn') setSolBurnLoading(null);
+}
+
+function setSolBurnLoading(status, detail = '') {
+    const el = $('sol-burn-status-loading');
+    if (!el) return;
+    if (!status) {
+        el.classList.add('hidden');
+        el.innerHTML = '';
+        return;
+    }
+    const waiting = /waiting|scanning|submitting|verifying|checking|confirming|sending/i.test(status);
+    const spinner = '<svg class="spin" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>';
+    el.innerHTML = `${waiting ? spinner : '<span style="font-size:16px;line-height:1">✓</span>'}<span>${status}${detail ? `<span class="burn-status-detail">${detail}</span>` : ''}</span>`;
+    el.classList.remove('hidden');
 }
 
 async function generateQr(canvas, data) {
@@ -1942,6 +1958,7 @@ async function doBurnInner() {
     let req;
     setStatus('requesting…');
     setStep('sol-burn', 0, 'Submitting burn request…');
+    setSolBurnLoading('Submitting burn request…', 'Creating the burn request and locking wsXMR on Solana.');
     try {
         req = await tryRequest(await nextNonce());
     } catch (e) {
@@ -1976,6 +1993,7 @@ function burnSecretBytes(st) {
 function setBurnScanStatus(text) {
     const el = $('sol-burn-scan-status');
     if (el) el.textContent = text;
+    setSolBurnLoading(text, 'Trustlessly scanning Monero with your burn view key. The on-chain receipt confirmation is submitted automatically after enough confirmations.');
 }
 
 async function confirmSolBurn(idHex, source = 'verified') {
@@ -1997,6 +2015,7 @@ async function confirmSolBurn(idHex, source = 'verified') {
         st.moneroConfirmedSig = sig;
         log(`burn ${idHex.slice(0, 8)} receipt confirmed (${sig.slice(0, 12)}…) — waiting for LP finalize`);
         setStep('sol-burn', 2, 'Receipt confirmed — waiting for LP finalize.');
+        setSolBurnLoading('Receipt confirmed — waiting for LP finalize…', 'The LP now reveals its secret on-chain. Once finalized, the claim keys can sweep the shared XMR.');
     } catch (e) {
         log('burn confirmation failed: ' + e.message);
         setBurnScanStatus('confirmation failed — retry after the payment is verified');
@@ -2122,6 +2141,13 @@ async function trackBurn(idHex) {
             completed: 'Completed — claim XMR with the generated keys; reward is in pending returns.',
         };
         setStep('sol-burn', stepIdx, notes[status] || status);
+        if (status === 'requested') {
+            setSolBurnLoading('Waiting for LP proposal…', 'The LP server generates its secret, posts the commitment on-chain, then sends XMR to the shared Monero address.');
+        } else if (status === 'committed') {
+            setSolBurnLoading('Receipt confirmed — waiting for LP finalize…', 'The LP is finalizing the burn and revealing its secret on-chain.');
+        } else if (['completed', 'cancelled', 'slashed'].includes(status)) {
+            setSolBurnLoading(null);
+        }
         $('sol-burn-verify')?.classList.toggle('hidden', status !== 'proposed');
 
         const burnNow = Math.floor(Date.now() / 1000);
@@ -2173,6 +2199,7 @@ async function trackBurn(idHex) {
         if (status === 'completed') {
             markSolRequestTerminal('burn', idHex, status);
             setStep('sol-burn', 4, 'Completed — import the XMR claim keys; collateral reward is in pending returns.');
+            setSolBurnLoading(null);
             setStatus('completed — claim XMR keys');
             log(`burn ${idHex.slice(0, 8)} completed — claim XMR keys; reward is in pending returns`);
             if (!st.celebrated && previousStatus && previousStatus !== 'completed') {
@@ -2243,6 +2270,7 @@ $('sol-reset-burn')?.addEventListener('click', () => {
     if (hasActive && !window.confirm('This only hides the local panel. It does NOT cancel the on-chain burn or restore wsXMR. Export recovery data first if needed. Continue?')) return;
     hideStep('sol-burn');
     $('sol-burn-verify')?.classList.add('hidden');
+    setSolBurnLoading(null);
     $('sol-burn-abort-row')?.classList.add('hidden');
     setStatus('—');
 });
