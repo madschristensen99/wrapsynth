@@ -22,7 +22,6 @@ import {
     initUI, showResumeBanner, hideResumeBanner,
     showMintComplete as showSharedMintComplete,
     showBurnComplete as showSharedBurnComplete,
-    showBurnKeysFallback,
     renderVaultPicker as renderSharedVaultPicker,
     makePieChart,
 } from '../ui.js?v=3.75';
@@ -419,11 +418,16 @@ function ensureTrackedState(kind, idHex) {
     try {
         const raw = localStorage.getItem(`sol-${kind}-${idHex}`);
         if (!raw) return null;
-        const { secret, pda, celebrated } = JSON.parse(raw);
+        const { secret, pda, celebrated, sharedAddress, moneroTxHash, moneroTxHeight, restoreHeight, scanCursor } = JSON.parse(raw);
         stateObj[idHex] = {
             secret: { secret: Buffer.from(secret, 'hex') },
             pda: new PublicKey(pda),
             celebrated: !!celebrated,
+            sharedAddress,
+            moneroTxHash,
+            moneroTxHeight,
+            restoreHeight,
+            scanCursor,
         };
         if (kind === 'mint') trackMint(idHex); else trackBurn(idHex);
         return stateObj[idHex];
@@ -463,7 +467,7 @@ async function resumeSolanaSwap(swap) {
     } else {
         const status = statusName(st.req?.status);
         if (status === 'completed' || swap.state === 'sweep-failed') {
-            showSolBurnClaimKeys(idHex).catch((e) => log('claim-keys unavailable: ' + e.message));
+            showSolBurnCompletedUi(idHex).catch((e) => log('claim-keys unavailable: ' + e.message));
         } else {
             log(`burn ${idHex.slice(0, 8)} restored — continue from the burn panel`);
         }
@@ -724,6 +728,7 @@ function buildWorkspace() {
               <button class="cta ghost" id="sol-burn-confirm-manual" style="width:100%;margin-top:12px">I verified the XMR — confirm receipt</button>
               <div style="margin-top:7px;font-size:11.5px;color:var(--warning,#f5a623);line-height:1.45">Manual confirmation is a safety override. Confirming an unpaid burn can permanently lose the burned wsXMR.</div>
             </div>
+            <div id="sol-burn-claim-panel" class="burn-keys-fallback hidden"></div>
             <div id="sol-burn-abort-row" class="hidden" style="margin-top:10px;text-align:center">
               <button class="reset" id="sol-abort-burn">↺ Abort burn request</button>
             </div>
@@ -1656,6 +1661,17 @@ function setSolClaimLabel(text) {
     else if (btn) btn.textContent = text;
 }
 
+function updateSolBurnStorage(idHex, patch) {
+    try {
+        const key = `sol-burn-${idHex}`;
+        const raw = localStorage.getItem(key);
+        if (!raw) return;
+        const data = JSON.parse(raw);
+        Object.assign(data, patch);
+        localStorage.setItem(key, JSON.stringify(data));
+    } catch {}
+}
+
 function markSolRequestCelebrated(kind, idHex) {
     try {
         const key = `sol-${kind}-${idHex}`;
@@ -1686,7 +1702,7 @@ function showSolBurnComplete(amount) {
     showSharedBurnComplete(amount, 'sol-panel-burn');
 }
 
-// Reuse the EVM claim-keys modal. Solana secrets are canonical little-endian
+// Render embedded Solana claim keys. Solana secrets are canonical little-endian
 // scalar bytes. burnSweep.combineSpendKeys expects big-endian user input, so the
 // user secret is byte-reversed; lpSecretIsLe=true tells the shared helper that
 // the LP secret is already little-endian. The burn view key is the user secret
@@ -1708,12 +1724,49 @@ async function showSolBurnClaimKeys(idHex) {
         st.sharedAddress = await computeBurnAddress(
             bytesHex(req.userPublicKey), bytesHex(req.userViewKey), bytesHex(req.lpPublicSpendKey)
         );
+        updateSolBurnStorage(idHex, { sharedAddress: st.sharedAddress });
     }
     const restoreHeight = st.moneroTxHeight
         ? Math.max(0, st.moneroTxHeight - 5)
         : Math.max(0, (st.restoreHeight || st.scanCursor || 0) - 5);
-    showBurnKeysFallback(keys, restoreHeight, st.sharedAddress || '');
+    renderSolBurnClaimPanel(keys, restoreHeight, st.sharedAddress || '');
     log(`burn ${idHex.slice(0, 8)} claim keys ready — import them into a Monero wallet to sweep the XMR`);
+}
+
+function renderSolBurnClaimPanel(keys, restoreHeight, sharedAddress) {
+    const panel = $('sol-burn-claim-panel');
+    if (!panel) return;
+    const restoreText = restoreHeight > 0 ? String(restoreHeight) : '';
+    panel.innerHTML = `
+      <div class="burn-keys-fallback-header">
+        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;color:var(--amber)"><path d="M12 2L15.09 8.26L22 9.27L17 14.14L18.18 21.02L12 17.77L5.82 21.02L7 14.14L2 9.27L8.91 8.26L12 2Z"/></svg>
+        <span>Claim your XMR</span>
+      </div>
+      <p class="burn-keys-fallback-desc">Import these keys into a Monero wallet (Monero GUI or Feather) using <strong>Restore from keys</strong>. This is a non-deterministic wallet: enter the primary address, spend key, view key, and restore height together.</p>
+      <div class="burn-keys-fallback-keys">
+        <div class="burn-key-row"><label>Primary Address (shared)</label><div class="burn-key-copy"><input type="text" value="${sharedAddress}" readonly><button class="btn-copy-sm" data-sol-copy="${sharedAddress}">Copy</button></div></div>
+        <div class="burn-key-row"><label>Private Spend Key</label><div class="burn-key-copy"><input type="password" value="${keys.spendKey}" readonly><button class="btn-copy-sm" data-sol-copy="${keys.spendKey}">Copy</button></div></div>
+        <div class="burn-key-row"><label>Private View Key</label><div class="burn-key-copy"><input type="password" value="${keys.viewKey}" readonly><button class="btn-copy-sm" data-sol-copy="${keys.viewKey}">Copy</button></div></div>
+        <div class="burn-key-row"><label>Restore Height</label><div class="burn-key-copy"><input type="text" value="${restoreText}" readonly><button class="btn-copy-sm" data-sol-copy="${restoreText}">Copy</button></div></div>
+      </div>
+      <p class="burn-keys-fallback-desc" style="margin-top:12px">After importing and sweeping the XMR, you can hide this local panel. Export recovery data first if you have not saved the keys anywhere else.</p>`;
+    panel.classList.remove('hidden');
+    panel.querySelectorAll('[data-sol-copy]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+            await navigator.clipboard.writeText(btn.getAttribute('data-sol-copy') || '');
+            btn.textContent = 'Copied!';
+            setTimeout(() => { btn.textContent = 'Copy'; }, 1600);
+        });
+    });
+}
+
+function showSolBurnCompletedUi(idHex) {
+    setStep('sol-burn', 4, 'Completed — import the XMR claim keys below; collateral reward is in pending returns.');
+    setSolBurnLoading(null);
+    $('sol-burn-verify')?.classList.add('hidden');
+    $('sol-burn-deadline')?.classList.add('hidden');
+    setStatus('completed — claim XMR keys');
+    return showSolBurnClaimKeys(idHex);
 }
 
 // ── Recovery export ─────────────────────────────────────────────────────────
@@ -2049,6 +2102,7 @@ async function startBurnVerifier(idHex) {
             const tip = await moneroRpc.getHeight();
             st.scanCursor = Math.max(0, tip - 150); // enough for a resumed burn within the commit window
             if (!st.restoreHeight) st.restoreHeight = st.scanCursor;
+            updateSolBurnStorage(idHex, { scanCursor: st.scanCursor, restoreHeight: st.restoreHeight });
         }
 
         while (!st.confirmed) {
@@ -2076,6 +2130,7 @@ async function startBurnVerifier(idHex) {
                 const m = matches[0];
                 st.moneroTxHash = m.txid;
                 st.moneroTxHeight = m.height;
+                updateSolBurnStorage(idHex, { moneroTxHash: m.txid, moneroTxHeight: m.height, scanCursor: st.scanCursor });
                 log(`burn ${idHex.slice(0, 8)} LP payment candidate found: ${m.txid.slice(0, 12)}… at height ${m.height}`);
             }
 
@@ -2125,6 +2180,16 @@ async function trackBurn(idHex) {
         st.lastStatus = status;
         if (['completed', 'cancelled', 'slashed'].includes(status) && !previousStatus) {
             markSolRequestTerminal('burn', idHex, status);
+            if (status === 'completed') {
+                // A refresh/resume often observes `completed` on the first poll.
+                // Still replace any stale in-progress UI and expose the embedded
+                // claim keys; only the celebration banner is suppressed.
+                showSolBurnCompletedUi(idHex).catch((e) => log('claim-keys unavailable: ' + e.message));
+            } else {
+                setStep('sol-burn', 4, 'Resolved: ' + status);
+                setSolBurnLoading(null);
+                setStatus('resolved: ' + status);
+            }
             retireSolanaSwap('burn', idHex, st, { completed: status === 'completed' });
             return;
         }
@@ -2185,28 +2250,29 @@ async function trackBurn(idHex) {
                     st.sharedAddress = await computeBurnAddress(
                         bytesHex(req.userPublicKey), bytesHex(req.userViewKey), bytesHex(req.lpPublicSpendKey)
                     );
+                    updateSolBurnStorage(idHex, { sharedAddress: st.sharedAddress });
                 } catch (e) {
                     console.warn('[sol-burn] shared address derivation failed:', e.message);
                 }
             }
             const addrEl = $('sol-burn-shared-address');
             if (addrEl) addrEl.textContent = st.sharedAddress || 'derivation unavailable — check recovery data';
-            setBurnScanStatus(st.moneroTxHash
-                ? `tracking LP payment ${short(st.moneroTxHash, 8)}…`
-                : `waiting for LP payment of ${fmtXmr(req.xmrAmount)} XMR…`);
+            // Once the verifier finds a transaction it owns the granular scan
+            // status (mempool/confirmations/verified). Don't overwrite that on
+            // every 5-second Solana poll — doing so made the panel flicker.
+            if (!st.moneroTxHash) {
+                setBurnScanStatus(`waiting for LP payment of ${fmtXmr(req.xmrAmount)} XMR…`);
+            }
             startBurnVerifier(idHex);
         }
         if (status === 'completed') {
             markSolRequestTerminal('burn', idHex, status);
-            setStep('sol-burn', 4, 'Completed — import the XMR claim keys; collateral reward is in pending returns.');
-            setSolBurnLoading(null);
-            setStatus('completed — claim XMR keys');
             log(`burn ${idHex.slice(0, 8)} completed — claim XMR keys; reward is in pending returns`);
+            showSolBurnCompletedUi(idHex).catch((e) => log('claim-keys unavailable: ' + e.message));
             if (!st.celebrated && previousStatus && previousStatus !== 'completed') {
                 st.celebrated = true;
                 markSolRequestCelebrated('burn', idHex);
                 showSolBurnComplete(fmtWsxmr(req.wsxmrAmount));
-                showSolBurnClaimKeys(idHex).catch((e) => log('claim-keys unavailable: ' + e.message));
             }
             retireSolanaSwap('burn', idHex, st, { completed: true });
             await refreshAll();
@@ -2270,6 +2336,7 @@ $('sol-reset-burn')?.addEventListener('click', () => {
     if (hasActive && !window.confirm('This only hides the local panel. It does NOT cancel the on-chain burn or restore wsXMR. Export recovery data first if needed. Continue?')) return;
     hideStep('sol-burn');
     $('sol-burn-verify')?.classList.add('hidden');
+    $('sol-burn-claim-panel')?.classList.add('hidden');
     setSolBurnLoading(null);
     $('sol-burn-abort-row')?.classList.add('hidden');
     setStatus('—');
@@ -2843,11 +2910,14 @@ function resumeTracked() {
                 }
             } else if (k.startsWith('sol-burn-')) {
                 const data = JSON.parse(localStorage.getItem(k));
-                const { secret, pda, celebrated, terminalStatus } = data;
+                const { secret, pda, celebrated, terminalStatus, sharedAddress, moneroTxHash, moneroTxHeight, restoreHeight, scanCursor } = data;
                 if (terminalStatus) continue;
                 const id = k.slice(9);
                 if (!burnState[id]) {
-                    burnState[id] = { secret: { secret: Buffer.from(secret, 'hex') }, pda: new PublicKey(pda), celebrated: !!celebrated };
+                    burnState[id] = {
+                        secret: { secret: Buffer.from(secret, 'hex') }, pda: new PublicKey(pda), celebrated: !!celebrated,
+                        sharedAddress, moneroTxHash, moneroTxHeight, restoreHeight, scanCursor,
+                    };
                     trackBurn(id);
                 }
             }
