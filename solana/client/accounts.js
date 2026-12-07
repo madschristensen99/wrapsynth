@@ -252,6 +252,93 @@ export async function scanRequestsViaSignatures(conn, program, vault, sigLimit =
   return { mints, burns, colps };
 }
 
+
+// Co-LP discovery for the browser. Scanning the market's transaction history is
+// far too expensive for public RPCs (one getTransaction per historical signature).
+// Both co-LP account types index the user and vault in fixed fields, so use
+// filtered getProgramAccounts instead: normally 2-4 RPC calls total.
+export function coLpPositionsForUser(user) {
+  return [
+    { memcmp: { offset: 0, bytes: bs58.encode(DISCRIMINATORS.coLpPosition) } },
+    // CoLPPosition: vault[32], user[32]
+    { memcmp: { offset: 8 + 32, bytes: user.toBase58() } },
+  ];
+}
+
+export function coLpRequestsForUser(user) {
+  return [
+    { memcmp: { offset: 0, bytes: bs58.encode(DISCRIMINATORS.coLpRequest) } },
+    // CoLPRequest: request_id[32], vault[32], user[32]
+    { memcmp: { offset: 8 + 32 + 32, bytes: user.toBase58() } },
+  ];
+}
+
+function coLpPositionsForVault(vault) {
+  return [
+    { memcmp: { offset: 0, bytes: bs58.encode(DISCRIMINATORS.coLpPosition) } },
+    { memcmp: { offset: 8, bytes: vault.toBase58() } },
+  ];
+}
+
+const userColpScanCache = new Map();
+
+async function fetchCoLpGpa(conn, program, filters, kind) {
+  const raw = await conn.getProgramAccounts(program.programId, { filters });
+  return raw.map(({ pubkey, account }) => ({
+    publicKey: pubkey,
+    account: program.coder.accounts.decode(kind, account.data),
+  }));
+}
+
+export async function scanUserCoLpAccounts(
+  conn,
+  program,
+  user,
+  lpVaults = [],
+  { cacheMs = 12000, force = false } = {}
+) {
+  const vaultKeys = [...new Set(lpVaults.map((v) => v.toBase58()))].sort();
+  const key = `${conn.rpcEndpoint}|${user.toBase58()}|${vaultKeys.join(',')}`;
+  const now = Date.now();
+  const cached = userColpScanCache.get(key);
+  if (!force && cached && now - cached.at < cacheMs) return cached.rows;
+
+  const jobs = [
+    ['userPositions', coLpPositionsForUser(user), 'coLpPosition'],
+    ['userRequests', coLpRequestsForUser(user), 'coLpRequest'],
+  ];
+  for (const vault of lpVaults) {
+    jobs.push(['vaultPositions', coLpPositionsForVault(vault), 'coLpPosition']);
+    jobs.push(['vaultRequests', coLpRequestsForVault(vault), 'coLpRequest']);
+  }
+
+  const rows = { colpPositions: [], colpRequests: [] };
+  const seen = new Set();
+  try {
+    // GPA is expensive on validators; keep these few filtered calls sequential
+    // rather than bursting them all into the same rate-limit window.
+    for (const [, filters, kind] of jobs) {
+      for (const row of await fetchCoLpGpa(conn, program, filters, kind)) {
+        const dedupe = kind + row.publicKey.toBase58();
+        if (seen.has(dedupe)) continue;
+        seen.add(dedupe);
+        if (kind === 'coLpPosition') rows.colpPositions.push(row);
+        else rows.colpRequests.push(row);
+      }
+    }
+  } catch (e) {
+    const unsupported = /getProgramAccounts is not available|method not found|invalid request/i.test(e.message || '');
+    if (!unsupported) throw e;
+    // Provider-disabled GPA fallback. Keep this deliberately shallow; it is a
+    // recovery path only, not the normal browser scan.
+    const scanned = await scanAccountsViaSignatures(conn, program, user, { sigLimit: 15, txConcurrency: 1 });
+    rows.colpPositions = scanned.colpPositions.filter(({ account }) => account.user.equals(user));
+    rows.colpRequests = scanned.colpRequests.filter(({ account }) => account.user.equals(user));
+  }
+  userColpScanCache.set(key, { at: now, rows });
+  return rows;
+}
+
 // Generic signature-indexed account scan. This is the browser recovery path
 // for RPCs where getProgramAccounts is unavailable. Anchor it at an address
 // that is guaranteed to appear in the target transactions: the user's wallet

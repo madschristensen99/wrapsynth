@@ -16,7 +16,7 @@ import {
     cfg, conn, program, attachWallet, walletTx, sendWalletTransaction, confirm, fetchRetry,
     vaultPda, pendingReturns, collateralAccounts, nextNonce,
     listVaults, pdas, accounts, secrets,
-} from './sdk.js?v=7';
+} from './sdk.js?v=8';
 import { computeDepositAddress, computeBurnAddress } from '../moneroCrypto.js?v=3.74';
 import {
     initUI, showResumeBanner, hideResumeBanner,
@@ -818,6 +818,16 @@ const ataOf = (mint, owner) =>
 const tokenBal = async (ata, tokenProgram = TOKEN_2022_PROGRAM_ID) =>
     getAccount(conn, ata, undefined, tokenProgram)
         .then((a) => BigInt(a.amount.toString())).catch(() => 0n);
+const tokenBalStrict = async (ata, tokenProgram = TOKEN_2022_PROGRAM_ID) => {
+    try {
+        const a = await getAccount(conn, ata, undefined, tokenProgram);
+        return BigInt(a.amount.toString());
+    } catch (e) {
+        const errText = `${e.constructor?.name || ''} ${e.message || ''}`;
+        if (/TokenAccountNotFound|could not find account|account does not exist/i.test(errText)) return 0n;
+        throw e;
+    }
+};
 
 async function ensureAta(mint, owner, tokenProgram = TOKEN_2022_PROGRAM_ID) {
     const ata = getAssociatedTokenAddressSync(mint, owner, true, tokenProgram);
@@ -2258,13 +2268,16 @@ async function updateColpQuote() {
     }
 }
 
-async function refreshColpPositions() {
+async function refreshColpPositions(force = false) {
     const el = $('sol-colp-positions');
     if (!el) return;
     if (!wallet) { el.innerHTML = '<div style="text-align:center;padding:20px;color:var(--muted);font-size:13px">Connect wallet to see positions</div>'; return; }
     el.innerHTML = '<div style="text-align:center;padding:20px;color:var(--muted);font-size:13px">Loading…</div>';
     try {
-        const marketScan = await accounts.scanAccountsViaSignatures(conn, program, cfg.marketPool, { sigLimit: 100 });
+        const ownedLpVaults = vaultsCache
+            .filter((v) => v.account.lpAddress.equals(wallet.publicKey))
+            .map((v) => v.publicKey);
+        const marketScan = await accounts.scanUserCoLpAccounts(conn, program, wallet.publicKey, ownedLpVaults, { force });
         const pool = await fetchRetry(() => program.account.marketPool.fetch(cfg.marketPool));
         const positions = marketScan.colpPositions;
         const requests = marketScan.colpRequests;
@@ -2341,12 +2354,17 @@ async function openColpRequest() {
     const amt = parseFloat($('sol-colp-amount').value);
     if (!(amt > 0)) return;
     const wsxmrAmt = BigInt(Math.round(amt * 1e8));
-    const bal = await tokenBal(ataOf(cfg.wsxmrMint, wallet.publicKey));
-    if (wsxmrAmt > bal) return log(`insufficient wsXMR — balance ${fmtWsxmr(bal)}`);
     const status = $('sol-colp-status');
     status.style.display = 'block';
-    status.textContent = 'Building on-chain Co-LP request…';
+    status.textContent = 'Checking wsXMR balance…';
     try {
+        const bal = await tokenBalStrict(ataOf(cfg.wsxmrMint, wallet.publicKey));
+        if (wsxmrAmt > bal) {
+            status.textContent = `insufficient wsXMR — balance ${fmtWsxmr(bal)}`;
+            log(`insufficient wsXMR — balance ${fmtWsxmr(bal)}`);
+            return;
+        }
+        status.textContent = 'Building on-chain Co-LP request…';
         const { exact } = await marketQuoteCollateral(wsxmrAmt);
         if (!exact) throw new Error('market has no active two-sided liquidity yet');
         const floorInput = parseFloat($('sol-colp-min-collateral')?.value);
@@ -2378,7 +2396,7 @@ async function openColpRequest() {
         log(`co-LP request submitted: ${short(reqPda.toBase58(), 8)} · exact current collateral ${fmtColl(exact)}`);
         status.textContent = 'Request submitted. Your wsXMR is escrowed until the LP fulfills or the request is cancelled.';
         await refreshAll();
-        await refreshColpPositions();
+        await refreshColpPositions(true);
     } catch (e) {
         status.textContent = 'request failed: ' + e.message;
         log('co-LP request failed: ' + e.message);
@@ -2410,7 +2428,7 @@ async function fulfillColpRequest(entry) {
             systemProgram: SystemProgram.programId,
         }), wallet);
         log(`fulfilled co-LP request ${short(entry.publicKey.toBase58(), 8)} with ${fmtColl(exact)} collateral`);
-        await refreshColpPositions();
+        await refreshColpPositions(true);
     } catch (e) { log('co-LP fulfill failed: ' + e.message); }
 }
 
@@ -2431,7 +2449,7 @@ async function cancelColpRequest(entry) {
         }), wallet);
         log(`cancelled co-LP request ${short(entry.publicKey.toBase58(), 8)} — wsXMR refunded`);
         await refreshAll();
-        await refreshColpPositions();
+        await refreshColpPositions(true);
     } catch (e) { log('co-LP cancel failed: ' + e.message); }
 }
 
@@ -2462,7 +2480,7 @@ async function unwindColpPosition(entry) {
         }), wallet);
         log(`unwound co-LP position ${short(entry.publicKey.toBase58(), 8)}`);
         await refreshAll();
-        await refreshColpPositions();
+        await refreshColpPositions(true);
     } catch (e) { log('co-LP unwind failed: ' + e.message); }
 }
 
