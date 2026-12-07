@@ -38,6 +38,7 @@ export class Cranks {
     this.log = log;
     this.tickCount = 0;
     this.missingSecretWarned = new Set();
+    this.coLpFloorBlockedLogAt = new Map();
   }
 
   wsxmrAta = (owner) =>
@@ -179,6 +180,20 @@ export class Cranks {
           if (!wr || !cr) continue;
           const w = BigInt(req.wsxmrAmount.toString());
           const exact = (w * cr + wr - 1n) / wr;
+          const floor = BigInt(req.minCollateralAmount.toString());
+          if (exact < floor) {
+            // This is a deterministic user-protection failure, not a transient
+            // simulation race. Keep waiting in case the pool price rises back
+            // above the user's floor, but do not pay for a failing simulation
+            // every crank tick.
+            const key = pubkey.toBase58();
+            const last = this.coLpFloorBlockedLogAt.get(key) || 0;
+            if (Date.now() - last > 300_000) {
+              this.coLpFloorBlockedLogAt.set(key, Date.now());
+              this.log(`[crank] co-LP request ${id} waiting: exact collateral ${exact} is below user floor ${floor}`);
+            }
+            continue;
+          }
           const pos = this.client.coLpPositionPda(this.vault, req.user, BigInt(req.positionNonce.toString()));
           await this.client.rpcIx(
             this.client.program.methods.fulfillCoLp(new anchor.BN(exact.toString())).preInstructions([CU(400_000)]).accounts({

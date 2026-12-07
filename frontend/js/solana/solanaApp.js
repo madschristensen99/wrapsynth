@@ -755,7 +755,7 @@ function buildWorkspace() {
         <div class="body panel hidden" id="sol-panel-colp" data-sol-panel="colp">
           <div style="padding:0 4px">
             <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
-              <h3 style="font-family:'Plus Jakarta Sans';font-size:15px;font-weight:600">Your Co-LP Positions</h3>
+              <h3 style="font-family:'Plus Jakarta Sans';font-size:15px;font-weight:600">Your Co-LP Requests & Positions</h3>
               <button class="cta ghost" id="sol-colp-refresh" style="padding:6px 10px;font-size:13px">↻ Refresh</button>
             </div>
             <div id="sol-colp-pending" class="hidden">
@@ -770,6 +770,7 @@ function buildWorkspace() {
             <div class="label-row"><span>Your wsXMR Balance</span><span id="sol-colp-balance">--</span></div>
             <div class="label-row"><span>Your Collateral Balance</span><span id="sol-colp-collateral-balance">--</span></div>
             <div class="label-row"><span>Pool Quote</span><span id="sol-colp-quote">--</span></div>
+            <div class="label-row"><span>Oracle Guard</span><span id="sol-colp-oracle">--</span></div>
             <div class="addr-field" style="margin-top:10px">
               <input id="sol-colp-amount" type="number" step="0.0001" placeholder="wsXMR amount to provide" />
             </div>
@@ -2615,6 +2616,24 @@ const marketKey = (k) => new PublicKey(cfg.market[k]);
 const colpStatus = (x) => Object.keys(x || {})[0] || 'unknown';
 const bnBig = (x) => BigInt(x?.toString?.() ?? x ?? 0);
 
+function colpOracleSnapshot(pool) {
+    const risk = endogenousRiskSnapshot(pool);
+    const spot = spotPriceRaw(pool);
+    const shortPrice = risk.prices?.[0] || 0n;
+    const diff = spot > shortPrice ? spot - shortPrice : shortPrice - spot;
+    const deviationBps = shortPrice ? Number(diff * 10_000n / shortPrice) : null;
+    return { active: risk.active, spot, shortPrice, deviationBps };
+}
+
+function oracleGuardText(oracle) {
+    if (!oracle?.active) return 'inactive / bootstrapping';
+    if (oracle.deviationBps == null) return 'insufficient oracle history';
+    const pct = (oracle.deviationBps / 100).toFixed(2);
+    return oracle.deviationBps > 200
+        ? `paused — spot/TWAP ${pct}% apart`
+        : `ok — spot/TWAP ${pct}% apart`;
+}
+
 async function marketQuoteCollateral(wsxmrAtomic) {
     const pool = await fetchRetry(() => program.account.marketPool.fetch(cfg.marketPool));
     const wr = bnBig(pool.wsxmrReserve);
@@ -2631,8 +2650,10 @@ async function updateColpQuote() {
     if (!(amt > 0)) { q.textContent = 'enter wsXMR amount'; return; }
     try {
         const w = BigInt(Math.round(amt * 1e8));
-        const { exact } = await marketQuoteCollateral(w);
+        const { pool, exact } = await marketQuoteCollateral(w);
         q.textContent = exact ? `${fmtColl(exact)} collateral required now` : 'pool not active yet';
+        const oracleEl = $('sol-colp-oracle');
+        if (oracleEl) oracleEl.textContent = oracleGuardText(colpOracleSnapshot(pool));
         if (inp && !inp.value && exact) inp.placeholder = `minimum collateral floor (default ${fmtColl((exact * 90n) / 100n)})`;
     } catch (e) {
         q.textContent = 'quote unavailable: ' + e.message.slice(0, 80);
@@ -2660,14 +2681,30 @@ async function refreshColpPositions(force = false) {
                 vaultsCache.some((v) => v.publicKey.equals(r.vault) && v.account.lpAddress.equals(wallet.publicKey))));
         colpCache = { positions: minePositions, requests: mineRequests };
 
+        const poolWr = bnBig(pool.wsxmrReserve);
+        const poolCr = bnBig(pool.collateralReserve);
+        const oracle = colpOracleSnapshot(pool);
+        const oracleBlocked = oracle.active && (oracle.deviationBps ?? 0) > 200;
         const reqRows = mineRequests.map(({ publicKey, account: r }) => {
             const mine = r.user.equals(wallet.publicKey);
             const canFulfill = !mine && vaultsCache.some((v) => v.publicKey.equals(r.vault) && v.account.lpAddress.equals(wallet.publicKey));
+            const exactNow = poolWr && poolCr
+                ? (bnBig(r.wsxmrAmount) * poolCr + poolWr - 1n) / poolWr
+                : 0n;
+            const floorBlocked = exactNow > 0n && exactNow < bnBig(r.minCollateralAmount);
+            const fillState = floorBlocked
+                ? 'below your collateral floor — cancel and recreate at the corrected market quote'
+                : oracleBlocked
+                    ? `waiting for oracle convergence — ${oracleGuardText(oracle)}`
+                    : 'fulfillable at the current pool quote';
+            const fillColor = floorBlocked ? 'var(--warning,#f5a623)' : oracleBlocked ? 'var(--warning,#f5a623)' : 'var(--success,#2ecc71)';
             return `<div class="vault-card" style="border:1px solid var(--line-2);border-radius:10px;padding:12px;margin-bottom:10px">
               <div class="label-row"><span>request ${short(publicKey.toBase58(), 6)}</span><b>${mine ? 'your request' : 'fulfillable'}</b></div>
               <div class="meta" style="margin-top:8px">
                 <div class="r"><span>wsXMR escrowed</span><b>${fmtWsxmr(r.wsxmrAmount)} wsXMR</b></div>
                 <div class="r"><span>minimum collateral</span><b>${fmtColl(r.minCollateralAmount)}</b></div>
+                <div class="r"><span>current exact collateral</span><b>${exactNow ? fmtColl(exactNow) : '—'}</b></div>
+                <div class="r"><span>fulfillment state</span><b style="color:${fillColor}">${fillState}</b></div>
                 <div class="r"><span>deadline</span><b>${new Date(Number(r.deadline) * 1000).toLocaleString()}</b></div>
               </div>
               <div style="display:flex;gap:8px;margin-top:10px">
@@ -2714,7 +2751,7 @@ async function refreshColpPositions(force = false) {
             </div>`;
         });
         el.innerHTML = [...reqRows, ...posRows].join('') ||
-            '<div style="text-align:center;padding:20px;color:var(--muted);font-size:13px">No open requests or positions for this wallet.</div>';
+            '<div style="text-align:center;padding:20px;color:var(--muted);font-size:13px">No open requests or active positions for this wallet. Other wallets’ positions are not shown here.</div>';
     } catch (e) {
         el.innerHTML = `<div style="text-align:center;padding:20px;color:var(--danger,#ff5470);font-size:13px">Co-LP scan failed: ${e.message}</div>`;
     }
