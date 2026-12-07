@@ -16,7 +16,7 @@ import {
     cfg, conn, program, attachWallet, walletTx, sendWalletTransaction, confirm, fetchRetry,
     vaultPda, pendingReturns, collateralAccounts, nextNonce,
     listVaults, pdas, accounts, secrets,
-} from './sdk.js?v=9';
+} from './sdk.js?v=10';
 import { computeDepositAddress, computeBurnAddress } from '../moneroCrypto.js?v=3.74';
 import {
     initUI, showResumeBanner, hideResumeBanner,
@@ -841,6 +841,12 @@ const tokenBalStrict = async (ata, tokenProgram = TOKEN_2022_PROGRAM_ID) => {
     }
 };
 
+function tokenAmountFromInfo(ata, info, tokenProgram = TOKEN_2022_PROGRAM_ID) {
+    if (!info) return 0n;
+    try { return BigInt(unpackAccount(ata, info, tokenProgram).amount.toString()); }
+    catch { return 0n; }
+}
+
 async function ensureAta(mint, owner, tokenProgram = TOKEN_2022_PROGRAM_ID) {
     const ata = getAssociatedTokenAddressSync(mint, owner, true, tokenProgram);
     if (!(await conn.getAccountInfo(ata))) {
@@ -1067,11 +1073,18 @@ async function refreshAll() {
     await loadGlobalState().catch(() => {});
     await refreshVaults().catch((e) => log('vault refresh failed: ' + e.message));
     const collateralAta = getAssociatedTokenAddressSync(cfg.collateralMint, wallet.publicKey, true, TOKEN_PROGRAM_ID);
-    const [sol, wsxmr, coll] = await Promise.all([
+    const wsxmrAta = ataOf(cfg.wsxmrMint, wallet.publicKey);
+    const pr = pendingReturns(wallet.publicKey);
+    // Batch the three account reads into one RPC call. On public devnet every
+    // request counts against a small per-IP budget, and this refresh runs on
+    // connect plus after every action.
+    const [sol, accountInfos] = await Promise.all([
         conn.getBalance(wallet.publicKey),
-        tokenBal(ataOf(cfg.wsxmrMint, wallet.publicKey)),
-        tokenBal(collateralAta, TOKEN_PROGRAM_ID),
+        conn.getMultipleAccountsInfo([wsxmrAta, collateralAta, pr]),
     ]);
+    const [wsxmrInfo, collInfo, prInfo] = accountInfos || [];
+    const wsxmr = tokenAmountFromInfo(wsxmrAta, wsxmrInfo, TOKEN_2022_PROGRAM_ID);
+    const coll = tokenAmountFromInfo(collateralAta, collInfo, TOKEN_PROGRAM_ID);
     solLamports = BigInt(sol); wsxmrAtomic = wsxmr;
     const ccb = $('sol-colp-collateral-balance');
     if (ccb) ccb.textContent = fmtColl(coll) + ' collateral';
@@ -1083,8 +1096,7 @@ async function refreshAll() {
     if (bb) bb.textContent = `Balance: ${fmtWsxmr(wsxmr)} wsXMR`;
     const cb = $('sol-colp-balance');
     if (cb) cb.textContent = fmtWsxmr(wsxmr) + ' wsXMR';
-    const pr = pendingReturns(wallet.publicKey);
-    const prAcc = await program.account.pendingReturns.fetch(pr).catch(() => null);
+    const prAcc = prInfo ? program.coder.accounts.decode('pendingReturns', prInfo.data) : null;
     const hasCol = prAcc ? BigInt(prAcc.collateralAmount.toString()) > 0n : false;
     const hasSol = prAcc ? BigInt(prAcc.solAmount.toString()) > 0n : false;
     const amt = prAcc ? `${fmtSol(prAcc.solAmount)} SOL · ${fmtColl(prAcc.collateralAmount)} collateral` : 'none';

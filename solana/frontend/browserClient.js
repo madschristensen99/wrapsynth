@@ -19,15 +19,71 @@ import * as events from '../client/events.js';
 import idl from './idl.json';
 import cfgJson from './devnet-config.json';
 
-// Public-browser RPC policy: api.devnet.solana.com is shared aggressively
-// across all visitors and routinely 429s action transactions. Tatum's public
-// devnet gateway handles normal reads/writes; free Tatum does not expose GPA,
-// so filtered account scans go through OnFinality's public devnet endpoint.
+// Public-browser RPC policy: distribute normal reads/writes across the
+// official devnet RPC and OnFinality, with short cooldown failover when one
+// provider rate-limits. Tatum's unauthenticated devnet gateway is deliberately
+// excluded: several ordinary methods (including getBalance) are paid-plan only.
+// Filtered account scans use the same GPA-capable public providers.
 const OFFICIAL_DEVNET_RPC = 'https://api.devnet.solana.com';
 const PUBLIC_DEVNET_RPC = 'https://solana-devnet.gateway.tatum.io';
 const PUBLIC_DEVNET_GPA_RPC = 'https://solana-devnet.api.onfinality.io/public';
-const browserRpc = cfgJson.rpc === OFFICIAL_DEVNET_RPC ? PUBLIC_DEVNET_RPC : cfgJson.rpc;
+const browserRpc = [OFFICIAL_DEVNET_RPC, PUBLIC_DEVNET_RPC].includes(cfgJson.rpc) ? OFFICIAL_DEVNET_RPC : cfgJson.rpc;
 const browserGpaRpc = cfgJson.gpaRpc || PUBLIC_DEVNET_GPA_RPC;
+const browserRpcEndpoints = [...new Set([
+  browserRpc,
+  PUBLIC_DEVNET_GPA_RPC,
+  OFFICIAL_DEVNET_RPC,
+])];
+const browserGpaEndpoints = [...new Set([
+  browserGpaRpc,
+  PUBLIC_DEVNET_GPA_RPC,
+  OFFICIAL_DEVNET_RPC,
+])].filter((url) => !url.includes('gateway.tatum.io'));
+
+// web3.js normally retries a 429 against the same endpoint five times, which
+// turns one busy public RPC into a visible retry cascade. This fetch adapter
+// instead fails over across independent devnet providers and remembers short
+// per-endpoint cooldowns. Reusing the same signed transaction body across
+// endpoints is safe: transaction inclusion is idempotent by signature.
+function makeFailoverFetch(endpoints) {
+  const cooldownUntil = new Map();
+  let cursor = 0;
+  return async (_url, options) => {
+    const now = Date.now();
+    const ready = endpoints.filter((url) => (cooldownUntil.get(url) || 0) <= now);
+    const candidates = ready.length ? ready : endpoints;
+    const start = cursor++ % candidates.length;
+    const ordered = candidates.slice(start).concat(candidates.slice(0, start));
+    let lastError = null;
+    for (const endpoint of ordered) {
+      try {
+        const res = await fetch(endpoint, options);
+        if (res.status === 429 || res.status >= 500) {
+          cooldownUntil.set(endpoint, Date.now() + (res.status === 429 ? 15000 : 8000));
+          lastError = new Error(`${endpoint} returned ${res.status}`);
+          continue;
+        }
+        // Some public gateways return HTTP 200 with a JSON-RPC error saying the
+        // method is paid/unsupported. Treat that as endpoint failure and try the
+        // next provider; if every provider fails, return the last response so
+        // web3.js surfaces the original JSON-RPC error.
+        const bodyPeek = await res.clone().text().catch(() => '');
+        if (/paid plans? only|chain is not available|method .*not found|method is not available/i.test(bodyPeek)) {
+          cooldownUntil.set(endpoint, Date.now() + 60000);
+          lastError = res;
+          continue;
+        }
+        cooldownUntil.delete(endpoint);
+        return res;
+      } catch (e) {
+        cooldownUntil.set(endpoint, Date.now() + 10000);
+        lastError = e;
+      }
+    }
+    if (lastError && typeof lastError === 'object' && 'status' in lastError) return lastError;
+    throw lastError || new Error('all Solana RPC endpoints unavailable');
+  };
+}
 
 export { pdas, accounts, secrets, events, conn_ };
 export const cfg = {
@@ -44,7 +100,20 @@ export const cfg = {
   market: cfgJson.market,
 };
 
-export const conn = conn_.makeConnection(cfg.rpc, browserGpaRpc);
+export const conn = new Connection(cfg.rpc, {
+  commitment: 'confirmed',
+  fetch: makeFailoverFetch(browserRpcEndpoints),
+  disableRetryOnRateLimit: true,
+});
+
+// GPA is disabled on free Tatum. Route only account-scan calls to providers
+// that support them; normal reads/writes stay on the failover pool above.
+const gpaConn = new Connection(browserGpaEndpoints[0], {
+  commitment: 'confirmed',
+  fetch: makeFailoverFetch(browserGpaEndpoints),
+  disableRetryOnRateLimit: true,
+});
+conn.getProgramAccounts = gpaConn.getProgramAccounts.bind(gpaConn);
 
 const pendingBroadcasts = new Map(); // signature -> { raw, until }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

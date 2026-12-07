@@ -2,7 +2,7 @@
 
 ## Solana frontend bundle
 
-Browser RPC policy: normal Solana reads/writes use the public Tatum devnet gateway (`https://solana-devnet.gateway.tatum.io`); filtered `getProgramAccounts` scans are routed to OnFinality (`https://solana-devnet.api.onfinality.io/public`) because free Tatum does not expose GPA. Do not point the browser back at `https://api.devnet.solana.com` for normal operation — shared public-devnet 429s break mint/burn submission. The fallback endpoints are hardcoded in `solana/frontend/browserClient.js`; `solana/frontend/devnet-config.json` is deployment-generated and gitignored.
+Browser RPC policy: normal Solana reads/writes use failover between the official devnet RPC (`https://api.devnet.solana.com`) and OnFinality (`https://solana-devnet.api.onfinality.io/public`). Tatum unauthenticated devnet is deliberately excluded because ordinary methods such as `getBalance` are paid-plan-only there. Filtered `getProgramAccounts` scans use the GPA-capable public providers. The failover endpoints are hardcoded in `solana/frontend/browserClient.js`; `solana/frontend/devnet-config.json` is deployment-generated and gitignored.
 
 After changing `frontend/js/solana/solanaApp.js`, `solana/client/*`, or `solana/frontend/browserClient.js`, rebuild the browser bundle:
 
