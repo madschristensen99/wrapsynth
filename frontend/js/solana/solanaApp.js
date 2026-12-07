@@ -24,6 +24,7 @@ import {
     showBurnComplete as showSharedBurnComplete,
     renderVaultPicker as renderSharedVaultPicker,
     makePieChart,
+    setWithdrawReturnsVisible,
 } from '../ui.js?v=3.75';
 import {
     loadActiveSwaps, addOrUpdateActiveSwap, removeActiveSwap,
@@ -58,6 +59,7 @@ const fmtSol = (lamports) => (Number(lamports) / LAMPORTS_PER_SOL).toFixed(4);
 const fmtWsxmr = (atomic) => (Number(atomic) / 1e8).toFixed(8);
 const fmtColl = (raw) => (Number(raw) / 1e6).toFixed(6).replace(/\.0+$/, '').replace(/(\.\d*?)0+$/, '$1');
 const fmtXmr = (atomic) => (Number(atomic) / 1e12).toFixed(8);
+const collSymbol = () => getActiveChain()?.collateral?.symbol || 'collateral';
 const bytesHex = (arr) => Array.from(arr || [], (b) => b.toString(16).padStart(2, '0')).join('');
 const isZero32 = (arr) => !arr || arr.length !== 32 || Array.from(arr).every((b) => b === 0);
 const escapeHtml = (s) => String(s ?? '').replace(/[&<>'"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[c]));
@@ -1130,14 +1132,24 @@ async function refreshAll() {
     const cb = $('sol-colp-balance');
     if (cb) cb.textContent = fmtWsxmr(wsxmr) + ' wsXMR';
     const prAcc = prInfo ? program.coder.accounts.decode('pendingReturns', prInfo.data) : null;
-    const hasCol = prAcc ? BigInt(prAcc.collateralAmount.toString()) > 0n : false;
-    const hasSol = prAcc ? BigInt(prAcc.solAmount.toString()) > 0n : false;
-    const amt = prAcc ? `${fmtSol(prAcc.solAmount)} SOL · ${fmtColl(prAcc.collateralAmount)} collateral` : 'none';
+    const solPending = prAcc ? BigInt(prAcc.solAmount.toString()) : 0n;
+    const collPending = prAcc ? BigInt(prAcc.collateralAmount.toString()) : 0n;
+    const hasCol = collPending > 0n;
+    const hasSol = solPending > 0n;
+    const returnParts = [];
+    if (hasSol) returnParts.push(`${fmtSol(solPending)} SOL`);
+    if (hasCol) returnParts.push(`${fmtColl(collPending)} ${collSymbol()}`);
+    const amt = returnParts.length ? returnParts.join(' + ') : 'none';
+    const withdrawLabel = returnParts.length ? `Withdraw ${returnParts.join(' + ')}` : 'Withdraw returns';
     const pel = $('sol-pending'); if (pel) pel.textContent = amt;
     const cpa = $('sol-colp-pending-amt'); if (cpa) cpa.textContent = amt;
+    const solWithdraw = $('sol-withdraw');
+    if (solWithdraw) solWithdraw.textContent = withdrawLabel;
+    const colpWithdraw = $('sol-colp-withdraw');
+    if (colpWithdraw) colpWithdraw.textContent = withdrawLabel;
     $('sol-colp-pending')?.classList.toggle('hidden', !(hasCol || hasSol));
     $('sol-withdraw')?.classList.toggle('hidden', !(hasCol || hasSol));
-    $('withdraw-returns-btn')?.classList.toggle('hidden', !(hasCol || hasSol));
+    setWithdrawReturnsVisible(hasCol || hasSol, withdrawLabel);
 }
 
 // ── Wallet chrome ───────────────────────────────────────────────────────────
