@@ -19,10 +19,20 @@ import * as events from '../client/events.js';
 import idl from './idl.json';
 import cfgJson from './devnet-config.json';
 
+// Public-browser RPC policy: api.devnet.solana.com is shared aggressively
+// across all visitors and routinely 429s action transactions. Tatum's public
+// devnet gateway handles normal reads/writes; free Tatum does not expose GPA,
+// so filtered account scans go through OnFinality's public devnet endpoint.
+const OFFICIAL_DEVNET_RPC = 'https://api.devnet.solana.com';
+const PUBLIC_DEVNET_RPC = 'https://solana-devnet.gateway.tatum.io';
+const PUBLIC_DEVNET_GPA_RPC = 'https://solana-devnet.api.onfinality.io/public';
+const browserRpc = cfgJson.rpc === OFFICIAL_DEVNET_RPC ? PUBLIC_DEVNET_RPC : cfgJson.rpc;
+const browserGpaRpc = cfgJson.gpaRpc || PUBLIC_DEVNET_GPA_RPC;
+
 export { pdas, accounts, secrets, events, conn_ };
 export const cfg = {
   raw: cfgJson,
-  rpc: cfgJson.rpc,
+  rpc: browserRpc,
   programId: new PublicKey(cfgJson.programId),
   globalState: new PublicKey(cfgJson.globalState),
   wsxmrMint: new PublicKey(cfgJson.wsxmrMint),
@@ -34,7 +44,7 @@ export const cfg = {
   market: cfgJson.market,
 };
 
-export const conn = conn_.makeConnection(cfg.rpc);
+export const conn = conn_.makeConnection(cfg.rpc, browserGpaRpc);
 
 const pendingBroadcasts = new Map(); // signature -> { raw, until }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

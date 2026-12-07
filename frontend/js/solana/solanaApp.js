@@ -16,7 +16,7 @@ import {
     cfg, conn, program, attachWallet, walletTx, sendWalletTransaction, confirm, fetchRetry,
     vaultPda, pendingReturns, collateralAccounts, nextNonce,
     listVaults, pdas, accounts, secrets,
-} from './sdk.js?v=8';
+} from './sdk.js?v=9';
 import { computeDepositAddress, computeBurnAddress } from '../moneroCrypto.js?v=3.74';
 import {
     initUI, showResumeBanner, hideResumeBanner,
@@ -37,7 +37,7 @@ const {
 } = web3;
 const {
     TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID, getAssociatedTokenAddressSync,
-    createAssociatedTokenAccountInstruction, getAccount,
+    createAssociatedTokenAccountInstruction, getAccount, unpackAccount,
 } = splToken;
 
 const $ = (id) => document.getElementById(id);
@@ -47,8 +47,14 @@ const statusName = accounts.statusName;
 const short = (a, n = 4) => a ? `${a.slice(0, n)}…${a.slice(-n)}` : '—';
 const XMR_ICON = './monero-symbol-1280.png';
 const WSXMR_ICON = './wrapsynth-symbol.png';
-// Solana devnet genesis hash — used to detect Phantom sitting on mainnet.
+// Genesis hashes — used to detect Phantom/RPC sitting on the wrong cluster.
 const DEVNET_GENESIS = 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG';
+const MAINNET_GENESIS = '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d';
+const CLUSTER_GENESIS = { devnet: DEVNET_GENESIS, 'mainnet-beta': MAINNET_GENESIS, mainnet: MAINNET_GENESIS };
+const clusterName = () => cfg?.raw?.cluster || 'devnet';
+const isMainnet = () => clusterName().startsWith('mainnet');
+// Human cluster label for headers/badges/prompts.
+const clusterLabel = () => isMainnet() ? 'mainnet-beta' : clusterName();
 const fmtSol = (lamports) => (Number(lamports) / LAMPORTS_PER_SOL).toFixed(4);
 const fmtWsxmr = (atomic) => (Number(atomic) / 1e8).toFixed(8);
 const fmtColl = (raw) => (Number(raw) / 1e6).toFixed(6).replace(/\.0+$/, '').replace(/(\.\d*?)0+$/, '$1');
@@ -284,6 +290,7 @@ let selectedVaultStr = null;  // vault PDA string shared by all tabs
 let manifestVaults = [];      // vault PDAs declared in deployment.solana.json
 const mintState = {};         // idHex → { secret, pda, id, revealed?, req? }
 const burnState = {};         // idHex → { secret, pda, id, confirmed? }
+let burnInFlight = false;      // guard against double-click burn submission bursts
 let xmrUsd = 0;
 let solLamports = 0n, wsxmrAtomic = 0n; // cached for funding checklist
 
@@ -490,7 +497,7 @@ function renderSolanaRiskStrip() {
     const spot = wsx > 0 ? coll / wsx : 0;
     const set = (id, text) => { const el = $(id); if (el) el.textContent = text; };
     set('risk-mode', marketRiskState?.active ? 'Endogenous market active' : 'Endogenous market bootstrap');
-    set('risk-mode-detail', 'Solana backing is enforced by the vault collateral ledger and the protocol-owned wsXMR/collateral market. Long-window oracle confidence is still bootstrapping on devnet; use small test amounts only.');
+    set('risk-mode-detail', `Solana backing is enforced by the vault collateral ledger and the protocol-owned wsXMR/collateral market. Long-window oracle confidence is still bootstrapping on ${clusterLabel()}; use small amounts only.`);
     set('risk-liquidity', wsx > 0 ? `${wsx.toFixed(4)} wsXMR · ${coll.toFixed(2)} collateral` : 'bootstrapping');
     const oracleText = marketRiskState?.active
         ? `${(Number(marketRiskState.mintThreshold) / 1e6).toFixed(1)} collateral/wsXMR`
@@ -502,7 +509,9 @@ function renderSolanaRiskStrip() {
 function renderSolanaBetaBanner() {
     const el = $('beta-banner');
     if (!el) return;
-    el.innerHTML = '<strong>Solana devnet beta.</strong> Devnet collateral and wsXMR have no value. Oracle security is bootstrapping, and XMR backing is beta-operated LP custody. Use small test amounts only.';
+    el.innerHTML = isMainnet()
+        ? '<strong>Solana mainnet beta — capped launch.</strong> Real USDC collateral and real XMR are at stake. Supply is hard-capped, oracle security is bootstrapping, and XMR backing is beta-operated LP custody. Use small amounts only.'
+        : '<strong>Solana devnet beta.</strong> Devnet collateral and wsXMR have no value. Oracle security is bootstrapping, and XMR backing is beta-operated LP custody. Use small test amounts only.';
 }
 
 // Solana analogue of fundingGuide.js — per-panel "are you funded?" checklist.
@@ -520,7 +529,7 @@ function renderSolFunding(mode) {
     ];
     for (const el of document.querySelectorAll(`[data-sol-funding="${mode}"]`)) {
         el.innerHTML = `<div style="font-size:12.5px;color:var(--muted);line-height:1.7">
-          <span style="font-weight:700;color:var(--text)">Funded for Solana ${cfg.raw.cluster || 'devnet'}?</span><br>
+          <span style="font-weight:700;color:var(--text)">Funded for Solana ${clusterLabel()}?</span><br>
           ${rows.map(([t, ok]) => `<div>${ok == null ? '·' : ok ? '✓' : '✗'} ${t}</div>`).join('')}
         </div>`;
     }
@@ -552,12 +561,12 @@ function buildWorkspace() {
     panel.className = 'body panel';
     panel.innerHTML = `
       <div class="label-row" style="margin-bottom:4px">
-        <span>Solana ${cfg.raw.cluster || 'devnet'} · wsXMR backed by devnet collateral</span>
-        <span class="badge" style="font-size:11px;color:var(--warning,#f5a623)">devnet</span>
+        <span>Solana ${clusterLabel()} · wsXMR backed by ${isMainnet() ? 'USDC' : 'devnet'} collateral</span>
+        <span class="badge" style="font-size:11px;color:var(--warning,#f5a623)">${clusterLabel()}</span>
       </div>
 
       <div id="sol-connect-prompt" class="hidden" style="text-align:center;padding:26px 10px">
-        <p style="color:var(--muted);margin-bottom:14px">Connect Phantom (set to <b>devnet</b>) to mint and burn wsXMR on Solana.</p>
+        <p style="color:var(--muted);margin-bottom:14px">Connect Phantom${isMainnet() ? '' : ` (set to <b>${clusterLabel()}</b>)`} to mint and burn wsXMR on Solana.</p>
         <button class="cta" id="sol-connect-phantom">Connect Phantom</button>
       </div>
 
@@ -619,7 +628,7 @@ function buildWorkspace() {
           <div id="sol-mint-funding" data-sol-funding="mint" style="margin:10px 0"></div>
           <div style="font-size:12px;color:var(--muted);text-align:center;margin:6px 0 2px">
             Pair: <b style="color:var(--text)">wsXMR ⇄ collateral</b> — 6-decimal SPL collateral backing wsXMR at the LP's declared threshold.
-            You send XMR to the LP's deposit address after initiating.
+            You send XMR to the LP's deposit address after initiating. The LP server scans it automatically — no txid submission needed.
           </div>
           <button class="cta" id="sol-start-mint" disabled>Enter an amount</button>
 
@@ -638,7 +647,8 @@ function buildWorkspace() {
               <canvas id="sol-mint-qr" style="display:none;margin:16px auto;width:200px;height:200px;background:#fff;border-radius:8px;padding:8px"></canvas>
               <div id="sol-deposit-addrbox" style="display:none;margin:12px 0;padding:12px;background:var(--input);border:1px solid var(--line);border-radius:8px"></div>
               <div id="sol-deposit-amount" style="display:none;margin:8px 0;text-align:center;font-size:14px;color:var(--teal);font-weight:600"></div>
-              <button class="cta" id="sol-confirm-sent" style="width:100%;margin-top:12px;display:none">I've sent the XMR</button>
+              <button class="cta" id="sol-confirm-sent" style="width:100%;margin-top:12px;display:none">I've sent — check status</button>
+              <div style="margin-top:8px;text-align:center;font-size:11.5px;color:var(--faint)">No txid needed — the LP server scans this deposit address automatically.</div>
             </div>
             <div id="sol-mint-claim-row" class="hidden" style="margin-top:12px">
               <button class="claim-wsxmr-btn" id="sol-mint-claim" style="width:100%">
@@ -811,8 +821,9 @@ const log = (msg) => {
     console.log('[solana]', msg);
 };
 const setStatus = (t) => { const el = $('sol-status'); if (el) el.textContent = t; };
+// Solscan mainnet is the bare URL — only non-mainnet clusters need ?cluster=.
 const explorerUrl = (kind, addr) =>
-    `${getActiveChain()?.explorer}/${kind}/${addr}?cluster=${cfg.raw.cluster || 'devnet'}`;
+    `${getActiveChain()?.explorer}/${kind}/${addr}${isMainnet() ? '' : `?cluster=${clusterName()}`}`;
 
 const ataOf = (mint, owner) =>
     getAssociatedTokenAddressSync(mint, owner, true, TOKEN_2022_PROGRAM_ID);
@@ -882,10 +893,10 @@ async function loadManifestVaults() {
 async function checkCluster() {
     try {
         const gh = await conn.getGenesisHash();
-        const want = cfg.raw.cluster === 'devnet' ? DEVNET_GENESIS : null;
+        const want = CLUSTER_GENESIS[clusterName()] || null;
         if (want && gh !== want) {
-            log('WARNING: RPC cluster is not devnet — switch Phantom to devnet');
-            setStatus('wrong cluster — set Phantom to devnet');
+            log(`WARNING: RPC cluster is not ${clusterLabel()} — switch Phantom to ${clusterLabel()}`);
+            setStatus(`wrong cluster — set Phantom to ${clusterLabel()}`);
         } else {
             log(`cluster ok (${cfg.raw.cluster})`);
         }
@@ -1109,7 +1120,7 @@ async function connectPhantom() {
     log(`connect clicked — provider: ${provName}`);
     setStatus('connecting…');
     if (!prov) {
-        log('No Solana wallet detected — install Phantom and set the network to devnet');
+        log(`No Solana wallet detected — install Phantom${isMainnet() ? '' : ` and set the network to ${clusterLabel()}`}`);
         const prompt = $('sol-connect-prompt');
         if (prompt) {
             prompt.innerHTML = `
@@ -1228,8 +1239,8 @@ function updateActionButtons() {
             : 'Mint';
     }
     if (sb) {
-        sb.disabled = !(bAmt > 0 && wallet && myVault);
-        sb.textContent = !wallet ? 'Connect wallet' : !(bAmt > 0) ? 'Enter an amount' : 'Burn';
+        sb.disabled = burnInFlight || !(bAmt > 0 && wallet && myVault);
+        sb.textContent = !wallet ? 'Connect wallet' : burnInFlight ? 'Submitting…' : !(bAmt > 0) ? 'Enter an amount' : 'Burn';
     }
     const cAmt = parseFloat($('sol-colp-amount')?.value);
     const co = $('sol-colp-open');
@@ -1603,9 +1614,9 @@ $('sol-confirm-sent')?.addEventListener('click', async () => {
     // the tracker and show feedback.
     const el = $('sol-confirm-sent');
     if (el) { el.textContent = 'Checking…'; el.disabled = true; }
-    log('confirm-sent clicked — LP server scans for the deposit');
+    log('waiting for LP deposit scan — no txid needed; detection is automatic');
     await sleep(4000);
-    if (el) { el.textContent = "I've sent the XMR"; el.disabled = false; }
+    if (el) { el.textContent = "I've sent — check status"; el.disabled = false; }
 });
 
 // (deposit copy button is rendered dynamically inside #sol-deposit-addrbox)
@@ -1865,6 +1876,16 @@ $('sol-export-burn')?.addEventListener('click', () => {
 
 // ── Burn flow ───────────────────────────────────────────────────────────────
 async function doBurn() {
+    if (burnInFlight) return log('burn submission already in progress');
+    burnInFlight = true;
+    updateActionButtons();
+    try { await doBurnInner(); } finally {
+        burnInFlight = false;
+        updateActionButtons();
+    }
+}
+
+async function doBurnInner() {
     const wsxmrAmt = BigInt(Math.round(parseFloat($('sol-burn-amount').value) * 1e8));
     if (wsxmrAmt <= 0n) return;
     const minBurn = BigInt(myVault?.account?.minBurnAmount?.toString?.() ?? myVault?.account?.minBurnAmount ?? 0);
@@ -1872,10 +1893,22 @@ async function doBurn() {
         log(`below vault minimum: ${fmtWsxmr(minBurn)} wsXMR`); return;
     }
     if (wsxmrAmt < 1_000_000n) { log('below protocol minimum: 0.01 wsXMR'); return; }
-    const bal = await tokenBal(ataOf(cfg.wsxmrMint, wallet.publicKey));
+    // One account read is enough here: a missing wsXMR ATA is definitionally a
+    // zero balance, so there is no reason to create it before rejecting the burn.
+    // The old tokenBal()+ensureAta() pair doubled the RPC pressure exactly when
+    // public devnet was already rate-limiting the browser.
+    const userAta = ataOf(cfg.wsxmrMint, wallet.publicKey);
+    let bal = 0n;
+    try {
+        const ataInfo = await conn.getAccountInfo(userAta);
+        if (ataInfo) bal = BigInt(unpackAccount(userAta, ataInfo, TOKEN_2022_PROGRAM_ID).amount.toString());
+    } catch (e) {
+        setStatus('rpc busy');
+        log('rpc busy reading wsXMR balance — wait a few seconds and retry');
+        return;
+    }
     if (wsxmrAmt > bal) { log(`insufficient wsXMR — balance ${fmtWsxmr(bal)}`); return; }
     const vpda = myVault.pda;
-    const userAta = await ensureAta(cfg.wsxmrMint, wallet.publicKey);
 
     const secret = secrets.makeSecret();
     const tryRequest = async (nonce) => {
@@ -2791,18 +2824,19 @@ async function refreshStats() {
         const n = $('vaults-stat'); if (n) n.textContent = String(vaults.length);
         let collateralRaw = 0n;
         for (const v of vaults) collateralRaw += BigInt(v.account.collateralAmount.toString());
-        // SOL price — same-origin proxy first (serve.mjs), then the usual
-        // public sources. Proxy 404s on static hosts → falls through.
+        // SOL price. Static production hosts do not expose /api/*, so use the
+        // CORS-enabled public endpoints there; the same-origin proxy is only
+        // tried for local/serve.mjs development. Yahoo chart is not CORS-enabled
+        // and must not be called directly from the browser.
         let solUsd = 0;
         const cgSol = async (url) => (await (await fetch(url, { signal: AbortSignal.timeout(5000) })).json())?.solana?.usd || 0;
         const yahooSol = async (url) => (await (await fetch(url, { signal: AbortSignal.timeout(5000) })).json())?.chart?.result?.[0]?.meta?.regularMarketPrice || 0;
-        // Proxy endpoints first — they share this server's egress IP, so if
-        // CoinGecko rate-limits the proxy the direct call would 429 too.
-        // Direct sources are last-resort for static hosts without /api/*.
+        const localPriceProxy = ['localhost', '127.0.0.1', ''].includes(location.hostname);
         for (const fn of [
-            () => cgSol('/api/price?ids=solana&vs_currencies=usd'),
-            () => yahooSol('/api/yahoo?symbol=SOL-USD'),
-            () => yahooSol('https://query1.finance.yahoo.com/v8/finance/chart/SOL-USD'),
+            ...(localPriceProxy ? [
+                () => cgSol('/api/price?ids=solana&vs_currencies=usd'),
+                () => yahooSol('/api/yahoo?symbol=SOL-USD'),
+            ] : []),
             () => cgSol('https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd'),
         ]) { try { solUsd = await fn(); if (solUsd) break; } catch {} }
         if (!solUsd) {
@@ -2812,7 +2846,7 @@ async function refreshStats() {
             } catch {}
         }
         const tvl = $('tvl-stat');
-        if (tvl) tvl.textContent = '$' + (Number(collateralRaw) / 1e6).toFixed(2) + ' devnet';
+        if (tvl) tvl.textContent = '$' + (Number(collateralRaw) / 1e6).toFixed(2) + (isMainnet() ? '' : ' devnet');
         const vol = $('volume-stat'); if (vol) vol.textContent = '—';
     } catch {}
 }
@@ -2822,10 +2856,12 @@ async function refreshXmrPrice() {
     if (!el) return;
     const cgXmr = async (url) => (await (await fetch(url, { signal: AbortSignal.timeout(5000) })).json())?.monero?.usd || 0;
     const yahooXmr = async (url) => (await (await fetch(url, { signal: AbortSignal.timeout(5000) })).json())?.chart?.result?.[0]?.meta?.regularMarketPrice || 0;
+    const localPriceProxy = ['localhost', '127.0.0.1', ''].includes(location.hostname);
     for (const fn of [
-        () => cgXmr('/api/price?ids=monero&vs_currencies=usd'),
-        () => yahooXmr('/api/yahoo?symbol=XMR-USD'),
-        () => yahooXmr('https://query1.finance.yahoo.com/v8/finance/chart/XMR-USD'),
+        ...(localPriceProxy ? [
+            () => cgXmr('/api/price?ids=monero&vs_currencies=usd'),
+            () => yahooXmr('/api/yahoo?symbol=XMR-USD'),
+        ] : []),
         () => cgXmr('https://api.coingecko.com/api/v3/simple/price?ids=monero&vs_currencies=usd'),
     ]) {
         try { const usd = await fn(); if (usd) { xmrUsd = usd; el.textContent = '$' + Number(usd).toLocaleString(); updateMintEstimate(); updateBurnEstimate(); return; } } catch {}

@@ -1,6 +1,9 @@
 # Project verification notes
 
 ## Solana frontend bundle
+
+Browser RPC policy: normal Solana reads/writes use the public Tatum devnet gateway (`https://solana-devnet.gateway.tatum.io`); filtered `getProgramAccounts` scans are routed to OnFinality (`https://solana-devnet.api.onfinality.io/public`) because free Tatum does not expose GPA. Do not point the browser back at `https://api.devnet.solana.com` for normal operation — shared public-devnet 429s break mint/burn submission. The fallback endpoints are hardcoded in `solana/frontend/browserClient.js`; `solana/frontend/devnet-config.json` is deployment-generated and gitignored.
+
 After changing `frontend/js/solana/solanaApp.js`, `solana/client/*`, or `solana/frontend/browserClient.js`, rebuild the browser bundle:
 
 ```bash
@@ -68,3 +71,11 @@ node scripts/devnet-smoke.js
 ```
 
 The smoke uses the dedicated unserved control LP `devnet/smoke-control-lp.json`; do not point its manual mint/burn handshakes at the canonical VPS-served vault or the daemon will race them. Do not run it during the liquidation rehearsal pump/hold because it may use a small market-aligning swap before co-LP fulfillment.
+
+## Mainnet-beta deployment tooling (added 2026-12-07)
+- `solana/anchor-program/scripts/mainnet-setup.js` — one-time mainnet provisioning: verifies native USDC, runs `initialize` (pre-funds the sol_escrow rent floor), `initialize_market`, bootstrap caps; writes `mainnet/mainnet-config.json`. Requires explicit env for all security parameters (no silent defaults).
+- `solana/anchor-program/scripts/sync-frontend-config.js [devnet|mainnet]` — copies the cluster config into the browser bundle inputs, writes `frontend/deployment.solana.json` with enrichment fields, preserves operator-tuned rpc/gpaRpc, and rebuilds the sdk bundle.
+- `set_market_floors` is the authority-gated ratchet for oracle security floors (min_liquidity/min_depth_value) — floors can only ever be raised, never lowered, so the multisig cannot weaken oracle security.
+- The liquidator (`lp-server/scripts/liquidator.js`) permissionlessly unwinds co-LP positions, resolves in-flight burns, and opens auctions during OPEN_DELAY/ACTIVE — kicked vaults cannot stall waiting for a counterparty.
+- `lp-server/scripts/arbiter.js` is a deprecated shim delegating to `pegBot.js` (the canonical arb defender). Runbook references to "arbiter" mean the peg keeper.
+- The LP server refuses to start against a mainnet-beta cluster config when `SKIP_DEPOSIT_VERIFICATION` is set or Monero wallet-rpc/lp-address env is missing.
