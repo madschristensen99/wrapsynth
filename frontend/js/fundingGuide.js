@@ -14,7 +14,7 @@
 
 import { getActiveChain, getActiveChainKey, CONTRACTS, ASSET } from './config.js?v=3.74';
 import { getUserAddress, getPublicClient, getNativeBalance } from './viemClient.js?v=3.74';
-import { formatUnits } from 'https://esm.sh/viem@2.7.0';
+import { formatUnits } from './vendor/viem.js';
 
 const ERC20_BALANCE_ABI = [{
     name: 'balanceOf', type: 'function', stateMutability: 'view',

@@ -13,7 +13,7 @@ import {
     onAccountsChanged,
     onChainChanged
 } from './viemClient.js?v=3.74';
-import { formatUnits } from 'https://esm.sh/viem@2.7.0';
+import { formatUnits } from './vendor/viem.js';
 
 import { 
     initUI,
@@ -193,7 +193,7 @@ async function fetch24hVolume() {
     try {
         const { getPublicClient, getContractEventsChunked } = await import('./viemClient.js?v=3.74');
         const { CONTRACTS, getDeployment } = await import('./config.js?v=3.74');
-        const { parseAbi } = await import('https://esm.sh/viem@2.7.0');
+        const { parseAbi } = await import('./vendor/viem.js');
 
         const publicClient = getPublicClient();
         const currentBlock = await publicClient.getBlockNumber();
@@ -2141,7 +2141,7 @@ async function handleResolveSwap(swap) {
         else if (swap.type === 'burn' && (swap.state === 'evm-request' || swap.state === 'lp-propose')) {
             console.log('Resolving stale burn on-chain:', swap.requestId);
             const { getPublicClient, getWalletClient, getUserAddress } = await import('./viemClient.js?v=3.74');
-            const { parseAbi } = await import('https://esm.sh/viem@2.7.0');
+            const { parseAbi } = await import('./vendor/viem.js');
             const publicClient = getPublicClient();
             const walletClient = getWalletClient();
             const userAddr = getUserAddress();
@@ -2880,7 +2880,7 @@ async function _updateBurnRewardDisplay() {
 
         const wsxmrAmount = BigInt(Math.round(amount * 1e8));
         const { getPublicClient } = await import('./viemClient.js?v=3.74');
-        const { parseAbi } = await import('https://esm.sh/viem@2.7.0');
+        const { parseAbi } = await import('./vendor/viem.js');
         const publicClient = getPublicClient();
 
         // rewardLock is normalized 18-dec collateral — /1e18 renders human units

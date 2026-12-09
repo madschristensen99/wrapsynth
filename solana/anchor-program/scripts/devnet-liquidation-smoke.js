@@ -240,6 +240,7 @@ async function main() {
   await tx(
     "grace_deposit_cancels_kick",
     program.methods.depositCollateral(new BN(recoveryDeposit.toString())).accounts({
+      kickerCollateralAta: null,
       lp: lp.publicKey,
       vault,
       globalState,

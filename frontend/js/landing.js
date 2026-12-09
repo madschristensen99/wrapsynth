@@ -93,7 +93,7 @@ async function readPoolOnChain(key, cfg, D) {
     const collUsd = onchain?.collUsd || 0;
     if (!collUsd) return null;
     try {
-        const { formatUnits, parseAbi } = await import('https://esm.sh/viem@2.21.54');
+        const { formatUnits, parseAbi } = await import('./vendor/viem.js');
         const poolAbi = parseAbi([poolSlot0Abi, poolTokenAbi, poolToken1Abi]);
         const tokenAbi = parseAbi([erc20ReadAbi, erc20DecAbi]);
         // Resolve the pool first — the balance/decimals reads below target the
@@ -415,7 +415,7 @@ function applyOnchainToCard(key, s) {
 
 async function main() {
     const { createPublicClient, http, formatUnits, parseAbi, fallback } =
-        await import('https://esm.sh/viem@2.21.54');
+        await import('./vendor/viem.js');
 
     const live = document.getElementById('chain-live');
 

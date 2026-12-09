@@ -1,8 +1,8 @@
 // Monero PTLC (Point Time Locked Contract) Transaction Builder
 // Handles creation and claiming of PTLCs for atomic swaps
 
-import { keccak256, toHex, hexToBytes } from 'https://esm.sh/viem@2.7.0';
-import { Point } from 'https://esm.sh/noble-ed25519@2.0.0';
+import { keccak256, toHex, hexToBytes } from './vendor/viem.js';
+import { Point } from './vendor/noble-ed25519.js';
 
 /**
  * PTLC Transaction Builder for Monero

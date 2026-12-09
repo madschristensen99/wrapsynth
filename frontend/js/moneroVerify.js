@@ -4,7 +4,7 @@
 // Mirrors the LP server's scanDepositViaDaemon (verified live on-chain).
 // Browser-safe: uses Uint8Array, no Node Buffer.
 
-import { keccak256 as viemKeccak256 } from 'https://esm.sh/viem@2.7.0';
+import { keccak256 as viemKeccak256 } from './vendor/viem.js';
 
 const ED_L = 2n ** 252n + 27742317777372353535851937790883648493n;
 const B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
@@ -13,9 +13,9 @@ const B58_BLOCK_SIZES = { 0: 0, 2: 1, 3: 2, 5: 3, 6: 4, 7: 5, 9: 6, 10: 7, 11: 8
 let _ed = null;
 async function ed() {
     if (!_ed) {
-        _ed = await import('https://esm.sh/@noble/ed25519@2.0.0');
+        _ed = await import('./vendor/noble-ed25519.js');
         if (!_ed.etc.sha512Sync) {
-            const { sha512 } = await import('https://esm.sh/@noble/hashes@1.5.0/sha512');
+            const { sha512 } = await import('./vendor/noble-hashes-sha512.js');
             _ed.etc.sha512Sync = (...m) => sha512(concatBytes(...m));
         }
     }

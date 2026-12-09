@@ -1,9 +1,9 @@
 // Seed Management for Wrapsynth
 // Generates Ed25519 keys from BIP-39 seed phrases (Monero-compatible)
 
-import { keccak256, toHex, hexToBytes, bytesToBigInt } from 'https://esm.sh/viem@2.7.0';
-import * as ed25519 from 'https://esm.sh/@noble/ed25519@2.1.0';
-import { mnemonicToAccount, english, generateMnemonic } from 'https://esm.sh/viem@2.7.0/accounts';
+import { keccak256, toHex, hexToBytes, bytesToBigInt } from './vendor/viem.js';
+import * as ed25519 from './vendor/noble-ed25519.js';
+import { mnemonicToAccount, english, generateMnemonic } from './vendor/viem-accounts.js';
 
 // Access Point from the ed25519 module (v2 uses ExtendedPoint)
 const Point = ed25519.ExtendedPoint || ed25519.Point;

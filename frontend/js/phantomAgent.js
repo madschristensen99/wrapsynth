@@ -16,7 +16,7 @@
  * EIP-7702 safe: seed phrases are true user-controlled secrets, not signatures.
  */
 
-import { toHex } from 'https://esm.sh/viem@2.7.0';
+import { toHex } from './vendor/viem.js';
 import { getUserAddress } from './viemClient.js?v=3.74';
 import { createKeySet } from './seedManager.js?v=3.74';
 import { storeSeed, loadSeed, hasStoredSeed } from './seedStorage.js?v=3.74';

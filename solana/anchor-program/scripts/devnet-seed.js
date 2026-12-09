@@ -198,7 +198,9 @@ async function runMintSelf(vault, lp, wsxmrAmount) {
         new BN(xmrAmount.toString()),
         Array.from(sec.commitment),
         Array.from(sec.pubKey),
-        Array.from(id)
+        Array.from(id),
+        1000,
+        new BN('18446744073709551615')
       )
       .accounts({
         initiator: lp.publicKey,
@@ -317,6 +319,7 @@ async function ensureVaultSeeded(lp, depositAmount, isSeedVault) {
     await rpc(
       `deposit_collateral_${lp.publicKey.toBase58().slice(0, 4)}`,
       program.methods.depositCollateral(new BN(need.toString())).accounts({
+        kickerCollateralAta: null,
         lp: lp.publicKey,
         vault,
         globalState,

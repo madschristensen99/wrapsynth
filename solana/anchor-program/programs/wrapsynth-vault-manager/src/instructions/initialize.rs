@@ -1,6 +1,7 @@
 use anchor_lang::prelude::*;
 use anchor_lang::solana_program::bpf_loader_upgradeable::{self, UpgradeableLoaderState};
-use anchor_lang::system_program::{create_account, CreateAccount};
+use anchor_lang::solana_program::program::invoke_signed;
+use anchor_lang::solana_program::system_instruction;
 use anchor_spl::token::{Mint as CollateralMint, Token, TokenAccount as CollateralTokenAccount};
 use anchor_spl::token_2022::{self, InitializeMint2, Token2022};
 
@@ -15,6 +16,13 @@ use crate::state::GlobalState;
 pub fn handler(ctx: Context<Initialize>) -> Result<()> {
     require!(
         ctx.accounts.collateral_mint.decimals == COLLATERAL_TOKEN_DECIMALS,
+        WrapSynthError::InvalidCollateralAccount
+    );
+    // Production deployments accept only canonical Wrapped SOL. The lifecycle
+    // localnet build keeps a test mint so the integration suite can control supply.
+    #[cfg(not(feature = "test-lifecycle"))]
+    require!(
+        ctx.accounts.collateral_mint.key() == anchor_spl::token::spl_token::native_mint::ID,
         WrapSynthError::InvalidCollateralAccount
     );
 
@@ -75,6 +83,7 @@ pub fn handler(ctx: Context<Initialize>) -> Result<()> {
     global.global_bad_debt = 0;
     global.global_pending_burn_debt = 0;
     global.request_nonce = 0;
+    global.vault_count = 0;
     global.bump = ctx.bumps.global_state;
     global.mint_paused = 0;
     global._reserved = [0u8; 6];
@@ -87,18 +96,33 @@ pub fn handler(ctx: Context<Initialize>) -> Result<()> {
     let mint_space: u64 = 82;
     let mint_rent = Rent::get()?.minimum_balance(mint_space as usize);
 
-    create_account(
-        CpiContext::new_with_signer(
-            ctx.accounts.system_program.to_account_info(),
-            CreateAccount {
-                from: ctx.accounts.authority.to_account_info(),
-                to: ctx.accounts.wsxmr_mint.to_account_info(),
-            },
-            mint_signer,
-        ),
-        mint_rent,
-        mint_space,
-        ctx.accounts.token_program.key,
+    // A griefing transfer of lamports to the mint PDA before initialize must not
+    // brick deployment. Fund any missing rent first, then allocate/assign with
+    // the PDA signature instead of relying on create_account's zero-balance case.
+    let mint_info = ctx.accounts.wsxmr_mint.to_account_info();
+    let mint_key = ctx.accounts.wsxmr_mint.key();
+    let mint_lamports = mint_info.lamports();
+    if mint_lamports < mint_rent {
+        anchor_lang::system_program::transfer(
+            CpiContext::new(
+                ctx.accounts.system_program.to_account_info(),
+                anchor_lang::system_program::Transfer {
+                    from: ctx.accounts.authority.to_account_info(),
+                    to: mint_info.clone(),
+                },
+            ),
+            mint_rent - mint_lamports,
+        )?;
+    }
+    invoke_signed(
+        &system_instruction::allocate(&mint_key, mint_space),
+        &[mint_info.clone()],
+        mint_signer,
+    )?;
+    invoke_signed(
+        &system_instruction::assign(&mint_key, ctx.accounts.token_program.key),
+        &[mint_info],
+        mint_signer,
     )?;
 
     let global_key = ctx.accounts.global_state.key();

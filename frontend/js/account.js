@@ -13,7 +13,7 @@ import {
 } from './viemClient.js?v=3.74';
 import { CONTRACTS, DECIMALS, ASSET, explorerTxUrl, getActiveChain } from './config.js?v=3.74';
 import { bootChain, initChainPicker } from './chainPicker.js?v=3.76';
-import { parseAbi, formatUnits } from 'https://esm.sh/viem@2.7.0';
+import { parseAbi, formatUnits } from './vendor/viem.js';
 
 const TRANSFER_ABI = ['event Transfer(address indexed from, address indexed to, uint256 value)'];
 const MINT_EVENT_ABI = ['event MintInitiated(bytes32 indexed requestId, address indexed initiator, address indexed recipient, address lpVault, uint256 xmrAmount, uint256 wsxmrAmount, uint256 feeAmount, bytes32 claimCommitment, bytes32 userPublicKey, uint256 timeout)'];

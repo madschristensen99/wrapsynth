@@ -138,7 +138,7 @@ export async function showSeedGenerationModal() {
                     );
                     
                     if (shouldStore) {
-                        const { toHex } = await import('https://esm.sh/viem@2.7.0');
+                        const { toHex } = await import('./vendor/viem.js');
                         const stored = await storeSeed(seed, toHex(keySet.publicSpendKey));
                         if (!stored) {
                             alert('Failed to store seed. You can still use it manually.');
@@ -180,7 +180,7 @@ export async function showSeedInputModal(publicSpendKey = null) {
     let hasStored = false;
     let publicSpendKeyHex = null;
     if (publicSpendKey) {
-        const { toHex } = await import('https://esm.sh/viem@2.7.0');
+        const { toHex } = await import('./vendor/viem.js');
         // Accept either a hex string (already '0x…') or a Uint8Array key.
         publicSpendKeyHex = typeof publicSpendKey === 'string' && publicSpendKey.startsWith('0x')
             ? publicSpendKey

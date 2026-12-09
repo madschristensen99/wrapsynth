@@ -1,10 +1,15 @@
-# wrapsynth.com FTP access
+# wrapsynth.com SFTP access
+
+> M7 (Dec 2026 audit): plain FTP is refused by `frontend/deploy.sh` — it sent
+> credentials and the deposit-address code over the wire in cleartext. Deploys
+> use SFTP (port 22) only. Hostinger enables SSH/SFTP on the same account; if
+> SFTP login fails, enable SSH access in hPanel first.
 
 This project deploys the public frontend to Hostinger using `frontend/deploy.sh`.
 
 ## Hostinger account details
 
-The FTP account is managed in hPanel under **Files → FTP Accounts**.
+The account is managed in hPanel under **Files → FTP Accounts** (same credentials work for SFTP once SSH is enabled).
 
 Current values:
 
@@ -12,7 +17,7 @@ Current values:
 Hostname: ftp.wrapsynth.com
 IP:       145.223.105.153
 Username: u871152344.remsee
-Port:     21
+Port:     22  (SFTP — port 21/plain FTP is refused)
 Web root: /home/u871152344/domains/wrapsynth.com/public_html
 ```
 
@@ -30,15 +35,15 @@ writes the gitignored credentials file:
 
 ```bash
 cd /home/remsee/wsFrontendOverhaul/frontend && \
-read -s -p "FTP password: " FTP_PASS; echo; \
+read -s -p "SFTP password: " FTP_PASS; echo; \
 umask 077; \
 {
   printf '%s\n' 'HOST=ftp.wrapsynth.com'
   printf '%s\n' 'USER=u871152344.remsee'
   printf 'PASS=%s\n' "$FTP_PASS"
-  printf '%s\n' 'PORT=21'
+  printf '%s\n' 'PORT=22'
   printf '%s\n' 'REMOTE_DIR=public_html'
-  printf '%s\n' 'PROTO=ftp'
+  printf '%s\n' 'PROTO=sftp'
 } > .ftp-creds; \
 chmod 600 .ftp-creds; \
 unset FTP_PASS; \

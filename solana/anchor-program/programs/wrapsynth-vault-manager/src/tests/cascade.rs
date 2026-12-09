@@ -62,6 +62,7 @@ fn make_global() -> GlobalState {
         global_bad_debt: 0,
         global_pending_burn_debt: 0,
         request_nonce: 0,
+        vault_count: 0,
         bump: 0,
         mint_paused: 0,
         _reserved: [0u8; 6],

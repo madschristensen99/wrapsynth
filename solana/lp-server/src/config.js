@@ -21,7 +21,10 @@ export const cfg = {
   // Mint pipeline tuning
   depositPollIntervalMs: Number(process.env.DEPOSIT_POLL_INTERVAL_MS || 30000),
   depositMaxWaitMs: Number(process.env.DEPOSIT_MAX_WAIT_MS || 2 * 60 * 60 * 1000),
-  depositToleranceBps: Number(process.env.DEPOSIT_TOLERANCE_BPS || 300),
+  // Deposits are accepted only at full payment or overpayment; this legacy
+  // tolerance is retained only as a logging proximity threshold, never acceptance.
+  depositToleranceBps: Number(process.env.DEPOSIT_TOLERANCE_BPS || 0),
+  depositMinConfirmations: Number(process.env.DEPOSIT_MIN_CONFIRMATIONS || 10),
   depositRestoreBlocks: Number(process.env.DEPOSIT_RESTORE_BLOCKS || 16),
   daemonScanIntervalMs: Number(process.env.DAEMON_SCAN_INTERVAL_MS || 60000),
 

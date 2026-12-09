@@ -335,7 +335,7 @@
   .tl-rail::-webkit-scrollbar{height:4px}
   .tl-rail::-webkit-scrollbar-thumb{background:var(--line);border-radius:2px}
   .tl-rail::before{content:"";position:absolute;top:15px;left:10px;right:10px;height:2px;
-    background:linear-gradient(90deg,var(--xmr),var(--line) 15%,var(--line) 85%,var(--teal));
+    background:linear-gradient(90deg,var(--xmr),var(--line) 15%,var(--line) 85%,var(--xmr));
     border-radius:1px;z-index:0}
   .tl-node{flex:0 0 auto;min-width:64px;display:flex;flex-direction:column;align-items:center;
     gap:6px;background:none;border:none;cursor:pointer;padding:0;position:relative;z-index:1}
@@ -358,6 +358,7 @@
   .tl-node.active .tl-lbl{color:var(--fg)}
   .tl-sub{font-size:10px;color:var(--faint);text-align:center;line-height:1.2;white-space:nowrap;
     max-width:80px;overflow:hidden;text-overflow:ellipsis}
+  .tl-node[data-tl="9"] .tl-sub{max-width:92px;white-space:normal;overflow:visible;text-overflow:clip}
   @media(max-width:900px){
     .tl-rail{justify-content:flex-start;gap:4px;padding-bottom:8px}
     .tl-rail::before{left:0;right:0}
@@ -703,11 +704,11 @@
         <button class="tl-node milestone" data-tl="2"><div class="tl-dot"></div><div class="tl-lbl">2014</div><div class="tl-sub">Monero born</div></button>
         <button class="tl-node delisting" data-tl="3"><div class="tl-dot"></div><div class="tl-lbl">2017</div><div class="tl-sub">Block size war</div></button>
         <button class="tl-node milestone" data-tl="4"><div class="tl-dot"></div><div class="tl-lbl">'16–'22</div><div class="tl-sub">Monero hardens</div></button>
-        <button class="tl-node delisting" data-tl="5"><div class="tl-dot"></div><div class="tl-lbl">'21–'22</div><div class="tl-sub">First delistings</div></button>
+        <button class="tl-node delisting" data-tl="5"><div class="tl-dot"></div><div class="tl-lbl">'21–'22</div><div class="tl-sub">Sanctions era</div></button>
         <button class="tl-node delisting" data-tl="6"><div class="tl-dot"></div><div class="tl-lbl">2024</div><div class="tl-sub">Major delistings</div></button>
-        <button class="tl-node delisting" data-tl="7"><div class="tl-dot"></div><div class="tl-lbl">2025</div><div class="tl-sub">73 exchanges</div></button>
-        <button class="tl-node milestone" data-tl="8"><div class="tl-dot"></div><div class="tl-lbl">'25–'26</div><div class="tl-sub">Survives</div></button>
-        <button class="tl-node resolution" data-tl="9"><div class="tl-dot"></div><div class="tl-lbl">Today</div><div class="tl-sub">Wrapsynth</div></button>
+        <button class="tl-node delisting" data-tl="7"><div class="tl-dot"></div><div class="tl-lbl">2025</div><div class="tl-sub">Enforcement</div></button>
+        <button class="tl-node delisting" data-tl="8"><div class="tl-dot"></div><div class="tl-lbl">2026</div><div class="tl-sub">ATH + exits</div></button>
+        <button class="tl-node milestone" data-tl="9"><div class="tl-dot"></div><div class="tl-lbl">2027</div><div class="tl-sub">Wrapsynth launches</div></button>
       </div>
       <div class="tl-panels">
         <div class="tl-panel milestone" id="tlp-0"><div class="tl-panel-card">
@@ -743,8 +744,8 @@
         </div></div>
         <div class="tl-panel delisting" id="tlp-5"><div class="tl-panel-card">
           <div class="tl-year">2021 — 2022</div>
-          <div class="tl-title">First delistings</div>
-          <div class="tl-body"><b>Bittrex</b> delists Monero in January 2021, citing <b>"evolving regulatory standards"</b> — no specific law. <b>Huobi</b> follows in September 2022, removing 7 privacy coins at once. Neither exchange names a regulation.</div>
+          <div class="tl-title">From delistings to sanctions</div>
+          <div class="tl-body"><b>Bittrex</b> delists Monero in January 2021, citing <b>"evolving regulatory standards"</b> — no specific law. In August 2022, the US Treasury sanctions <b>Tornado Cash</b>, placing immutable smart-contract addresses on the SDN list. The target expands from privacy assets to privacy infrastructure itself.</div>
         </div></div>
         <div class="tl-panel delisting" id="tlp-6"><div class="tl-panel-card">
           <div class="tl-year">2024</div>
@@ -753,18 +754,18 @@
         </div></div>
         <div class="tl-panel delisting" id="tlp-7"><div class="tl-panel-card">
           <div class="tl-year">2025</div>
-          <div class="tl-title">73 exchanges drop privacy coins</div>
-          <div class="tl-body">The delisting wave becomes the new baseline — a <b>43% increase</b> over 2023. Canadian regulators force <b>Kraken Canada</b> to delist XMR and shut down <b>TradeOgre</b> entirely.</div>
+          <div class="tl-title">The squeeze becomes enforcement</div>
+          <div class="tl-body"><b>Kraken</b> disables XMR trading for Canadian clients on September 2. Sixteen days later, the <b>RCMP</b> announces it has dismantled <b>TradeOgre</b> — a no-KYC exchange used to trade Monero — in Canada's largest crypto seizure: <b>C$56M</b>. Regulated venues retreat. Unregulated venues are seized.</div>
         </div></div>
-        <div class="tl-panel milestone" id="tlp-8"><div class="tl-panel-card">
-          <div class="tl-year">2025 — 2026</div>
-          <div class="tl-title">Monero survives</div>
-          <div class="tl-body">On-chain transaction volumes <b>increase</b>, stabilizing above 2020–2021 levels. XMR near <b id="tl-xmr-price">$797</b>. Liquidity doesn't disappear — it reroutes. Atomic swaps, DEXs, and wrapped instruments become the new infrastructure.</div>
+        <div class="tl-panel delisting" id="tlp-8"><div class="tl-panel-card">
+          <div class="tl-year">2026</div>
+          <div class="tl-title">All-time high, then more delistings</div>
+          <div class="tl-body">XMR peaks at <b>$797.73</b> in January. By November, <b>MEXC</b> and <b>KuCoin</b> have removed their XMR spot markets. Demand for Monero and access to Monero are moving in opposite directions.</div>
         </div></div>
-        <div class="tl-panel resolution" id="tlp-9"><div class="tl-panel-card">
-          <div class="tl-year">Today</div>
-          <div class="tl-title">Monero, compatible with decentralized exchanges</div>
-          <div class="tl-body">WrapSynth brings Monero to DeFi through <b>atomic key-reveal swaps</b> — no multisig and no trusted price oracle operator. Execution is trust-minimized; backing XMR remains LP-custodied. Monero's access to DeFi is now <b>permanent</b>.</div>
+        <div class="tl-panel milestone" id="tlp-9"><div class="tl-panel-card">
+          <div class="tl-year">2027</div>
+          <div class="tl-title">Wrapsynth launches on Solana</div>
+          <div class="tl-body">Solana mainnet gives wsXMR a high-throughput DeFi home. <b>Atomic key-reveal swaps</b> connect it back to Monero without a bridge multisig; permissionless issuer markets keep access open without a listing committee.</div>
         </div></div>
       </div>
     </div>
@@ -839,7 +840,8 @@
       <button class="seq-tab active" data-seq="0">Mint (XMR → wsXMR)</button>
       <button class="seq-tab" data-seq="1">Burn (wsXMR → XMR)</button>
       <button class="seq-tab" data-seq="2">Co-LP system</button>
-      <button class="seq-tab" data-seq="3">Liquidation auction</button>
+      <button class="seq-tab" data-seq="3">Market oracle</button>
+      <button class="seq-tab" data-seq="4">Liquidation auction</button>
     </div>
     <div class="seq-panels" id="seq-panels"></div>
   </div>
@@ -993,30 +995,34 @@ function copyAddr(btn){
       ]
     },
     {
-      desc:"Co-LPs provide wsXMR that is paired with the LP vault's idle collateral into a full-range V3 liquidity position. Trading fees in both tokens are split 50/50 between the user and LP. Principal unwinds along asset legs: the user receives the position's current wsXMR inventory and the LP receives the collateral inventory. That wsXMR amount changes as the pool trades — it is not a fixed-principal guarantee. Either party can unwind the position; a keeper can rebalance when it goes out of range. Mint fees are separate and go entirely to the primary LP.",
-      tags:["Co-LP provides wsXMR","Full-range V3 LP","Asset-leg principal","50/50 fee split"],
+      desc:"Co-LPs provide wsXMR that is paired with the LP vault's idle collateral into a full-range canonical liquidity position. That liquidity supports trading and, after conservative haircuts and activation gates, the market oracle's manipulation-resistance measurement. Trading fees in both tokens are split 50/50 between the user and LP. Principal unwinds along asset legs: the user receives the position's current wsXMR inventory and the LP receives the collateral inventory. That wsXMR amount changes as the pool trades — it is not a fixed-principal guarantee. Either party can unwind the position. Mint fees are separate and go entirely to the primary LP.",
+      tags:["Co-LP provides wsXMR","Full-range canonical liquidity","Oracle-security input","Asset-leg principal","50/50 fee split"],
       actors:[
         {name:"Primary LP",color:"xmr"},
         {name:"VaultManager",color:"teal"},
         {name:"Co-LP",color:"xmr"},
-        {name:"V3 DEX",color:"gray"}
+        {name:"Market",color:"gray"}
       ],
       messages:[
         {from:0,to:1,label:"createVault() + depositCollateral()",type:"call"},
-        {from:0,to:1,label:"setMaxCoLPRange(maxBps)",type:"call"},
         {from:2,to:1,label:"requestCoLP(vault, wsxmrAmount, deadline)",type:"call"},
         {from:0,to:1,label:"fulfillCoLP(requestId, collateralLeg, refTick)",type:"call"},
         {from:1,to:1,label:"pair vault collateral + Co-LP wsXMR",type:"note"},
-        {from:1,to:3,label:"mint concentrated position",type:"call"},
-        {from:3,to:1,label:"tokenId, liquidity, amounts",type:"return"},
+        {from:1,to:3,label:"mint full-range canonical position",type:"call"},
+        {from:3,to:1,label:"position id, liquidity, amounts",type:"return"},
         {from:1,to:1,label:"trading fees accrue in position",type:"note"},
-        {from:0,to:1,label:"collectCoLPFees(tokenId)",type:"call"},
+        {from:0,to:1,label:"collectCoLPFees(position)",type:"call"},
         {from:1,to:3,label:"collect accrued fees",type:"call"},
         {from:3,to:1,label:"accrued collateral + wsXMR fees",type:"return"},
         {from:1,to:0,label:"50% of both fee tokens \u2192 vault (pendingReturns)",type:"effect"},
         {from:1,to:2,label:"50% of both fee tokens \u2192 Co-LP (pendingReturns)",type:"effect"},
-        {from:2,to:1,label:"unwindCoLP(tokenId) or rebalanceCoLP",type:"call"}
+        {from:2,to:1,label:"unwindCoLP(position)",type:"call"}
       ]
+    },
+    {
+      flow:true,
+      desc:"Wrapsynth does not ask a trusted third-party oracle what XMR is worth. Each deployment watches its own wsXMR/collateral market. Trades and protocol-recognized full-range liquidity build time-weighted price and depth windows. Minting uses the highest window at 150% coverage, so pushing the pool price down cannot loosen backing requirements. Liquidation uses the lowest window at 120%, so a brief pump cannot condemn a healthy vault. If liquidity, continuity, or price coherence is insufficient, the engine degrades or fails closed and minting falls back to static floors and hard bootstrap caps. The oracle never sells collateral: it only gates new risk and objective liquidation challenges. Dutch auctions discover the actual execution price. Endogenous pricing removes trusted feed operators, but it does not make manipulation impossible — security still depends on sustained liquidity and open-market defense. Exact windows and activation parameters are deployment-specific: EVM deployments currently sample 2h/6h/24h V3 pool observations, while Solana uses configured windows in its program-owned market.",
+      tags:["No trusted feed operator","Multi-window market pricing","Max window gates mints","Min window gates liquidations","Fails closed when degraded","Auction execution only"]
     },
     {
       desc:"When the endogenous market engine is active, kick() is objectively gated: the vault must be below market-priced liquidation coverage. Before activation, a bonded permissionless challenge remains. The LP's grace cancel works only if depositing collateral or repaying debt restores effective coverage. After grace, in-flight burns settle and co-LP unwinds; the Dutch offer then ascends from 5% toward 100% of offered collateral. A bid() pays the vault's full wsXMR debt and receives the current X(t)% — the auction, never the TWAP, discovers the collateral execution price. In fallback mode a clearing X* at or below 80% classifies the kick as wrongful and pays the bond to the LP. If nobody bids, the vault freezes (never drains): one reauction can retry discovery, and backstopVault lets a healthy LP assume the debt + collateral as the manual escape.",
@@ -1053,6 +1059,42 @@ function copyAddr(btn){
     }
     if(cur)lines.push(cur);
     return lines;
+  }
+
+  function flowBox(x,y,w,h,title,lines,color){
+    var c=color==='xmr'?'#ff7a3d':color==='amber'?'#ffd95e':'#3efce0';
+    var s='<rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+h+'" rx="10" fill="#161621" stroke="'+c+'" stroke-width="1.4" opacity="0.96"/>';
+    s+='<text x="'+(x+w/2)+'" y="'+(y+25)+'" text-anchor="middle" fill="'+c+'" font-family="Plus Jakarta Sans" font-weight="700" font-size="14">'+title+'</text>';
+    lines.forEach(function(line,i){
+      s+='<text x="'+(x+w/2)+'" y="'+(y+47+i*17)+'" text-anchor="middle" fill="#a8a8c0" font-family="Inter" font-size="11.5">'+line+'</text>';
+    });
+    return s;
+  }
+
+  function flowArrow(d){
+    return '<path d="'+d+'" fill="none" stroke="#3efce0" stroke-width="1.5" opacity="0.55" marker-end="url(#oracle-arrow)"/>';
+  }
+
+  function renderOracleFlow(){
+    var s='<svg viewBox="0 0 980 560" xmlns="http://www.w3.org/2000/svg" style="font-family:Inter,sans-serif">';
+    s+='<defs><marker id="oracle-arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 z" fill="#3efce0" opacity="0.8"/></marker></defs>';
+    s+=flowBox(30,28,270,86,'Open market activity',['swaps + full-range','canonical liquidity'],'xmr');
+    s+=flowBox(355,28,270,86,'Time-weighted evidence',['short / medium / long','price + depth windows'],'teal');
+    s+=flowBox(680,28,270,104,'Confidence gates',['readable · deep · sustained','coherent price windows','manipulation-cost scaled'],'teal');
+    s+=flowArrow('M300 71 L355 71');
+    s+=flowArrow('M625 71 L680 71');
+    s+=flowBox(90,205,330,112,'Mint admission',['highest window × 150% coverage','stricter backing for new risk','pushing price down cannot loosen terms'],'xmr');
+    s+=flowBox(560,205,330,112,'Liquidation trigger',['lowest window × 120% coverage','slow to condemn healthy vaults','objective challenge, never direct seizure'],'xmr');
+    s+=flowArrow('M815 132 L815 162 L255 162 L255 205');
+    s+=flowArrow('M815 132 L815 162 L725 162 L725 205');
+    s+=flowBox(325,390,330,82,'Dutch auction',['discovers actual execution price','oracle never sets seizure price'],'teal');
+    s+=flowArrow('M255 317 L255 350 L490 350 L490 390');
+    s+=flowArrow('M725 317 L725 350 L490 350 L490 390');
+    s+='<rect x="30" y="496" width="920" height="48" rx="9" fill="rgba(255,217,94,0.045)" stroke="#ffd95e" stroke-width="1" stroke-dasharray="5 4" opacity="0.85"/>';
+    s+='<text x="490" y="516" text-anchor="middle" fill="#ffd95e" font-family="Inter" font-size="12">Degraded or insufficient evidence → bootstrap/static mode: hard caps, fixed floors, or paused market-priced minting</text>';
+    s+='<text x="490" y="535" text-anchor="middle" fill="#a8a8c0" font-family="Inter" font-size="11.5">Security depends on sustained liquidity and open-market defense — manipulation is made costly, not impossible</text>';
+    s+='</svg>';
+    return s;
   }
 
   function renderSVG(d,di){
@@ -1130,8 +1172,9 @@ function copyAddr(btn){
   diagrams.forEach(function(d,i){
     var panel=document.createElement('div');
     panel.className='seq-panel'+(i===0?' active':'');
+    var visual=d.flow?renderOracleFlow():renderSVG(d,i);
     panel.innerHTML='<div class="seq-card">'
-      +'<div class="seq-diagram">'+renderSVG(d,i)+'</div>'
+      +'<div class="seq-diagram">'+visual+'</div>'
       +'<div class="seq-desc">'+d.desc+'</div>'
       +'<div class="seq-tags">'+d.tags.map(function(t){return '<span class="seq-tag">'+t+'</span>'}).join('')+'</div>'
       +'</div>';

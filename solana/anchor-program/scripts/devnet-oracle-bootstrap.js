@@ -121,6 +121,7 @@ async function ensureVault(lp, collateralToDeposit) {
     const bal = BigInt((await getAccount(conn, ata, undefined, TOKEN_PROGRAM_ID)).amount.toString());
     if (bal < need) await mintCollateral(lp.publicKey, need - bal + COLLATERAL_UNIT / 2n);
     await rpc(`deposit_bootstrap_collateral`, program.methods.depositCollateral(new BN(need.toString())).accounts({
+      kickerCollateralAta: null,
       lp: lp.publicKey,
       vault,
       globalState,

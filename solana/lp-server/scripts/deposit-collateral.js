@@ -29,6 +29,7 @@ const existingWsol = c.isNativeWsol
 const pre = [CU(200_000), ...wsol.wrapSolInstructions(lp.publicKey, rawAmount, c.collateralMint, existingWsol)];
 
 await c.rpcIx(c.program.methods.depositCollateral(new BN(rawAmount.toString())).accounts({
+  kickerCollateralAta: null,
   lp: lp.publicKey,
   vault: vaultPda,
   globalState: c.globalState,

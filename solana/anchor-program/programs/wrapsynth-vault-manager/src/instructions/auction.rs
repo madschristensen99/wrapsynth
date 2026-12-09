@@ -11,7 +11,8 @@ use crate::instructions::vault_management::{
     cancel_kick_bond_to_lp, kick_phase, slash_to_pool, transfer_collateral_signed, vault_key_for,
 };
 use crate::state::{
-    Auction, BurnRequest, BurnStatus, GlobalState, KickPhase, PendingReturns, Vault,
+    ensure_pending_returns, Auction, BurnRequest, BurnStatus, GlobalState, KickPhase,
+    PendingReturns, Vault,
 };
 use crate::utils::market::{endogenous_risk, market_liquidation_coverage_ok};
 use crate::utils::math::{get_actual_debt, normalize_debt, par_lamports};
@@ -226,6 +227,11 @@ pub fn resolve_burn_for_auction(ctx: Context<ResolveBurnForAuction>) -> Result<(
         request.vault_liquidation_nonce == vault.liquidation_nonce,
         WrapSynthError::BurnInvalidatedByLiquidation
     );
+    ensure_pending_returns(
+        &mut ctx.accounts.user_pending_returns,
+        request.user,
+        ctx.bumps.user_pending_returns,
+    )?;
     let total_locked = request.locked_collateral + request.reward_collateral;
 
     let now = Clock::get()?.unix_timestamp;
@@ -416,6 +422,7 @@ pub fn bid(ctx: Context<Bid>) -> Result<()> {
             &ctx.accounts.collateral_mint.to_account_info(),
             &ctx.accounts.vault_collateral_escrow.to_account_info(),
             &ctx.accounts.collateral_token_program,
+            None,
         )?;
         return Ok(());
     }
@@ -553,6 +560,7 @@ pub fn resolve_kick(ctx: Context<ResolveKick>) -> Result<()> {
             &ctx.accounts.collateral_mint.to_account_info(),
             &ctx.accounts.vault_collateral_escrow.to_account_info(),
             &ctx.accounts.collateral_token_program,
+            None,
         )?;
         return Ok(());
     }
@@ -570,6 +578,7 @@ pub fn resolve_kick(ctx: Context<ResolveKick>) -> Result<()> {
         &ctx.accounts.collateral_mint.to_account_info(),
         &ctx.accounts.vault_collateral_escrow.to_account_info(),
         &ctx.accounts.collateral_token_program,
+        None,
     )?;
     auction.active = false;
     auction.bond = 0;

@@ -23,7 +23,7 @@ const ED25519_L = 2n ** 252n + 27742317777372353535851937790883648493n;
  * @returns {Promise<string>} Expected Monero deposit address
  */
 export async function deriveMintDepositAddress(userSecretHex, lpSecretHex) {
-    const ed = await import('https://esm.sh/@noble/ed25519@2.1.0');
+    const ed = await import('./vendor/noble-ed25519.js');
     const Point = ed.ExtendedPoint || ed.Point;
 
     const userSecret = BigInt(userSecretHex) % ED25519_L;

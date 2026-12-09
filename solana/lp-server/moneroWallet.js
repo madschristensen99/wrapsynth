@@ -484,7 +484,7 @@ let _depositRpcCurrentWallet = null;
  * Returns a matching confirmed transfer or null. Throws on rpc failure so
  * the caller can fall back to daemon scanning.
  */
-async function _pollDepositRpcOnce(depositAddress, lpViewKey, expectedAmountAtomic, { restoreHeight, toleranceBps, walletName, walletPass }) {
+async function _pollDepositRpcOnce(depositAddress, lpViewKey, expectedAmountAtomic, { restoreHeight, toleranceBps, minConfirmations, walletName, walletPass }) {
   if (_depositRpcCurrentWallet !== walletName) {
     try { await depositRpc('close_wallet', {}); } catch { /* none open */ }
     try {
@@ -526,6 +526,8 @@ async function _pollDepositRpcOnce(depositAddress, lpViewKey, expectedAmountAtom
   }
 
   await depositRpc('refresh', {}, 120000);
+  const heightRes = await depositRpc('get_height', {});
+  const walletHeight = Number(heightRes.height || 0);
   const res = await depositRpc('get_transfers', { in: true, pool: true });
 
   // Log unconfirmed matches — detection only, never accepted (a dropped
@@ -541,13 +543,21 @@ async function _pollDepositRpcOnce(depositAddress, lpViewKey, expectedAmountAtom
   for (const t of (res.in || [])) {
     if (restoreHeight && t.height < restoreHeight) continue;
     const amt = BigInt(t.amount);
-    const diff = amt > expectedAmountAtomic ? amt - expectedAmountAtomic : expectedAmountAtomic - amt;
-    const diffBps = Number(diff * 10000n / expectedAmountAtomic);
-    console.log(`[Monero] deposit-rpc transfer: txid=${t.txid} amount=${amt} height=${t.height}`);
-    if (diffBps <= toleranceBps) {
-      console.log(`[Monero] Deposit found via deposit-rpc: txid=${t.txid} amount=${amt} height=${t.height}`);
-      return { txid: t.txid, amount: amt, height: t.height };
+    const confirmations = Number(t.confirmations ?? Math.max(0, walletHeight - Number(t.height || 0)));
+    console.log(`[Monero] deposit-rpc transfer: txid=${t.txid} amount=${amt} height=${t.height} confirmations=${confirmations}/${minConfirmations}`);
+    if (amt < expectedAmountAtomic) {
+      const shortfallBps = Number((expectedAmountAtomic - amt) * 10000n / expectedAmountAtomic);
+      if (shortfallBps <= toleranceBps || toleranceBps === 0) {
+        console.warn(`[Monero] Ignoring underpaid deposit: txid=${t.txid} amount=${amt} expected=${expectedAmountAtomic}`);
+      }
+      continue;
     }
+    if (confirmations < minConfirmations) {
+      console.log(`[Monero] Deposit awaiting confirmations: txid=${t.txid} ${confirmations}/${minConfirmations}`);
+      continue;
+    }
+    console.log(`[Monero] Deposit found via deposit-rpc: txid=${t.txid} amount=${amt} height=${t.height} confirmations=${confirmations}`);
+    return { txid: t.txid, amount: amt, height: t.height, confirmations };
   }
   return null;
 }
@@ -576,7 +586,8 @@ export async function pollForDeposit(expectedAmountAtomic, opts = {}) {
     depositAddress = null,
     viewKeyHex = null,
     restoreHeight = 0,
-    toleranceBps = 50,           // 0.5% tolerance
+    toleranceBps = 0,            // logging proximity only — underpayment is never accepted
+    minConfirmations = 10,
     intervalMs = 10000,          // 10s
     daemonScanIntervalMs = 60000,
     maxWaitMs = 600000,          // 10 min
@@ -609,6 +620,7 @@ export async function pollForDeposit(expectedAmountAtomic, opts = {}) {
   let lastDaemonScanFinishedAt = 0;
   const start = Date.now();
   let found = null;
+  let depositCandidate = null;
 
   while (Date.now() - start < maxWaitMs) {
     if (shouldAbort && await shouldAbort()) {
@@ -622,7 +634,7 @@ export async function pollForDeposit(expectedAmountAtomic, opts = {}) {
       if (!found && depositRpcOk) {
         try {
           found = await _pollDepositRpcOnce(depositAddress, lpViewKey, expectedAmountAtomic,
-            { restoreHeight, toleranceBps, walletName, walletPass });
+            { restoreHeight, toleranceBps, minConfirmations, walletName, walletPass });
         } catch (depErr) {
           console.warn('[Monero] deposit-rpc scan failed — daemon-scan fallback:', depErr.message);
           depositRpcOk = false; // don't pay a dead rpc's timeout every cycle
@@ -671,15 +683,21 @@ export async function pollForDeposit(expectedAmountAtomic, opts = {}) {
               daemonScannedUpTo = tip + 1;
               for (const tx of daemonTxs) {
                 if (tx.amount == null) continue;
-                const diff = tx.amount > expectedAmountAtomic
-                  ? tx.amount - expectedAmountAtomic
-                  : expectedAmountAtomic - tx.amount;
-                const diffBps = Number(diff * 10000n / expectedAmountAtomic);
                 console.log(`[Monero] daemon-scan transfer: txid=${tx.txid} amount=${tx.amount} height=${tx.height}`);
-                if (diffBps <= toleranceBps) {
-                  console.log(`[Monero] Deposit found via daemon scan: txid=${tx.txid} amount=${tx.amount} height=${tx.height}`);
-                  found = tx;
-                  break;
+                if (tx.amount < expectedAmountAtomic) {
+                  console.warn(`[Monero] Ignoring underpaid deposit: txid=${tx.txid} amount=${tx.amount} expected=${expectedAmountAtomic}`);
+                  continue;
+                }
+                depositCandidate = tx;
+                break;
+              }
+              if (depositCandidate) {
+                const confirmations = Math.max(0, tip - Number(depositCandidate.height || 0));
+                if (confirmations >= minConfirmations) {
+                  console.log(`[Monero] Deposit found via daemon scan: txid=${depositCandidate.txid} amount=${depositCandidate.amount} height=${depositCandidate.height} confirmations=${confirmations}`);
+                  found = { ...depositCandidate, confirmations };
+                } else {
+                  console.log(`[Monero] Deposit awaiting confirmations: txid=${depositCandidate.txid} ${confirmations}/${minConfirmations}`);
                 }
               }
             }

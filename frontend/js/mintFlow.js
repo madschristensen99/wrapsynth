@@ -16,7 +16,7 @@ import { CONTRACTS, ABIS, DECIMALS, SWAP_CONFIG, getActiveChain } from './config
 import { readHub, writeHub, watchContractEvent, getUserAddress, getNativeBalance, getPublicClient } from './viemClient.js?v=3.74';
 import { getPhantomAgent } from './phantomAgent.js?v=3.74';
 import { saveActiveSwap, updateSwapState, clearActiveSwap, saveToHistory, getActiveSwapByRequestId } from './storage.js?v=3.74';
-import { keccak256, toHex, parseEther, formatUnits, parseAbi } from 'https://esm.sh/viem@2.7.0';
+import { keccak256, toHex, parseEther, formatUnits, parseAbi } from './vendor/viem.js';
 import { startDeadlineTimer, startStatusPolling, stopTimers } from './mintFlowTimers.js?v=3.74';
 import { showLPVerificationStatus, updateMintProgress, showSuccess, showConfirmModal, showSuccessNotification, showMintComplete } from './ui.js?v=3.74';
 

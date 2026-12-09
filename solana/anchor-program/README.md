@@ -152,8 +152,10 @@ binary, run `SOLANA_BIN=/path/to/agave/bin/solana bash scripts/deploy-devnet.sh`
 
 ## Program ID
 
-`38jbcSgBENeQ9xV2oqVVPYue6wdgpTBprAhJ3oUjpczZ`
+`DtHeijz8eBf3WfqmRHSTaZ9cMwqwfrzWJpycERnWRHHE` (current devnet; canonical WSOL collateral, 9 decimals)
 
-Keypair: `target/deploy/wrapsynth_vault_manager-keypair.json`
+The retired pre-auction-fix deployment `38jbcSgBENeQ9xV2oqVVPYue6wdgpTBprAhJ3oUjpczZ` (6-decimal test-mint collateral) was closed on 2026-12-09 and can never be invoked again — do not use its addresses.
+
+Keypair: `target/deploy/wrapsynth_vault_manager-keypair.json` (localnet test id `8jHUsfb8…` — see AGENTS.md for the declare_id test workaround)
 
 Devnet deployments remain experimental and may be ABI-incompatible across development iterations. Redeploy/reinitialize when account layouts or instruction surfaces change.

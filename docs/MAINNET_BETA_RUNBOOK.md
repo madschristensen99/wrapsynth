@@ -55,9 +55,18 @@ defense = arb-imposed hold cost ≈ 5–20× pool depth at 2–10min arb latency
 
 ## 3. Deployment sequence (single session, ~2h)
 
-1. `cargo build-sbf` production — record sha256, commit hash, tag the commit.
+1. **Set the mainnet program id first**: generate/grind the mainnet deploy
+   keypair, put its pubkey in `declare_id!` (`programs/wrapsynth-vault-manager/src/lib.rs`)
+   AND in `Anchor.toml` `[programs.mainnet]`, commit both, THEN
+   `cargo build-sbf` production — record sha256 of `target/deploy/wrapsynth_vault_manager.so`,
+   the commit hash, and tag the commit. The program id is compiled into every
+   PDA seed derivation, so changing `declare_id!` after building silently
+   invalidates the recorded hash. Never reuse the devnet id `DtHeijz…` (its
+   deploy keypair is not mainnet-custodied) or the retired `38jbc…` id.
 2. Deploy program with vanity keypair if grind succeeded (`monero…` prefix),
-   else fresh keypair. Verify dump == build byte-exact.
+   else fresh keypair. Verify dump == build byte-exact. Note the byte-exact
+   check is only meaningful because `Cargo.lock` and `package-lock.json` are
+   committed — reproduce the build from the tagged commit on a clean checkout.
 3. Run `scripts/mainnet-setup.js` — it verifies canonical WSOL on-chain, runs
    `initialize` (which also pre-funds the sol_escrow rent floor — required, see
    note below), runs `initialize_market` with production windows/floors, sets
@@ -135,6 +144,17 @@ are always exactly the user-credited amounts.
 | rehearsal-style watchdog on own vaults | daily report | — |
 
 ## 6. Kill-switch criteria — pre-committed
+
+The ratio criterion is AUTOMATED, not manual (M1): run
+`node scripts/killSwitch.js --loop 300` alongside the other keepers. It reads
+the protocol market's spot price each interval and submits `set_mint_paused`
+when spot crosses `KILL_SWITCH_SPOT_RAW` (default 10 SOL per wsXMR, inside the
+compiled 12 SOL floor). While the beta pool is thinly arbitraged the on-chain
+spot can lag the external XMR/SOL ratio, so the manual criteria below still
+apply as a backstop. Note the payer must be `GlobalState.authority` — once
+authority moves to the Squads multisig, keep the kill-switch key as authority
+until a multisig pause pipeline is rehearsed, because a pause that depends on
+multisig latency is not a kill switch.
 
 Halt new mints (deactivate vaults) and notify users to burn+exit if ANY:
 - peg keeper inventory exhausted twice in 24h (defense failing) — the keeper

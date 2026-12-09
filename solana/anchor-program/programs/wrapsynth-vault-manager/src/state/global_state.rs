@@ -30,6 +30,9 @@ pub struct GlobalState {
     pub global_pending_burn_debt: u64,
     /// Global nonce for request ID generation
     pub request_nonce: u64,
+    /// Number of vault PDAs ever created. Debt reconciliation must include all
+    /// of them; otherwise a partial vault subset could artificially lower the cap.
+    pub vault_count: u64,
     pub bump: u8,
     /// Non-zero pauses new mint initiation while keeping burns/exits/liquidations live
     pub mint_paused: u8,
@@ -40,8 +43,8 @@ pub struct GlobalState {
 impl GlobalState {
     /// Account discriminator + all fields (zero-copy, no implicit padding).
     /// Pubkeys: 5 * 32 = 160
-    /// u64s: 7 * 8 = 56
+    /// u64s: 8 * 8 = 64
     /// u8 bump + 7 reserved = 8
-    /// Total data: 8 + 160 + 56 + 8 = 232
-    pub const LEN: usize = 8 + 160 + 56 + 8; // = 232
+    /// Total data: 8 + 160 + 64 + 8 = 240
+    pub const LEN: usize = 8 + 160 + 64 + 8; // = 240
 }

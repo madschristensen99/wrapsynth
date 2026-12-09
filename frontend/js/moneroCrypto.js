@@ -3,7 +3,7 @@
  * Implements Ed25519 point addition and Monero address derivation
  */
 
-import { keccak256 as viemKeccak256, hexToBytes as viemHexToBytes } from 'https://esm.sh/viem@2.7.0';
+import { keccak256 as viemKeccak256, hexToBytes as viemHexToBytes } from './vendor/viem.js';
 
 // Using @noble/ed25519 for Ed25519 operations
 // This is a lightweight, audited library for Ed25519 cryptography
@@ -17,7 +17,7 @@ import { keccak256 as viemKeccak256, hexToBytes as viemHexToBytes } from 'https:
  */
 export async function addEd25519Points(pointA, pointB) {
     // Import noble/ed25519 dynamically
-    const ed = await import('https://esm.sh/@noble/ed25519@2.0.0');
+    const ed = await import('./vendor/noble-ed25519.js');
     
     // Decompress points from compressed Edwards Y coordinates
     const pA = ed.ExtendedPoint.fromHex(pointA);
@@ -167,6 +167,25 @@ export async function computeBurnAddress(userPublicKey, userViewKey, lpPublicSpe
 }
 
 /**
+ * Validate the Solana mint-side LP key binding before displaying a deposit
+ * address. On Solana the commitment is keccak256(compressedLpSpendKey), and the
+ * view key must equal the spend key so the later LP secret reveal is also the
+ * deposit's private view key.
+ */
+export function validateMintLpKeyBinding(lpPublicSpendKey, lpPublicViewKey, lpCommitment) {
+    try {
+        const clean = (v) => String(v || '').replace(/^0x/, '').toLowerCase();
+        const spend = clean(lpPublicSpendKey);
+        const view = clean(lpPublicViewKey);
+        const commitment = clean(lpCommitment);
+        if (!/^[0-9a-f]{64}$/.test(spend) || spend !== view || !/^[0-9a-f]{64}$/.test(commitment)) return false;
+        return viemKeccak256(hexToBytes(spend)).toLowerCase() === '0x' + commitment;
+    } catch {
+        return false;
+    }
+}
+
+/**
  * Verify that a compressed Ed25519 public key (32-byte hex) decompresses to the
  * exact affine point committed in `commitmentHex` (`keccak256(abi.encodePacked(px, py))`).
  * Protects clients from malicious LPs posting mismatched commitments vs spend keys.
@@ -174,7 +193,7 @@ export async function computeBurnAddress(userPublicKey, userViewKey, lpPublicSpe
 export async function verifyPubkeyMatchesCommitment(pubKeyHex, commitmentHex) {
     try {
         if (!pubKeyHex || !commitmentHex) return false;
-        const ed = await import('https://esm.sh/@noble/ed25519@2.0.0');
+        const ed = await import('./vendor/noble-ed25519.js');
         const point = ed.ExtendedPoint.fromHex(pubKeyHex.replace(/^0x/, ''));
         const affine = point.toAffine();
         const pxHex = affine.x.toString(16).padStart(64, '0');

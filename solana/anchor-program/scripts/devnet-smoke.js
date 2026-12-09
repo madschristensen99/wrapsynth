@@ -299,7 +299,9 @@ async function runMint(vault, lp, initiator, recipient, wsxmrAmount) {
         new BN(xmrAmount.toString()),
         Array.from(sec.commitment),
         Array.from(sec.pubKey),
-        Array.from(id)
+        Array.from(id),
+        1000,
+        new BN('18446744073709551615')
       )
       .accounts({
         initiator: initiator.publicKey,
@@ -476,6 +478,7 @@ async function main() {
       program.methods
         .depositCollateral(new BN((15n * COLLATERAL_UNIT).toString()))
         .accounts({
+          kickerCollateralAta: null,
           lp: lp.publicKey,
           vault,
           globalState,
@@ -496,6 +499,7 @@ async function main() {
     program.methods
       .depositCollateral(new BN(1))
       .accounts({
+        kickerCollateralAta: null,
         lp: user.publicKey,
         vault,
         globalState,
@@ -584,6 +588,7 @@ async function main() {
     await rpc(
       "deposit_colp_smoke_collateral",
       program.methods.depositCollateral(new BN(deposit.toString())).accounts({
+        kickerCollateralAta: null,
         lp: coLpLp.publicKey,
         vault: coLpVault,
         globalState,
@@ -646,7 +651,6 @@ async function main() {
         marketCollateralVault,
         marketWsxmrVault,
         userCollateralAta: collAta(stale.account.user),
-        lpWsxmrAta: wsAta(coLpLp.publicKey),
         userWsxmrAta: wsAta(stale.account.user),
         collateralTokenProgram: TOKEN_PROGRAM_ID,
         tokenProgram: TOKEN_2022_PROGRAM_ID,
@@ -933,7 +937,6 @@ async function main() {
       marketCollateralVault,
       marketWsxmrVault,
       userCollateralAta: collAta(user.publicKey),
-      lpWsxmrAta: wsAta(coLpLp.publicKey),
       userWsxmrAta: wsAta(user.publicKey),
       collateralTokenProgram: TOKEN_PROGRAM_ID,
       tokenProgram: TOKEN_2022_PROGRAM_ID,
@@ -988,10 +991,13 @@ async function main() {
         bi(vaultAfterUnwind.collateralAmount) -
         bi(vaultBeforeUnwind.collateralAmount),
     };
+    // Post-M3: the vault's wsXMR share (principal dust + fee half) is burned
+    // against vault debt in-custody instead of paid to the LP's personal ATA,
+    // so the LP wallet sees no wsXMR delta at all.
     const expected = {
       userCollateralDelta: userCollateralFee,
       userWsxmrDelta: expectedUserWsxmrTotal,
-      lpWsxmrDelta: vaultWsxmrFee,
+      lpWsxmrDelta: 0n,
       vaultCollateralAmountDelta: expectedVaultCollateralTotal,
     };
     evidence.checks = evidence.checks || {};
@@ -1089,7 +1095,6 @@ async function main() {
       marketCollateralVault,
       marketWsxmrVault,
       userCollateralAta: collAta(coLpLp.publicKey),
-      lpWsxmrAta: wsAta(coLpLp.publicKey),
       userWsxmrAta: wsAta(coLpLp.publicKey),
       collateralTokenProgram: TOKEN_PROGRAM_ID,
       tokenProgram: TOKEN_2022_PROGRAM_ID,
@@ -1117,7 +1122,8 @@ async function main() {
         Array.from(burnSec.commitment),
         Array.from(burnSec.pubKey),
         Array.from(burnSec.pubKey),
-        Array.from(burnId)
+        Array.from(burnId),
+        0
       )
       .accounts({
         user: user.publicKey,
@@ -1125,6 +1131,7 @@ async function main() {
         globalState,
         marketPool,
         burnRequest: burnPda,
+        userPendingReturns: pendingOf(user.publicKey),
         wsxmrMint,
         userWsxmrAta: wsAta(user.publicKey),
         tokenProgram: TOKEN_2022_PROGRAM_ID,
@@ -1249,6 +1256,7 @@ async function main() {
     await rpcCu(
       "repay_debt_cleanup",
       program.methods.repayDebt(new BN(repayAmount.toString())).accounts({
+        kickerCollateralAta: null,
         lp: lp.publicKey,
         vault,
         globalState,

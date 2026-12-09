@@ -234,6 +234,7 @@ export class MintPipeline {
           viewKeyHex: entry.lpSecret.replace(/^0x/, ''),
           restoreHeight,
           toleranceBps: cfg.depositToleranceBps,
+          minConfirmations: cfg.depositMinConfirmations,
           intervalMs: cfg.depositPollIntervalMs,
           daemonScanIntervalMs: cfg.daemonScanIntervalMs,
           maxWaitMs: cfg.depositMaxWaitMs,

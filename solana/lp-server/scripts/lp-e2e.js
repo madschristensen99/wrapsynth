@@ -48,6 +48,7 @@ async function depositSolCollateral(amountBn) {
   const need = BigInt(amountBn.toString());
   const wrapIxs = wsol.wrapSolInstructions(lp.publicKey, need, c.collateralMint, existing);
   const tx = await c.program.methods.depositCollateral(amountBn).accounts({
+    kickerCollateralAta: null,
     lp: lp.publicKey, vault: vaultPda, globalState: c.globalState,
     marketPool: c.marketPool,
     collateralMint: c.collateralMint,
@@ -129,7 +130,7 @@ const mintPda = mintRequestPda(mintId, c.programId);
 console.log('\n[mint] initiating 4 XMR →', mintPda.toBase58());
 await rpcIx(c.program.methods.initiateMint(
   new BN(XMR_AMOUNT.toString()), Array.from(userSecret.commitment),
-  Array.from(userSecret.pubKey), Array.from(mintId)
+  Array.from(userSecret.pubKey), Array.from(mintId), 1000, new BN('18446744073709551615')
 ).accounts({
   initiator: user.publicKey, recipient: user.publicKey,
   vault: vaultPda, globalState: c.globalState, mintRequest: mintPda,
@@ -195,9 +196,9 @@ const userBurn = secrets.makeSecret();
 const pendingCollateralBeforeBurn = BigInt((await c.fetchRetry(() => c.program.account.pendingReturns.fetch(pr))).collateralAmount.toString());
 await rpcIx(c.program.methods.requestBurn(
   new BN(BURN_WSXMR.toString()), Array.from(userBurn.commitment),
-  Array.from(userBurn.pubKey), Array.from(userBurn.pubKey), Array.from(burnId))
+  Array.from(userBurn.pubKey), Array.from(userBurn.pubKey), Array.from(burnId), 0)
   .accounts({
-    user: user.publicKey, vault: vaultPda, globalState: c.globalState, burnRequest: burnPda,
+    user: user.publicKey, vault: vaultPda, globalState: c.globalState, burnRequest: burnPda, userPendingReturns: c.pendingReturns(user.publicKey),
     wsxmrMint: c.wsxmrMint, userWsxmrAta,
     tokenProgram: TOKEN_2022_PROGRAM_ID, systemProgram: SystemProgram.programId,
   }), [user]);

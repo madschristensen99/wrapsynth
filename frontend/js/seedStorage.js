@@ -6,7 +6,7 @@
 // - Layer 2: IV encrypted with signature-derived key
 // - Requires BOTH browser access AND wallet signature to decrypt
 
-import { keccak256, hexToBytes, bytesToHex } from 'https://esm.sh/viem@2.7.0';
+import { keccak256, hexToBytes, bytesToHex } from './vendor/viem.js';
 import { getWalletClient, getUserAddress } from './viemClient.js?v=3.74';
 
 const DB_NAME = 'Wrapsynth';

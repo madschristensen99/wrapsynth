@@ -20,7 +20,7 @@ import { saveActiveSwap, updateSwapState, clearActiveSwap, saveToHistory } from 
 import { updateBurnProgress, showBurnVerificationLoading, showBurnVerificationDetails, showBurnVerificationManual, showBurnAddressPanel, showBurnKeysFallback, showBurnScanProgress, showBurnXmrFound, updateCancelBurnButton } from './ui.js?v=3.74';
 import { getMoneroRpc } from './moneroRpc.js?v=3.74';
 import { getCombinedKeysForImport, toLeHex } from './burnSweep.js?v=3.74';
-import { keccak256, toHex, formatUnits } from 'https://esm.sh/viem@2.7.0';
+import { keccak256, toHex, formatUnits } from './vendor/viem.js';
 
 export class BurnFlow {
     constructor() {

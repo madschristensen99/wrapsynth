@@ -2,8 +2,8 @@
 // This script verifies that the frontend generates commitments that match
 // what the VaultManager contract expects
 
-import { keccak256, toHex, hexToBytes } from 'https://esm.sh/viem@2.7.0';
-import { Point } from 'https://esm.sh/noble-ed25519@2.0.0';
+import { keccak256, toHex, hexToBytes } from './vendor/viem.js';
+import { Point } from './vendor/noble-ed25519.js';
 
 const ED25519_L = 2n**252n + 27742317777372353535851937790883648493n;
 

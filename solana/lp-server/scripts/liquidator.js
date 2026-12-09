@@ -274,11 +274,9 @@ async function unwindVaultPositions(vaultKey) {
   for (const { pubkey, position: pos } of active) {
     try {
       const userCollAta = collAta(pos.user);
-      const lpWsxmrAta = wsxmrAta(pos.lp);
       const userWsxmrAta = wsxmrAta(pos.user);
       const pre = await ataCreations([
         { ata: userCollAta, owner: pos.user, mint: c.collateralMint, programId: TOKEN_PROGRAM_ID },
-        { ata: lpWsxmrAta, owner: pos.lp, mint: c.wsxmrMint, programId: TOKEN_2022_PROGRAM_ID },
         { ata: userWsxmrAta, owner: pos.user, mint: c.wsxmrMint, programId: TOKEN_2022_PROGRAM_ID },
       ]);
       const sig = await c.rpcIx(
@@ -294,7 +292,6 @@ async function unwindVaultPositions(vaultKey) {
           marketCollateralVault: c.marketCollateralVault,
           marketWsxmrVault: c.marketWsxmrVault,
           userCollateralAta: userCollAta,
-          lpWsxmrAta,
           userWsxmrAta,
           collateralTokenProgram: TOKEN_PROGRAM_ID,
           tokenProgram: TOKEN_2022_PROGRAM_ID,

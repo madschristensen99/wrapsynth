@@ -3,7 +3,7 @@
 import { CONTRACTS, ABIS, DECIMALS, getActiveChain } from './config.js?v=3.74';
 import { readHub, readVaultHealth, readWsxmr, getUserAddress } from './viemClient.js?v=3.74';
 import { fetchDisplayPrices } from './prices.js?v=3.74';
-import { formatUnits } from 'https://esm.sh/viem@2.7.0';
+import { formatUnits } from './vendor/viem.js';
 
 export class Dashboard {
     constructor() {

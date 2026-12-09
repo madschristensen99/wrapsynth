@@ -35,7 +35,6 @@ circuit/test_*.json
 
 # Dependencies
 node_modules/
-package-lock.json
 yarn.lock
 pnpm-lock.yaml
 
@@ -256,11 +255,12 @@ env/
 
 # Rust (if used for native modules)
 target/
-Cargo.lock
 
 # Go (if used for backend)
 vendor/
 !ethereum/vendor/
+!frontend/js/vendor/
+!frontend/vendor-src/
 *.exe
 *.exe~
 *.dll

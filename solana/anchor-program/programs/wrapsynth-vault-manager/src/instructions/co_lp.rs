@@ -3,7 +3,8 @@ use anchor_spl::token::{
     self as collateral_token, Mint as CollateralMint, Token, TokenAccount as CollateralTokenAccount,
 };
 use anchor_spl::token_2022::{
-    transfer_checked as transfer_checked_2022, Token2022, TransferChecked as TransferChecked2022,
+    burn as burn_wsxmr, transfer_checked as transfer_checked_2022, Burn as BurnWsxmrCpi, Token2022,
+    TransferChecked as TransferChecked2022,
 };
 use anchor_spl::token_interface::{Mint, TokenAccount};
 
@@ -15,7 +16,8 @@ use crate::utils::market::{
     position_fee_entitlement, proportional_collateral, sample_window, shares_for_deposit, spot_price, swap_quote,
 };
 use crate::utils::math::{
-    free_collateral, get_actual_debt, required_collateral, total_backing_with_market,
+    free_collateral, get_actual_debt, normalize_debt, required_collateral,
+    total_backing_with_market,
 };
 
 // ─── initialize_market ───────────────────────────────────────────────────────
@@ -927,15 +929,35 @@ pub fn unwind_co_lp(ctx: Context<UnwindCoLP>) -> Result<()> {
         user_collateral_total,
         ctx.accounts.collateral_mint.decimals,
     )?;
-    transfer_wsxmr_from_market(
-        &ctx.accounts.token_program,
-        &ctx.accounts.market_wsxmr_vault.to_account_info(),
-        &ctx.accounts.wsxmr_mint.to_account_info(),
-        &ctx.accounts.lp_wsxmr_ata.to_account_info(),
-        &market_authority_info,
-        market_bump,
-        vault_wsxmr_total,
-    )?;
+    // M3 fix: the vault's wsXMR share never leaves protocol custody. Instead of
+    // paying it to the LP's personal token account (where it would stop backing
+    // the vault and — during a permissionless liquidation unwind — could be
+    // shifted out of the estate by price manipulation), it is burned directly
+    // against the vault's debt. Burning X wsXMR reduces the vault's obligation
+    // by the same amount, so the value stays inside the system exactly as if it
+    // had been repaid, while remaining manipulation-independent.
+    if vault_wsxmr_total > 0 {
+        let seeds: &[&[u8]] = &[MARKET_POOL_SEED, &[market_bump]];
+        burn_wsxmr(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.to_account_info(),
+                BurnWsxmrCpi {
+                    mint: ctx.accounts.wsxmr_mint.to_account_info(),
+                    from: ctx.accounts.market_wsxmr_vault.to_account_info(),
+                    authority: market_authority_info.clone(),
+                },
+                &[seeds],
+            ),
+            vault_wsxmr_total,
+        )?;
+        let mut global = ctx.accounts.global_state.load_mut()?;
+        let normalized_burn =
+            normalize_debt(vault_wsxmr_total, global.global_debt_index).min(vault.normalized_debt);
+        vault.normalized_debt = vault.normalized_debt.saturating_sub(normalized_burn);
+        global.global_total_debt = global
+            .global_total_debt
+            .saturating_sub(get_actual_debt(normalized_burn, global.global_debt_index));
+    }
     transfer_wsxmr_from_market(
         &ctx.accounts.token_program,
         &ctx.accounts.market_wsxmr_vault.to_account_info(),
@@ -949,8 +971,8 @@ pub fn unwind_co_lp(ctx: Context<UnwindCoLP>) -> Result<()> {
     // The vault's collateral fee share is retained in vault collateral together
     // with its principal leg. This is economically equivalent to an LP pending
     // return, while also making the asset immediately visible to conservative
-    // backing accounting. No wsXMR principal is burned against debt here: the
-    // user owns that entire asset leg under asset-leg co-LP semantics.
+    // backing accounting. The vault's wsXMR share was burned against vault debt
+    // above, so no part of the vault's half ever leaves protocol custody.
     vault.collateral_amount = vault
         .collateral_amount
         .checked_add(vault_collateral_total)
@@ -1344,8 +1366,6 @@ pub struct UnwindCoLP<'info> {
     pub market_wsxmr_vault: Box<InterfaceAccount<'info, TokenAccount>>,
     #[account(mut, constraint = user_collateral_ata.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount, constraint = user_collateral_ata.owner == co_lp_position.user @ WrapSynthError::Unauthorized)]
     pub user_collateral_ata: Box<Account<'info, CollateralTokenAccount>>,
-    #[account(mut, constraint = lp_wsxmr_ata.mint == wsxmr_mint.key() @ WrapSynthError::InvalidMarketPool, constraint = lp_wsxmr_ata.owner == vault.lp_address @ WrapSynthError::Unauthorized)]
-    pub lp_wsxmr_ata: Box<InterfaceAccount<'info, TokenAccount>>,
     #[account(mut, constraint = user_wsxmr_ata.mint == wsxmr_mint.key() @ WrapSynthError::InvalidMarketPool, constraint = user_wsxmr_ata.owner == co_lp_position.user @ WrapSynthError::Unauthorized)]
     pub user_wsxmr_ata: Box<InterfaceAccount<'info, TokenAccount>>,
     pub collateral_token_program: Program<'info, Token>,

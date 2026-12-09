@@ -2070,7 +2070,7 @@ function formatBalance(balance, decimals) {
 async function generateQRCode(canvas, data) {
     try {
         // Dynamically import qrcode library
-        const QRCode = await import('https://cdn.jsdelivr.net/npm/qrcode@1.5.3/+esm');
+        const QRCode = await import('./vendor/qrcode.js');
         
         // Generate QR code on canvas
         await QRCode.toCanvas(canvas, data, {

@@ -10,7 +10,7 @@
 
 import { CONTRACTS, ABIS, DECIMALS, getActiveChain, getActiveChainKey, getDeployment } from './config.js?v=3.74';
 import { readHub, writeHub, readWsxmr, writeWsxmr, getUserAddress, getPublicClient, getWalletClient } from './viemClient.js?v=3.74';
-import { formatUnits, parseUnits, parseAbi, decodeEventLog, toEventSelector, encodeFunctionData, decodeFunctionResult, keccak256, encodeAbiParameters, toHex } from 'https://esm.sh/viem@2.7.0';
+import { formatUnits, parseUnits, parseAbi, decodeEventLog, toEventSelector, encodeFunctionData, decodeFunctionResult, keccak256, encodeAbiParameters, toHex } from './vendor/viem.js';
 
 // Co-LP event signatures — a single eth_getLogs query matches all three by
 // OR'ing topic0. User binding differs per event (deployed: indexed topic2,

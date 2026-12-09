@@ -32,6 +32,8 @@ pub fn initiate_mint(
     claim_commitment: [u8; 32],
     user_public_key: [u8; 32],
     request_id: [u8; 32],
+    max_fee_bps: u16,
+    max_griefing_deposit: u64,
 ) -> Result<()> {
     require!(
         xmr_amount >= XMR_TO_WSXMR_DIVISOR,
@@ -64,6 +66,10 @@ pub fn initiate_mint(
     // (EVM vaultNotBlocked parity).
     require!(!vault.kick_active, WrapSynthError::KickActive);
     require!(!vault.frozen, WrapSynthError::VaultFrozen);
+    require!(
+        vault.mint_fee_bps <= max_fee_bps,
+        WrapSynthError::SlippageExceeded
+    );
     let wsxmr_amount = xmr_amount / XMR_TO_WSXMR_DIVISOR;
     let (threshold, risk) = coverage_threshold_with_risk(&mut ctx.accounts.market_pool, vault)?;
     require!(
@@ -103,6 +109,10 @@ pub fn initiate_mint(
     } else {
         vault.mint_griefing_deposit
     };
+    require!(
+        griefing_deposit <= max_griefing_deposit,
+        WrapSynthError::SlippageExceeded
+    );
     if griefing_deposit > 0 {
         // Custody the deposit in the canonical program-controlled SOL escrow.
         // Merely checking a third-party balance would let the same lamports back
@@ -252,6 +262,20 @@ pub fn provide_lp_key(
     );
     require!(
         lp_commitment != [0u8; 32],
+        WrapSynthError::InvalidCommitment
+    );
+    // The commitment is the hash of the LP's compressed public spend key. Binding
+    // the two values here is what makes the later secret reveal prove control of
+    // the exact key half used to derive the user's deposit address; otherwise a
+    // malicious LP could abandon with an unrelated secret and strand the XMR.
+    require!(
+        anchor_lang::solana_program::keccak::hash(&lp_public_spend_key).0 == lp_commitment,
+        WrapSynthError::InvalidCommitment
+    );
+    // The deposit scheme deliberately uses the LP spend public key as the view
+    // public key, making the revealable LP secret the deposit private view key.
+    require!(
+        lp_public_view_key == lp_public_spend_key,
         WrapSynthError::InvalidCommitment
     );
     // Already provided
@@ -1067,7 +1091,7 @@ pub fn sweep_unclaimed_expired_mint(ctx: Context<SweepUnclaimedExpiredMint>) -> 
 // ─── Accounts ────────────────────────────────────────────────────────────────
 
 #[derive(Accounts)]
-#[instruction(xmr_amount: u64, claim_commitment: [u8; 32], user_public_key: [u8; 32], request_id: [u8; 32])]
+#[instruction(xmr_amount: u64, claim_commitment: [u8; 32], user_public_key: [u8; 32], request_id: [u8; 32], max_fee_bps: u16, max_griefing_deposit: u64)]
 pub struct InitiateMint<'info> {
     #[account(mut)]
     pub initiator: Signer<'info>,

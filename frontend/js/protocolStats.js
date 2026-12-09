@@ -3,7 +3,7 @@
 import { getPublicClient, getContractEventsChunked, readHub } from './viemClient.js?v=3.74';
 import { CONTRACTS, getActiveChain, getDeployment } from './config.js?v=3.74';
 import { fetchDisplayPrices } from './prices.js?v=3.74';
-import { formatUnits } from 'https://esm.sh/viem@2.7.0';
+import { formatUnits } from './vendor/viem.js';
 
 // Correct inline event definitions matching the deployed contract ABI
 const MINT_INITIATED_EVENT = {

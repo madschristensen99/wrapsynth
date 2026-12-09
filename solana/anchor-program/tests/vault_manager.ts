@@ -568,6 +568,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
       program.methods
         .depositCollateral(new BN(1000))
         .accounts({
+          kickerCollateralAta: null,
           lp: lp.publicKey,
           vault,
           globalState,
@@ -587,6 +588,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
     await program.methods
       .depositCollateral(new BN((10_000n * COLLATERAL_UNIT).toString()))
       .accounts({
+        kickerCollateralAta: null,
         lp: lp.publicKey,
         vault,
         globalState,
@@ -640,7 +642,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
         Array.from(secret.commitment),
         Array.from(secret.pubKey),
         Array.from(id)
-      )
+      , 1000, new BN("18446744073709551615"))
       .accounts({
         initiator: initiator.publicKey,
         recipient: recipient.publicKey,
@@ -713,7 +715,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
         Array.from(secret.commitment),
         Array.from(secret.pubKey),
         Array.from(id)
-      )
+      , 1000, new BN("18446744073709551615"))
       .accounts({
         initiator: initiator.publicKey,
         recipient: recipient.publicKey,
@@ -800,7 +802,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
           Array.from(badSecret.commitment),
           Array.from(badSecret.pubKey),
           Array.from(badId)
-        )
+        , 1000, new BN("18446744073709551615"))
         .accounts({
           initiator: user.publicKey,
           recipient: user.publicKey,
@@ -859,6 +861,174 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
     );
   });
 
+  it("regression H1/M2: rejects unbound LP keys and enforces user slippage bounds", async function () {
+    this.timeout(90000);
+    const nonce =
+      BigInt(
+        (
+          await program.account.globalState.fetch(globalState)
+        ).requestNonce.toString()
+      ) + 1n;
+    const sec = makeSecret();
+    const lpSec = makeSecret();
+    const wsxmrAmount = WSXMR_UNIT / 10n;
+    const xmrAmount = wsxmrAmount * XMR_TO_WSXMR_DIVISOR;
+    const id = mintRequestId(
+      user.publicKey,
+      vault,
+      xmrAmount,
+      sec.commitment,
+      nonce
+    );
+    const [req] = findPda([MINT_REQUEST_SEED, id], programId);
+
+    // M2: a max fee below the vault's configured mint fee must revert before
+    // any state is created — the user cannot be frontrun into worse terms.
+    await expectReject(
+      program.methods
+        .initiateMint(
+          new BN(xmrAmount.toString()),
+          Array.from(sec.commitment),
+          Array.from(sec.pubKey),
+          Array.from(id)
+        , 0, new BN("0"))
+        .accounts({
+          initiator: user.publicKey,
+          recipient: user.publicKey,
+          vault,
+          globalState,
+          marketPool,
+          mintRequest: req,
+          griefingEscrow: solEscrow,
+          initiatorPendingReturns: pendingOf(user.publicKey),
+          systemProgram: SystemProgram.programId,
+        })
+        .signers([user])
+        .rpc(),
+      "SlippageExceeded"
+    );
+
+    // Well-formed initiation with generous-but-explicit bounds succeeds.
+    await program.methods
+      .initiateMint(
+        new BN(xmrAmount.toString()),
+        Array.from(sec.commitment),
+        Array.from(sec.pubKey),
+        Array.from(id)
+      , 1000, new BN("18446744073709551615"))
+      .accounts({
+        initiator: user.publicKey,
+        recipient: user.publicKey,
+        vault,
+        globalState,
+        marketPool,
+        mintRequest: req,
+        griefingEscrow: solEscrow,
+        initiatorPendingReturns: pendingOf(user.publicKey),
+        systemProgram: SystemProgram.programId,
+      })
+      .signers([user])
+      .rpc();
+
+    // H1: a commitment that is not keccak(lp_public_spend_key) must revert —
+    // otherwise the LP can abandon with an unrelated secret and strand the XMR.
+    const wrongCommitment = crypto.randomBytes(32);
+    await expectReject(
+      program.methods
+        .provideLpKey(
+          Array.from(lpSec.pubKey),
+          Array.from(lpSec.pubKey),
+          Array.from(wrongCommitment)
+        )
+        .accounts({
+          lp: lp.publicKey,
+          vault,
+          globalState,
+          marketPool,
+          mintRequest: req,
+        })
+        .signers([lp])
+        .rpc(),
+      "InvalidCommitment"
+    );
+
+    // H1/L7: a view key different from the spend key must revert — the deposit
+    // scheme assumes they are the same key.
+    const otherSec = makeSecret();
+    await expectReject(
+      program.methods
+        .provideLpKey(
+          Array.from(lpSec.pubKey),
+          Array.from(otherSec.pubKey),
+          Array.from(lpSec.commitment)
+        )
+        .accounts({
+          lp: lp.publicKey,
+          vault,
+          globalState,
+          marketPool,
+          mintRequest: req,
+        })
+        .signers([lp])
+        .rpc(),
+      "InvalidCommitment"
+    );
+
+    // Correctly bound keys are accepted, and the mint completes normally —
+    // the binding does not break the honest path.
+    await program.methods
+      .provideLpKey(
+        Array.from(lpSec.pubKey),
+        Array.from(lpSec.pubKey),
+        Array.from(lpSec.commitment)
+      )
+      .accounts({
+        lp: lp.publicKey,
+        vault,
+        globalState,
+        marketPool,
+        mintRequest: req,
+      })
+      .signers([lp])
+      .rpc();
+    await program.methods
+      .setMintReady()
+      .accounts({
+        lp: lp.publicKey,
+        vault,
+        globalState,
+        marketPool,
+        mintRequest: req,
+      })
+      .signers([lp])
+      .rpc();
+    await program.methods
+      .revealSecret(Array.from(sec.secret))
+      .accounts({ caller: user.publicKey, mintRequest: req })
+      .signers([user])
+      .rpc();
+    await rpcWithCu(
+      program.methods.finalizeMint().accounts({
+        caller: user.publicKey,
+        vault,
+        globalState,
+        marketPool,
+        mintRequest: req,
+        wsxmrMint,
+        recipientWsxmrAta: wsxmrAta(user.publicKey),
+        lpWsxmrAta: wsxmrAta(lp.publicKey),
+        pendingReturns: pendingOf(user.publicKey),
+        collateralMint,
+        vaultCollateralEscrow: vaultEscrowOf(vault),
+        collateralEscrow: programCollateralVault,
+        collateralTokenProgram: TOKEN_PROGRAM_ID,
+        tokenProgram: TOKEN_2022_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      }),
+      [user]
+    );
+  });
+
   it("enforces mint pause and authority transfer governance", async function () {
     await expectReject(
       program.methods
@@ -898,7 +1068,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
           Array.from(secret.commitment),
           Array.from(secret.pubKey),
           Array.from(id)
-        )
+        , 1000, new BN("18446744073709551615"))
         .accounts({
           initiator: user.publicKey,
           recipient: user.publicKey,
@@ -965,7 +1135,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
           Array.from(secret.commitment),
           Array.from(secret.pubKey),
           Array.from(id)
-        )
+        , 1000, new BN("18446744073709551615"))
         .accounts({
           initiator: user.publicKey,
           recipient: user.publicKey,
@@ -994,7 +1164,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
           Array.from(secret.commitment),
           Array.from(secret.pubKey),
           Array.from(id)
-        )
+        , 1000, new BN("18446744073709551615"))
         .accounts({
           initiator: user.publicKey,
           recipient: user.publicKey,
@@ -1067,6 +1237,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
       await program.methods
         .depositCollateral(new BN((30n * COLLATERAL_UNIT).toString()))
         .accounts({
+          kickerCollateralAta: null,
           lp: kp.publicKey,
           vault: v,
           globalState,
@@ -1340,13 +1511,14 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
           Array.from(burnSec.pubKey),
           Array.from(burnSec.pubKey),
           Array.from(burnId)
-        )
+        , 0)
         .accounts({
           user: user.publicKey,
           vault,
           globalState,
           marketPool,
           burnRequest: fakeBurnReq,
+          userPendingReturns: pendingOf(user.publicKey),
           wsxmrMint: fakeWsxmrMint,
           userWsxmrAta: fakeUserWsxmrAta,
           tokenProgram: TOKEN_2022_PROGRAM_ID,
@@ -1361,6 +1533,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
       program.methods
         .repayDebt(new BN(1))
         .accounts({
+          kickerCollateralAta: null,
           lp: lp.publicKey,
           vault,
           globalState,
@@ -1602,13 +1775,14 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
         Array.from(sec.pubKey),
         Array.from(sec.pubKey),
         Array.from(id)
-      )
+      , 0)
       .accounts({
         user: user.publicKey,
         vault,
         globalState,
         marketPool,
         burnRequest: burnReq,
+        userPendingReturns: pendingOf(user.publicKey),
         wsxmrMint,
         userWsxmrAta,
         tokenProgram: TOKEN_2022_PROGRAM_ID,
@@ -1687,13 +1861,14 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
         Array.from(sec.pubKey),
         Array.from(sec.pubKey),
         Array.from(id2)
-      )
+      , 0)
       .accounts({
         user: user.publicKey,
         vault,
         globalState,
         marketPool,
         burnRequest: burnReq2,
+        userPendingReturns: pendingOf(user.publicKey),
         wsxmrMint,
         userWsxmrAta,
         tokenProgram: TOKEN_2022_PROGRAM_ID,
@@ -1710,6 +1885,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
         vault,
         globalState,
         burnRequest: burnReq2,
+        userPendingReturns: pendingOf(user.publicKey),
         wsxmrMint,
         userWsxmrAta,
         tokenProgram: TOKEN_2022_PROGRAM_ID,
@@ -1748,13 +1924,14 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
           Array.from(sec.pubKey),
           Array.from(sec.pubKey),
           Array.from(id)
-        )
+        , 0)
         .accounts({
           user: user.publicKey,
           vault,
           globalState,
           marketPool,
           burnRequest: req,
+          userPendingReturns: pendingOf(user.publicKey),
           wsxmrMint,
           userWsxmrAta,
           tokenProgram: TOKEN_2022_PROGRAM_ID,
@@ -1869,6 +2046,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
           vault,
           globalState,
           burnRequest: req,
+          userPendingReturns: pendingOf(user.publicKey),
           wsxmrMint,
           userWsxmrAta,
           tokenProgram: TOKEN_2022_PROGRAM_ID,
@@ -1938,7 +2116,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
           Array.from(secret.commitment),
           Array.from(secret.pubKey),
           Array.from(id)
-        )
+        , 1000, new BN("18446744073709551615"))
         .accounts({
           initiator: user.publicKey,
           recipient: user.publicKey,
@@ -2009,6 +2187,119 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
     }
   });
 
+  it("regression H3/H2: a burner with no pre-existing PendingReturns can request and settle", async function () {
+    this.timeout(120000);
+    // Fresh holder who only ever bought/received wsXMR — no mint history, so
+    // no PendingReturns PDA. Before the fix the settle paths all required the
+    // account to exist while only the owner could create it, permanently
+    // locking 1.3x par + reward in the vault.
+    const burner2 = Keypair.generate();
+    await airdrop(burner2.publicKey, 1);
+    const b2ata = await createWsxmrAta(burner2.publicKey);
+    const amount = 50_000_000n; // 0.5 wsXMR
+    const { createTransferInstruction } = await import("@solana/spl-token");
+    const fundTx = new anchor.web3.Transaction().add(
+      createTransferInstruction(
+        userWsxmrAta,
+        b2ata,
+        user.publicKey,
+        amount,
+        [],
+        TOKEN_2022_PROGRAM_ID
+      )
+    );
+    await provider.sendAndConfirm(fundTx, [user]);
+
+    const prPda = pendingOf(burner2.publicKey);
+    assert.isNull(
+      await conn.getAccountInfo(prPda),
+      "burner must start with no PendingReturns account"
+    );
+
+    const sec = makeSecret();
+    const lpSec = makeSecret();
+    const nonce =
+      BigInt(
+        (
+          await program.account.globalState.fetch(globalState)
+        ).requestNonce.toString()
+      ) + 1n;
+    const id = burnRequestId(burner2.publicKey, vault, amount, nonce);
+    const [burnReq] = findPda([BURN_REQUEST_SEED, id], programId);
+    await program.methods
+      .requestBurn(
+        new BN(amount.toString()),
+        Array.from(sec.commitment),
+        Array.from(sec.pubKey),
+        Array.from(sec.pubKey),
+        Array.from(id)
+      , 0)
+      .accounts({
+        user: burner2.publicKey,
+        vault,
+        globalState,
+        marketPool,
+        burnRequest: burnReq,
+        userPendingReturns: prPda,
+        wsxmrMint,
+        userWsxmrAta: b2ata,
+        tokenProgram: TOKEN_2022_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      })
+      .signers([burner2])
+      .rpc();
+
+    // H3: the same transaction must leave a correctly initialized account —
+    // settlement can never again strand collateral behind a missing PDA.
+    const pr = await program.account.pendingReturns.fetch(prPda);
+    assert.equal(
+      pr.owner.toBase58(),
+      burner2.publicKey.toBase58(),
+      "request_burn must initialize PendingReturns owner to the burner"
+    );
+
+    // Settle end-to-end: LP proposes, user confirms, keeper finalizes; the
+    // reward must land in the freshly created account (H2/H3 payout path).
+    await program.methods
+      .proposeHash(
+        Array.from(lpSec.commitment),
+        Array.from(lpSec.pubKey),
+        Array.from(lpSec.pubKey)
+      )
+      .accounts({ lp: lp.publicKey, vault, burnRequest: burnReq })
+      .signers([lp])
+      .rpc();
+    await program.methods
+      .confirmMoneroLock()
+      .accounts({ user: burner2.publicKey, burnRequest: burnReq })
+      .signers([burner2])
+      .rpc();
+    await program.methods
+      .finalizeBurn(Array.from(lpSec.secret))
+      .accounts({
+        caller: keeper.publicKey,
+        vaultLp: lp.publicKey,
+        vault,
+        globalState,
+        burnRequest: burnReq,
+        userPendingReturns: prPda,
+        collateralMint,
+        vaultCollateralEscrow: vaultEscrow,
+        collateralEscrow: programCollateralVault,
+        collateralTokenProgram: TOKEN_PROGRAM_ID,
+        tokenProgram: TOKEN_2022_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      })
+      .signers([keeper])
+      .rpc();
+    const prAfter = await program.account.pendingReturns.fetch(prPda);
+    assert.isAbove(
+      Number(prAfter.collateralAmount.toString()),
+      0,
+      "settled burn reward must be credited to the burner's PendingReturns"
+    );
+  });
+
   it("activates endogenous risk, rejects undercollateralized mint and healthy kick", async function () {
     this.timeout(90000);
     // Positive admission control: vault3 is funded above the active 750
@@ -2019,6 +2310,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
     await program.methods
       .depositCollateral(new BN((900n * COLLATERAL_UNIT).toString()))
       .accounts({
+        kickerCollateralAta: null,
         lp: lp3.publicKey,
         vault: vault3,
         globalState,
@@ -2044,6 +2336,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
     await program.methods
       .depositCollateral(new BN((700n * COLLATERAL_UNIT).toString()))
       .accounts({
+        kickerCollateralAta: null,
         lp: lp2.publicKey,
         vault: vault2,
         globalState,
@@ -2080,7 +2373,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
           Array.from(sec.commitment),
           Array.from(sec.pubKey),
           Array.from(id)
-        )
+        , 1000, new BN("18446744073709551615"))
         .accounts({
           initiator: user.publicKey,
           recipient: user.publicKey,
@@ -2232,7 +2525,6 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
                   marketCollateralVault,
                   marketWsxmrVault,
                   userCollateralAta: posCollAta,
-                  lpWsxmrAta,
                   userWsxmrAta: posWsxmrAta,
                   collateralTokenProgram: TOKEN_PROGRAM_ID,
                   tokenProgram: TOKEN_2022_PROGRAM_ID,

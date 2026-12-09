@@ -120,6 +120,8 @@ pub mod wrapsynth_vault_manager {
         claim_commitment: [u8; 32],
         user_public_key: [u8; 32],
         request_id: [u8; 32],
+        max_fee_bps: u16,
+        max_griefing_deposit: u64,
     ) -> Result<()> {
         mint_flow::initiate_mint(
             ctx,
@@ -127,6 +129,8 @@ pub mod wrapsynth_vault_manager {
             claim_commitment,
             user_public_key,
             request_id,
+            max_fee_bps,
+            max_griefing_deposit,
         )
     }
 
@@ -186,6 +190,7 @@ pub mod wrapsynth_vault_manager {
         user_public_key: [u8; 32],
         user_view_key: [u8; 32],
         request_id: [u8; 32],
+        min_burn_reward_bps: u16,
     ) -> Result<()> {
         burn_flow::request_burn(
             ctx,
@@ -194,6 +199,7 @@ pub mod wrapsynth_vault_manager {
             user_public_key,
             user_view_key,
             request_id,
+            min_burn_reward_bps,
         )
     }
 
@@ -204,6 +210,7 @@ pub mod wrapsynth_vault_manager {
         user_public_key: [u8; 32],
         user_view_key: [u8; 32],
         request_id: [u8; 32],
+        min_burn_reward_bps: u16,
     ) -> Result<()> {
         burn_flow::request_burn_from_router(
             ctx,
@@ -212,6 +219,7 @@ pub mod wrapsynth_vault_manager {
             user_public_key,
             user_view_key,
             request_id,
+            min_burn_reward_bps,
         )
     }
 

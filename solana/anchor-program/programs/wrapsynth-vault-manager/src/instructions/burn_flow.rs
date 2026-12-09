@@ -11,7 +11,9 @@ use crate::state::events::{
     BURN_EVENT_COMPLETED, BURN_EVENT_FORCE_SETTLED, BURN_EVENT_PROPOSAL_DECLINED,
     BURN_EVENT_PROPOSED, BURN_EVENT_REQUESTED, BURN_EVENT_SECRET_REVEALED, BURN_EVENT_SLASHED,
 };
-use crate::state::{BurnRequest, BurnStatus, GlobalState, PendingReturns, Vault};
+use crate::state::{
+    ensure_pending_returns, BurnRequest, BurnStatus, GlobalState, PendingReturns, Vault,
+};
 use crate::utils::{
     market::coverage_threshold,
     math::{free_collateral, get_actual_debt, normalize_debt, par_lamports, required_lamports},
@@ -27,6 +29,7 @@ pub fn request_burn(
     user_public_key: [u8; 32],
     user_view_key: [u8; 32],
     request_id: [u8; 32],
+    min_burn_reward_bps: u16,
 ) -> Result<()> {
     _request_burn(
         ctx,
@@ -35,6 +38,7 @@ pub fn request_burn(
         user_public_key,
         user_view_key,
         request_id,
+        min_burn_reward_bps,
         false,
     )
 }
@@ -46,6 +50,7 @@ pub fn request_burn_from_router(
     user_public_key: [u8; 32],
     user_view_key: [u8; 32],
     request_id: [u8; 32],
+    min_burn_reward_bps: u16,
 ) -> Result<()> {
     require!(
         ctx.accounts.global_state.load()?.liquidity_router == ctx.accounts.user.key(),
@@ -58,6 +63,7 @@ pub fn request_burn_from_router(
         user_public_key,
         user_view_key,
         request_id,
+        min_burn_reward_bps,
         true,
     )
 }
@@ -69,6 +75,7 @@ fn _request_burn(
     user_public_key: [u8; 32],
     user_view_key: [u8; 32],
     request_id: [u8; 32],
+    min_burn_reward_bps: u16,
     from_router: bool,
 ) -> Result<()> {
     require!(
@@ -91,10 +98,19 @@ fn _request_burn(
 
     let vault = &mut ctx.accounts.vault;
     require!(vault.active, WrapSynthError::VaultNotActive);
-    // New obligations cannot open while a kick is live or the vault is frozen
-    // (EVM vaultNotBlocked parity).
-    require!(!vault.kick_active, WrapSynthError::KickActive);
-    require!(!vault.frozen, WrapSynthError::VaultFrozen);
+    require!(
+        vault.burn_reward_bps >= min_burn_reward_bps,
+        WrapSynthError::SlippageExceeded
+    );
+    // Burns are the holder's emergency exit. They remain available while a kick
+    // or freeze is in progress; their par-sized lock is excluded from auction
+    // proceeds and force-settlement can still pay the holder at the request-time
+    // threshold even if the LP never engages.
+    ensure_pending_returns(
+        &mut ctx.accounts.user_pending_returns,
+        ctx.accounts.user.key(),
+        ctx.bumps.user_pending_returns,
+    )?;
 
     let threshold = coverage_threshold(&mut ctx.accounts.market_pool, vault)?;
     require!(
@@ -377,6 +393,11 @@ pub fn settle_burn(ctx: Context<SettleBurn>) -> Result<()> {
         request.revealed_secret != [0u8; 32],
         WrapSynthError::InvalidStatus
     );
+    ensure_pending_returns(
+        &mut ctx.accounts.user_pending_returns,
+        request.user,
+        ctx.bumps.user_pending_returns,
+    )?;
 
     settle_burn_internal(
         request,
@@ -413,6 +434,11 @@ pub fn finalize_burn(ctx: Context<FinalizeBurn>, secret: [u8; 32]) -> Result<()>
         mul_verify(&secret, &request.secret_hash),
         WrapSynthError::InvalidSecret
     );
+    ensure_pending_returns(
+        &mut ctx.accounts.user_pending_returns,
+        request.user,
+        ctx.bumps.user_pending_returns,
+    )?;
 
     request.revealed_secret = secret;
     settle_burn_internal(
@@ -551,6 +577,11 @@ pub fn claim_slashed_collateral(
         verify_public_key(&user_secret, &request.user_public_key),
         WrapSynthError::InvalidUserSecret
     );
+    ensure_pending_returns(
+        &mut ctx.accounts.user_pending_returns,
+        ctx.accounts.user.key(),
+        ctx.bumps.user_pending_returns,
+    )?;
     request.user_secret = user_secret;
 
     let vault_account_info = ctx.accounts.vault.to_account_info();
@@ -762,6 +793,11 @@ pub fn force_settle_burn(ctx: Context<ForceSettleBurn>) -> Result<()> {
     let vault_account_info = ctx.accounts.vault.to_account_info();
     let vault = &mut ctx.accounts.vault;
     let global = &mut ctx.accounts.global_state.load_mut()?;
+    ensure_pending_returns(
+        &mut ctx.accounts.user_pending_returns,
+        request.user,
+        ctx.bumps.user_pending_returns,
+    )?;
 
     // Par-capped settlement: user receives min(par, locked) — no reward, since
     // the LP never proposed. Unlike abort_burn, this pays collateral instead of
@@ -967,7 +1003,7 @@ pub fn abandon_proposed_burn(ctx: Context<AbandonProposedBurn>) -> Result<()> {
 // ─── Accounts ────────────────────────────────────────────────────────────────
 
 #[derive(Accounts)]
-#[instruction(wsxmr_amount: u64, claim_commitment: [u8; 32], user_public_key: [u8; 32], user_view_key: [u8; 32], request_id: [u8; 32])]
+#[instruction(wsxmr_amount: u64, claim_commitment: [u8; 32], user_public_key: [u8; 32], user_view_key: [u8; 32], request_id: [u8; 32], min_burn_reward_bps: u16)]
 pub struct RequestBurn<'info> {
     #[account(mut)]
     pub user: Signer<'info>,
@@ -998,6 +1034,17 @@ pub struct RequestBurn<'info> {
         bump,
     )]
     pub burn_request: Box<Account<'info, BurnRequest>>,
+
+    /// Burner's PendingReturns PDA. It is created/repaired in the same transaction
+    /// so no burn can later strand settlement proceeds behind a missing account.
+    #[account(
+        init_if_needed,
+        payer = user,
+        space = PendingReturns::LEN,
+        seeds = [PENDING_RETURNS_SEED, user.key().as_ref()],
+        bump,
+    )]
+    pub user_pending_returns: Box<Account<'info, PendingReturns>>,
 
     #[account(
         mut,
@@ -1094,12 +1141,14 @@ pub struct SettleBurn<'info> {
     )]
     pub burn_request: Box<Account<'info, BurnRequest>>,
 
-    /// Pre-existing PendingReturns for burn user. Created via initialize_pending_returns.
+    /// Burn user's PendingReturns. init_if_needed plus in-handler owner/bump
+    /// validation keeps legacy in-flight burns settleable and repairs ownerless shells.
     #[account(
-        mut,
+        init_if_needed,
+        payer = caller,
+        space = PendingReturns::LEN,
         seeds = [PENDING_RETURNS_SEED, burn_request.user.as_ref()],
-        bump = user_pending_returns.bump,
-        constraint = user_pending_returns.owner == burn_request.user @ WrapSynthError::Unauthorized,
+        bump,
     )]
     pub user_pending_returns: Box<Account<'info, PendingReturns>>,
 
@@ -1160,12 +1209,14 @@ pub struct FinalizeBurn<'info> {
     )]
     pub burn_request: Box<Account<'info, BurnRequest>>,
 
-    /// Pre-existing PendingReturns for burn user. Created via initialize_pending_returns.
+    /// Burn user's PendingReturns. init_if_needed plus in-handler owner/bump
+    /// validation keeps legacy in-flight burns settleable and repairs ownerless shells.
     #[account(
-        mut,
+        init_if_needed,
+        payer = caller,
+        space = PendingReturns::LEN,
         seeds = [PENDING_RETURNS_SEED, burn_request.user.as_ref()],
-        bump = user_pending_returns.bump,
-        constraint = user_pending_returns.owner == burn_request.user @ WrapSynthError::Unauthorized,
+        bump,
     )]
     pub user_pending_returns: Box<Account<'info, PendingReturns>>,
 
@@ -1226,10 +1277,11 @@ pub struct ClaimSlashedCollateral<'info> {
     pub burn_request: Box<Account<'info, BurnRequest>>,
 
     #[account(
-        mut,
+        init_if_needed,
+        payer = user,
+        space = PendingReturns::LEN,
         seeds = [PENDING_RETURNS_SEED, user.key().as_ref()],
-        bump = user_pending_returns.bump,
-        constraint = user_pending_returns.owner == user.key() @ WrapSynthError::Unauthorized,
+        bump,
     )]
     pub user_pending_returns: Box<Account<'info, PendingReturns>>,
 
@@ -1329,12 +1381,14 @@ pub struct ForceSettleBurn<'info> {
     )]
     pub burn_request: Box<Account<'info, BurnRequest>>,
 
-    /// Pre-existing PendingReturns for burn user.
+    /// Burn user's PendingReturns. init_if_needed plus in-handler owner/bump
+    /// validation keeps legacy in-flight burns settleable and repairs ownerless shells.
     #[account(
-        mut,
+        init_if_needed,
+        payer = caller,
+        space = PendingReturns::LEN,
         seeds = [PENDING_RETURNS_SEED, burn_request.user.as_ref()],
-        bump = user_pending_returns.bump,
-        constraint = user_pending_returns.owner == burn_request.user @ WrapSynthError::Unauthorized,
+        bump,
     )]
     pub user_pending_returns: Box<Account<'info, PendingReturns>>,
 

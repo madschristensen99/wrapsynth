@@ -2,7 +2,7 @@
 
 import { getPublicClient, getContractEventsChunked } from './viemClient.js?v=3.74';
 import { CONTRACTS, ASSET, getActiveChain } from './config.js?v=3.74';
-import { parseAbi } from 'https://esm.sh/viem@2.7.0';
+import { parseAbi } from './vendor/viem.js';
 
 // Event ABI strings matching the deployed contract exactly
 const HUB_EVENTS_ABI = parseAbi([

@@ -1,8 +1,8 @@
 // Script to find which stored seed matches the on-chain commitment
 // Run this in the browser console with wallet connected
 
-import { keccak256, hexToBytes, bytesToHex } from 'https://esm.sh/viem@2.7.0';
-import * as ed25519 from 'https://esm.sh/@noble/ed25519@2.1.0';
+import { keccak256, hexToBytes, bytesToHex } from './vendor/viem.js';
+import * as ed25519 from './vendor/noble-ed25519.js';
 import { createKeySet } from './seedManager.js?v=3.74';
 import { loadSeed } from './seedStorage.js?v=3.74';
 

@@ -1,0 +1,77 @@
+// killSwitch.js — M1: automated mint kill switch for the beta.
+//
+// The beta runs oracle-inactive by design, so nothing on-chain reacts to the
+// XMR/SOL market price. If XMR/SOL rises toward the compiled collateral floor
+// (MIN_THRESHOLD_COLLATERAL, 12 SOL per wsXMR), vaults collateralized at the
+// floor drift toward insolvency with no endogenous kick possible. The runbook
+// §6 kill switch was manual; this daemon automates the one action that bounds
+// the damage: pausing NEW mints when the protocol market's own spot price
+// crosses a configured danger ratio. Burns/unwinds/withdrawals/liquidations
+// stay live — set_mint_paused never traps exits.
+//
+//   node scripts/killSwitch.js             # single check
+//   node scripts/killSwitch.js --loop 300  # every 5 minutes
+//
+// Env:
+//   KILL_SWITCH_SPOT_RAW   danger threshold in collateral base units per 1 wsXMR
+//                          (default 10e9 = 10 SOL per wsXMR, inside the 12 floor)
+//   KILL_SWITCH_HYSTERESIS_BPS  resume warning threshold below danger (default 500)
+//   WATCH_ONLY=1           report only, never pause (default for dry runs: act)
+//
+// NOTE: the payer must be GlobalState.authority. During beta that is the owner
+// hot wallet; once authority moves to a Squads multisig, run this with a
+// multisig-owned pause pipeline or keep a hot authority until then — see runbook §6.
+import { WrapSynthClient } from '../../client/client.js';
+import { accruePoolLocal, spotPriceRaw } from '../../client/marketMath.js';
+
+const DANGER_SPOT_RAW = BigInt(process.env.KILL_SWITCH_SPOT_RAW || '10000000000');
+const WATCH_ONLY = process.env.WATCH_ONLY === '1';
+const LOOP_S = process.argv.includes('--loop')
+  ? Number(process.argv[process.argv.indexOf('--loop') + 1] || 300)
+  : null;
+
+const c = WrapSynthClient.fromDevnet(
+  process.env.LP_KEYPAIR || process.env.HOME + '/.config/solana/id.json'
+);
+async function checkOnce() {
+  const [poolRaw, global] = await Promise.all([
+    c.program.account.marketPool.fetch(c.marketPool),
+    c.program.account.globalState.fetch(c.globalState),
+  ]);
+  const now = Math.floor(Date.now() / 1000);
+  const accrued = accruePoolLocal(poolRaw, now);
+  const spot = spotPriceRaw(accrued);
+  const paused = Number(global.mintPaused) !== 0;
+  const danger = spot >= DANGER_SPOT_RAW;
+  const solPerWsxmr = (Number(spot) / 1e9).toFixed(3); // collateral base units (9dec) per 1 wsXMR (1e8 raw) → SOL/wsXMR
+  console.log(
+    `[kill-switch] spot=${solPerWsxmr} collateral/wsXMR danger>=${(Number(DANGER_SPOT_RAW) / 1e9).toFixed(3)} ` +
+    `paused=${paused} reserves=${accrued.wsxmrReserve.toString()}/${accrued.collateralReserve.toString()}`
+  );
+  if (!danger || paused || WATCH_ONLY) return;
+  if (c.payer.publicKey.toBase58() !== global.authority.toBase58()) {
+    console.error('[kill-switch] DANGER threshold crossed but payer is not GlobalState.authority — cannot pause. Page the owner NOW.');
+    return;
+  }
+  console.warn(`[kill-switch] spot crossed danger threshold — pausing new mints`);
+  await c.rpcIx(
+    c.program.methods.setMintPaused(true).accounts({
+      authority: c.payer.publicKey,
+      globalState: c.globalState,
+    }),
+    []
+  );
+  console.warn('[kill-switch] mint_paused=1 confirmed on-chain. Investigate before unpausing.');
+}
+
+async function main() {
+  if (LOOP_S == null) {
+    await checkOnce();
+    return;
+  }
+  for (;;) {
+    await checkOnce().catch((e) => console.error('[kill-switch] check failed:', e.message));
+    await new Promise((r) => setTimeout(r, LOOP_S * 1000));
+  }
+}
+main().catch((e) => { console.error(e); process.exit(1); });

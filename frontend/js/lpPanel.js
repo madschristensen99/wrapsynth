@@ -2,7 +2,7 @@
 
 import { CONTRACTS, ABIS, DECIMALS, getActiveChain } from './config.js?v=3.74';
 import { readHub, readVaultHealth, writeHub, getUserAddress } from './viemClient.js?v=3.74';
-import { formatUnits, parseUnits } from 'https://esm.sh/viem@2.7.0';
+import { formatUnits, parseUnits } from './vendor/viem.js';
 
 export class LPPanel {
     constructor() {

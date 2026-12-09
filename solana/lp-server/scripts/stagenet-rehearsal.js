@@ -55,7 +55,7 @@ const id = mintRequestId(user.publicKey, vault, xmrAmt, sec.commitment, nonce);
 const reqPda = c.mintRequestPda(id);
 console.log('initiating mint, request id:', Buffer.from(id).toString('hex').slice(0, 16), '…');
 await c.rpcIx(c.program.methods.initiateMint(
-  new BN(xmrAmt.toString()), Array.from(sec.commitment), Array.from(sec.pubKey), Array.from(id)
+  new BN(xmrAmt.toString()), Array.from(sec.commitment), Array.from(sec.pubKey), Array.from(id), 1000, new BN('18446744073709551615')
 ).accounts({
   initiator: user.publicKey, recipient: user.publicKey, vault,
   globalState: c.globalState, marketPool: c.marketPool, mintRequest: reqPda,
@@ -152,10 +152,10 @@ const burnId = burnRequestId(user.publicKey, vault, BURN_AMT, burnNonce);
 const burnPda = c.burnRequestPda(burnId);
 console.log('requesting burn of', BURN_AMT.toString(), 'wsxmr units');
 await c.rpcIx(c.program.methods.requestBurn(
-  new BN(BURN_AMT.toString()), Array.from(bSec.commitment), Array.from(bSec.pubKey), Array.from(bSec.pubKey), Array.from(burnId)
+  new BN(BURN_AMT.toString()), Array.from(bSec.commitment), Array.from(bSec.pubKey), Array.from(bSec.pubKey), Array.from(burnId), 0
 ).accounts({
   user: user.publicKey, vault, globalState: c.globalState, marketPool: c.marketPool,
-  burnRequest: burnPda, wsxmrMint: c.wsxmrMint,
+  burnRequest: burnPda, userPendingReturns: c.pendingReturns(user.publicKey), wsxmrMint: c.wsxmrMint,
   userWsxmrAta: getAssociatedTokenAddressSync(c.wsxmrMint, user.publicKey, true, TOKEN_2022_PROGRAM_ID),
   tokenProgram: TOKEN_2022_PROGRAM_ID, systemProgram: SystemProgram.programId,
 }), []);

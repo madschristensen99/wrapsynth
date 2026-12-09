@@ -23,6 +23,10 @@ pub fn reconcile_global_debt(ctx: Context<ReconcileGlobalDebt>) -> Result<()> {
         old_debt == 0 || !ctx.remaining_accounts.is_empty(),
         WrapSynthError::InvalidValue
     );
+    require!(
+        ctx.remaining_accounts.len() as u64 == global.vault_count,
+        WrapSynthError::InvalidValue
+    );
 
     let mut computed_debt: u64 = 0;
     for (idx, account_info) in ctx.remaining_accounts.iter().enumerate() {

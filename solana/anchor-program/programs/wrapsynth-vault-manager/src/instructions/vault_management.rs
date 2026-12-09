@@ -23,6 +23,13 @@ pub fn create_vault(ctx: Context<CreateVault>) -> Result<()> {
     );
     let vault = &mut ctx.accounts.vault;
     require!(!vault.active, WrapSynthError::VaultAlreadyExists);
+    {
+        let global = &mut ctx.accounts.global_state.load_mut()?;
+        global.vault_count = global
+            .vault_count
+            .checked_add(1)
+            .ok_or(WrapSynthError::MathOverflow)?;
+    }
 
     vault.lp_address = ctx.accounts.lp.key();
     vault.collateral_amount = 0;
@@ -176,6 +183,7 @@ pub fn deposit_collateral(ctx: Context<DepositCollateral>, amount: u64) -> Resul
                         &ctx.accounts.collateral_mint.to_account_info(),
                         &ctx.accounts.vault_collateral_escrow.to_account_info(),
                         &ctx.accounts.collateral_token_program,
+                        ctx.accounts.kicker_collateral_ata.as_ref(),
                     )?;
                 }
             }
@@ -198,28 +206,64 @@ pub fn cancel_kick_bond_to_lp<'info>(
     collateral_mint: &AccountInfo<'info>,
     vault_collateral_escrow: &AccountInfo<'info>,
     collateral_token_program: &Program<'info, Token>,
+    kicker_collateral_ata: Option<&AccountInfo<'info>>,
 ) -> Result<()> {
     let bond_escrow = bond_escrow.ok_or(WrapSynthError::InvalidValue)?;
     let bond = auction.bond;
     if bond > 0 {
         let vault_key = auction.vault;
         let seeds: &[&[u8]] = &[AUCTION_SEED, vault_key.as_ref(), &[auction.bump]];
-        // The authority account is the auction account itself; callers include it
-        // as the same object behind this mutable borrow, so use its AccountInfo.
-        transfer_collateral_signed(
-            collateral_token_program,
-            bond_escrow,
-            collateral_mint,
-            vault_collateral_escrow,
-            &auction.to_account_info(),
-            seeds,
-            bond,
-            COLLATERAL_TOKEN_DECIMALS,
-        )?;
-        vault.collateral_amount = vault
-            .collateral_amount
-            .checked_add(bond)
-            .ok_or(WrapSynthError::MathOverflow)?;
+        // M5: a kick can only open against a vault that objectively fails
+        // coverage, so a cure during grace means the kicker did exactly what the
+        // system exists to incentivize. When the caller supplies the kicker's
+        // collateral ATA the bond is refunded instead of forfeited — correct
+        // kicks must not lose money, or liquidation degenerates to owner-keeper
+        // only. The freeze path passes None and still forfeits the bond to the
+        // vault as a griefing cost.
+        let refund = if let Some(kicker_ata) = kicker_collateral_ata {
+            let data = kicker_ata.try_borrow_data()?;
+            require!(data.len() >= 165, WrapSynthError::InvalidCollateralAccount);
+            require!(
+                kicker_ata.owner == &anchor_spl::token::ID,
+                WrapSynthError::InvalidCollateralAccount
+            );
+            let ata_mint = Pubkey::try_from(&data[0..32]).map_err(|_| WrapSynthError::InvalidCollateralAccount)?;
+            let ata_owner = Pubkey::try_from(&data[32..64]).map_err(|_| WrapSynthError::InvalidCollateralAccount)?;
+            require!(
+                ata_mint == collateral_mint.key() && ata_owner == auction.kicker,
+                WrapSynthError::InvalidCollateralAccount
+            );
+            true
+        } else {
+            false
+        };
+        if refund {
+            transfer_collateral_signed(
+                collateral_token_program,
+                bond_escrow,
+                collateral_mint,
+                kicker_collateral_ata.unwrap(),
+                &auction.to_account_info(),
+                seeds,
+                bond,
+                COLLATERAL_TOKEN_DECIMALS,
+            )?;
+        } else {
+            transfer_collateral_signed(
+                collateral_token_program,
+                bond_escrow,
+                collateral_mint,
+                vault_collateral_escrow,
+                &auction.to_account_info(),
+                seeds,
+                bond,
+                COLLATERAL_TOKEN_DECIMALS,
+            )?;
+            vault.collateral_amount = vault
+                .collateral_amount
+                .checked_add(bond)
+                .ok_or(WrapSynthError::MathOverflow)?;
+        }
     }
 
     auction.active = false;
@@ -408,6 +452,7 @@ pub fn repay_debt(ctx: Context<RepayDebt>, wsxmr_amount: u64) -> Result<()> {
                     .unwrap()
                     .to_account_info(),
                 &ctx.accounts.collateral_token_program.as_ref().unwrap(),
+                ctx.accounts.kicker_collateral_ata.as_ref(),
             )?;
         }
     }
@@ -570,7 +615,7 @@ pub struct CreateVault<'info> {
     pub lp: Signer<'info>,
     #[account(init, payer = lp, space = Vault::LEN, seeds = [VAULT_SEED, lp.key().as_ref()], bump)]
     pub vault: Box<Account<'info, Vault>>,
-    #[account(seeds = [GLOBAL_STATE_SEED], bump)]
+    #[account(mut, seeds = [GLOBAL_STATE_SEED], bump)]
     pub global_state: AccountLoader<'info, GlobalState>,
     pub collateral_mint: Box<Account<'info, CollateralMint>>,
     #[account(
@@ -609,6 +654,10 @@ pub struct DepositCollateral<'info> {
     /// CHECK: optional auction bond token account — validated by seeds and by token constraints when passed
     #[account(mut, seeds = [AUCTION_BOND_SEED, vault.key().as_ref()], bump)]
     pub bond_escrow: Option<AccountInfo<'info>>,
+    /// CHECK: optional kicker collateral ATA — owner/mint validated in-handler;
+    /// when passed on a grace cure the bond is refunded to the kicker (M5).
+    #[account(mut)]
+    pub kicker_collateral_ata: Option<AccountInfo<'info>>,
     pub collateral_token_program: Program<'info, Token>,
 }
 
@@ -652,6 +701,10 @@ pub struct RepayDebt<'info> {
     /// CHECK: optional bond token escrow validated by seeds when passed
     #[account(mut, seeds = [AUCTION_BOND_SEED, vault.key().as_ref()], bump)]
     pub bond_escrow: Option<AccountInfo<'info>>,
+    /// CHECK: optional kicker collateral ATA — owner/mint validated in-handler;
+    /// when passed on a grace cure the bond is refunded to the kicker (M5).
+    #[account(mut)]
+    pub kicker_collateral_ata: Option<AccountInfo<'info>>,
     /// CHECK: optional vault collateral token account validated by seeds when passed
     #[account(mut, seeds = [VAULT_COLLATERAL_SEED, vault.key().as_ref()], bump)]
     pub vault_collateral_escrow: Option<AccountInfo<'info>>,

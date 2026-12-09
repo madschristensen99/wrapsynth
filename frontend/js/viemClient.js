@@ -1,7 +1,7 @@
 // Viem client setup for EVM interactions
 // Uses createPublicClient and createWalletClient as required
 
-import { createPublicClient, createWalletClient, custom, http, fallback, parseAbi, defineChain } from 'https://esm.sh/viem@2.7.0';
+import { createPublicClient, createWalletClient, custom, http, fallback, parseAbi, defineChain } from './vendor/viem.js';
 import { CHAINS, CONTRACTS, ABIS, RAW_ABIS, getActiveChain, getActiveChainKey } from './config.js?v=3.74';
 
 // viem chain definitions, built lazily from the CHAINS registry so every
@@ -393,7 +393,7 @@ async function waitMinedOrThrow(hash, label) {
 
 export async function writeHub(functionName, args = [], value = 0n, gas = undefined) {
     const account = await ensureAuthorizedAccount();
-    const { encodeFunctionData } = await import('https://esm.sh/viem@2.7.0');
+    const { encodeFunctionData } = await import('./vendor/viem.js');
 
     const data = encodeFunctionData({
         abi: parsedABIs.hub,
@@ -473,7 +473,7 @@ export async function writeHubUnsafe(functionName, args = [], value = 0n, gas = 
     const client = getWalletClient();
     const account = getUserAddress();
 
-    const { encodeFunctionData } = await import('https://esm.sh/viem@2.7.0');
+    const { encodeFunctionData } = await import('./vendor/viem.js');
 
     const data = encodeFunctionData({
         abi: parsedABIs.hub,
@@ -558,7 +558,7 @@ export async function writeWsxmrUnsafe(functionName, args = [], gas = 200000n) {
     const client = getWalletClient();
     const account = getUserAddress();
 
-    const { encodeFunctionData } = await import('https://esm.sh/viem@2.7.0');
+    const { encodeFunctionData } = await import('./vendor/viem.js');
 
     const data = encodeFunctionData({
         abi: parsedABIs.wsxmr,

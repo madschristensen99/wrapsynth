@@ -185,6 +185,7 @@ async function phaseSetup() {
   const v0 = await program.account.vault.fetch(vault);
   if (BigInt(v0.collateralAmount.toString()) < 20n * COLLATERAL_UNIT) {
     await rpc("deposit_collateral", program.methods.depositCollateral(new BN((20n * COLLATERAL_UNIT).toString())).accounts({
+      kickerCollateralAta: null,
       lp: lp.publicKey, vault, globalState, marketPool, collateralMint,
       lpCollateralAta: collAta(lp.publicKey), vaultCollateralEscrow: vaultEscrowOf(vault),
       auction: null, bondEscrow: null, collateralTokenProgram: TOKEN_PROGRAM_ID,
@@ -207,7 +208,7 @@ async function phaseMint() {
   const id = mintRequestId(user.publicKey, vault, xmrAmount, sec.commitment, n);
   const req = L.findPda([L.MINT_REQUEST_SEED, id]);
   await rpc("mint_initiate", program.methods.initiateMint(
-    new BN(xmrAmount.toString()), Array.from(sec.commitment), Array.from(sec.pubKey), Array.from(id)
+    new BN(xmrAmount.toString()), Array.from(sec.commitment), Array.from(sec.pubKey), Array.from(id), 1000, new BN('18446744073709551615')
   ).accounts({
     initiator: user.publicKey, recipient: user.publicKey, vault, globalState, marketPool,
     mintRequest: req, griefingEscrow: L.findPda([L.SOL_ESCROW_SEED]),
@@ -239,7 +240,7 @@ async function phaseMint() {
   const id2 = mintRequestId(user.publicKey, vault, xmrSmall, sec2.commitment, n2);
   const req2 = L.findPda([L.MINT_REQUEST_SEED, id2]);
   await rpc("abandon_mint_initiate", program.methods.initiateMint(
-    new BN(xmrSmall.toString()), Array.from(sec2.commitment), Array.from(sec2.pubKey), Array.from(id2)
+    new BN(xmrSmall.toString()), Array.from(sec2.commitment), Array.from(sec2.pubKey), Array.from(id2), 1000, new BN('18446744073709551615')
   ).accounts({
     initiator: user.publicKey, recipient: user.publicKey, vault, globalState, marketPool,
     mintRequest: req2, griefingEscrow: L.findPda([L.SOL_ESCROW_SEED]),

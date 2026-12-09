@@ -182,7 +182,8 @@ $('mintBtn').onclick = async () => {
   try {
     await walletTx(program.methods.initiateMint(
       new BN(xmrAmt.toString()), Array.from(secret.commitment),
-      Array.from(secret.pubKey), Array.from(id)
+      Array.from(secret.pubKey), Array.from(id),
+      Number(myVault.account.mintFeeBps), new BN(myVault.account.mintGriefingDeposit.toString())
     ).accounts({
       initiator: wallet.publicKey, recipient: wallet.publicKey,
       vault: vpda, globalState: cfg.globalState, marketPool: cfg.marketPool, mintRequest: pda,
@@ -260,9 +261,11 @@ $('burnBtn').onclick = async () => {
   try {
     await walletTx(program.methods.requestBurn(
       new BN(wsxmrAmt.toString()), Array.from(secret.commitment),
-      Array.from(secret.pubKey), Array.from(secret.pubKey), Array.from(id)
+      Array.from(secret.pubKey), Array.from(secret.pubKey), Array.from(id),
+      Number(myVault.account.burnRewardBps)
     ).accounts({
       user: wallet.publicKey, vault: vpda, globalState: cfg.globalState, marketPool: cfg.marketPool, burnRequest: pda,
+      userPendingReturns: pendingReturns(wallet.publicKey),
       wsxmrMint: cfg.wsxmrMint, userWsxmrAta: userAta,
       tokenProgram: TOKEN_2022_PROGRAM_ID,
       systemProgram: SystemProgram.programId,
@@ -278,9 +281,11 @@ $('burnBtn').onclick = async () => {
     try {
       await walletTx(program.methods.requestBurn(
         new BN(wsxmrAmt.toString()), Array.from(secret.commitment),
-        Array.from(secret.pubKey), Array.from(secret.pubKey), Array.from(id2)
+        Array.from(secret.pubKey), Array.from(secret.pubKey), Array.from(id2),
+        Number(myVault.account.burnRewardBps)
       ).accounts({
         user: wallet.publicKey, vault: vpda, globalState: cfg.globalState, marketPool: cfg.marketPool, burnRequest: pda2,
+        userPendingReturns: pendingReturns(wallet.publicKey),
         wsxmrMint: cfg.wsxmrMint, userWsxmrAta: userAta,
         tokenProgram: TOKEN_2022_PROGRAM_ID,
         systemProgram: SystemProgram.programId,

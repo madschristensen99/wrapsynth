@@ -18,7 +18,7 @@ import {
     listVaults, pdas, accounts, secrets, wsol,
     accruePoolLocal, sampleWindowTwap, deployedBackingTwap,
 } from './sdk.js?v=12';
-import { computeDepositAddress, computeBurnAddress } from '../moneroCrypto.js?v=3.74';
+import { computeDepositAddress, computeBurnAddress, validateMintLpKeyBinding } from '../moneroCrypto.js?v=3.74';
 import {
     initUI, showResumeBanner, hideResumeBanner,
     showMintComplete as showSharedMintComplete,
@@ -1310,7 +1310,9 @@ async function doMint() {
     try {
         await walletTx(program.methods.initiateMint(
             new BN(xmrAmt.toString()), Array.from(secret.commitment),
-            Array.from(secret.pubKey), Array.from(id)
+            Array.from(secret.pubKey), Array.from(id),
+            Number(myVault.account.mintFeeBps),
+            new BN(myVault.account.mintGriefingDeposit.toString())
         ).accounts({
             initiator: wallet.publicKey, recipient: wallet.publicKey,
             vault: vpda, globalState: cfg.globalState, marketPool: cfg.marketPool, mintRequest: pda,
@@ -1335,7 +1337,25 @@ async function doMint() {
     }
 
     log('mint initiated — LP server should pick it up shortly');
+    promptRecoveryBackup('mint', idHex);
     trackMint(idHex);
+}
+
+
+// L4: secrets live in plaintext localStorage and vanish if site data is cleared.
+// Right after initiation — the moment the secret becomes load-bearing — prompt
+// the user to save the encrypted recovery export. Runs once per request.
+function promptRecoveryBackup(kind, idHex) {
+    try {
+        const flag = 'sol-backup-prompted-' + idHex;
+        if (localStorage.getItem(flag)) return;
+        localStorage.setItem(flag, '1');
+        log(`${kind} secret is only stored in this browser — save the recovery export now (password-encrypted)`);
+        setTimeout(() => {
+            if (document.getElementById('sol-recovery-overlay')) return;
+            if (kind === 'mint') exportMintRecovery(); else exportBurnRecovery();
+        }, 1200);
+    } catch {}
 }
 
 function mintTerminal(status) {
@@ -1392,7 +1412,15 @@ async function trackMint(idHex) {
         }
         let addr = null;
         if (!isZero32(req.lpPublicSpendKey) && !isZero32(req.lpPublicViewKey)) {
-            try {
+            const keyBindingValid = validateMintLpKeyBinding(
+                bytesHex(req.lpPublicSpendKey),
+                bytesHex(req.lpPublicViewKey),
+                bytesHex(req.lpCommitment)
+            );
+            if (!keyBindingValid) {
+                console.warn('[sol-mint] refusing LP keys: commitment/view-key binding mismatch');
+                log('LP key binding mismatch — do not send XMR to this mint');
+            } else try {
                 addr = await computeDepositAddress(
                     bytesHex(req.userPublicKey),
                     bytesHex(req.lpPublicSpendKey),
@@ -2138,9 +2166,11 @@ async function doBurnInner() {
         const pda = pdas.burnRequestPda(id, program.programId);
         await walletTx(program.methods.requestBurn(
             new BN(wsxmrAmt.toString()), Array.from(secret.commitment),
-            Array.from(secret.pubKey), Array.from(secret.pubKey), Array.from(id)
+            Array.from(secret.pubKey), Array.from(secret.pubKey), Array.from(id),
+            Number(myVault.account.burnRewardBps)
         ).accounts({
             user: wallet.publicKey, vault: vpda, globalState: cfg.globalState, marketPool: cfg.marketPool, burnRequest: pda,
+            userPendingReturns: pendingReturns(wallet.publicKey),
             wsxmrMint: cfg.wsxmrMint, userWsxmrAta: userAta,
             tokenProgram: TOKEN_2022_PROGRAM_ID,
             systemProgram: SystemProgram.programId,
@@ -2173,6 +2203,7 @@ async function doBurnInner() {
         state: 'lp-propose', wsxmrAtomic: Number(wsxmrAmt), message: 'Waiting for LP proposal…',
     });
     log('burn requested — waiting for LP proposal');
+    promptRecoveryBackup('burn', idHex);
     trackBurn(idHex);
 }
 
@@ -2843,7 +2874,6 @@ async function unwindColpPosition(entry) {
             marketCollateralVault: marketKey('collateralVault'),
             marketWsxmrVault: marketKey('wsxmrVault'),
             userCollateralAta,
-            lpWsxmrAta,
             userWsxmrAta,
             collateralTokenProgram: TOKEN_PROGRAM_ID,
             tokenProgram: TOKEN_2022_PROGRAM_ID,
@@ -3050,6 +3080,7 @@ $('sol-lp-deposit-btn')?.addEventListener('click', async () => {
             ? wsol.wrapSolInstructions(wallet.publicKey, raw, cfg.collateralMint, existingWsol)
             : [wsol.ensureCollateralAtaInstruction(wallet.publicKey, wallet.publicKey, cfg.collateralMint)];
         await walletTx(program.methods.depositCollateral(new BN(raw.toString())).accounts({
+            kickerCollateralAta: null,
             lp: wallet.publicKey,
             vault: own.publicKey,
             globalState: cfg.globalState,

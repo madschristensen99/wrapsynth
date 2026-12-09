@@ -113,6 +113,7 @@ async function main() {
         await send(new Transaction().add(...L.wrapFundingIxs(admin.publicKey, lp.publicKey, topup - bal)), [admin]);
       }
       await rpc(`deposit_${idx}`, program.methods.depositCollateral(new BN(topup.toString())).accounts({
+        kickerCollateralAta: null,
         lp: lp.publicKey, vault, globalState, marketPool, collateralMint,
         lpCollateralAta: ata, vaultCollateralEscrow: vaultEscrow,
         auction: null, bondEscrow: null, collateralTokenProgram: TOKEN_PROGRAM_ID,
