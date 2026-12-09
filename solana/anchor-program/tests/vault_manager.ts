@@ -2304,6 +2304,200 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
     );
   });
 
+  it("N1/N2/M5 regression: static-path kick, atomic redemption, cure refund", async function () {
+    this.timeout(120000);
+    // The endogenous cascade above is not needed for liquidation-path coverage:
+    // with the oracle inactive a vault is judged at its own declared threshold,
+    // so raising the threshold makes it objectively undercovered and kickable.
+    const v0 = await program.account.vault.fetch(vault);
+    const debt0 = BigInt(v0.normalizedDebt.toString());
+    if (debt0 === 0n) {
+      console.log("    skipping: vault has no debt");
+      return;
+    }
+    const originalThreshold = BigInt(v0.thresholdLamportsPerWsxmr.toString());
+    const backing = BigInt(v0.collateralAmount.toString()) + BigInt(v0.deployedCollateral.toString());
+    // Threshold just above 2x the backing/debt ratio: objectively undercovered,
+    // but small enough that a 0.01 wsXMR redemption stays inside free collateral.
+    const ratio = (backing * 1_000_000_000n) / (debt0 * 100n); // lamports per 0.01 wsXMR unit scale — see below
+    // Simpler: required = debt * threshold / 1e8. Pick threshold = 3 * backing * 1e8 / debt (larger than max? clamp).
+    let t1 = (3n * backing * 100_000_000n) / debt0;
+    const maxT = 1_000_000_000_000_000n;
+    if (t1 > maxT) t1 = maxT;
+    if (t1 < 12_000_000_000n) t1 = 12_000_000_000n * 2n;
+    await rpcWithCu(
+      program.methods.setThreshold(new BN(t1.toString())).accounts({ lp: lp.publicKey, vault }),
+      [lp]
+    );
+
+    // Kick with the static (oracle-inactive) coverage path.
+    const aucPda = auctionOf(vault);
+    await rpcWithCu(
+      program.methods.kick().accounts({
+        kicker: keeper.publicKey,
+        vault,
+        auction: aucPda,
+        collateralMint,
+        kickerCollateralAta: keeperCollAta,
+        kickerPendingReturns: pendingOf(keeper.publicKey),
+        bondEscrow: bondOf(vault),
+        globalState,
+        marketPool,
+        collateralTokenProgram: TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      }),
+      [keeper]
+    );
+    const aucBond = BigInt((await program.account.auction.fetch(aucPda)).bond.toString());
+    assert.isAbove(Number(aucBond), 0, "kick must escrow a bond");
+
+    // N1: interactive burn flow is closed while the kick is active.
+    {
+      const sec = makeSecret();
+      const amount = 1_000_000n;
+      const nonce =
+        BigInt((await program.account.globalState.fetch(globalState)).requestNonce.toString()) + 1n;
+      const id = burnRequestId(user.publicKey, vault, amount, nonce);
+      const [burnReq] = findPda([BURN_REQUEST_SEED, id], programId);
+      await expectReject(
+        program.methods
+          .requestBurn(
+            new BN(amount.toString()),
+            Array.from(sec.commitment),
+            Array.from(sec.pubKey),
+            Array.from(sec.pubKey),
+            Array.from(id),
+            0
+          )
+          .accounts({
+            user: user.publicKey,
+            vault,
+            globalState,
+            marketPool,
+            burnRequest: burnReq,
+            userPendingReturns: pendingOf(user.publicKey),
+            wsxmrMint,
+            userWsxmrAta,
+            tokenProgram: TOKEN_2022_PROGRAM_ID,
+            systemProgram: SystemProgram.programId,
+          })
+          .signers([user])
+          .rpc(),
+        "KickActive"
+      );
+    }
+
+    // N2: atomic par redemption — one transaction, nothing in flight.
+    const amount = 500_000n; // 0.005 wsXMR — small enough to stay inside free collateral
+    const vBefore = await program.account.vault.fetch(vault);
+    const collBefore = (await getAccount(conn, userCollAta)).amount;
+    await rpcWithCu(
+      program.methods.redeemPar(new BN(amount.toString())).accounts({
+        user: user.publicKey,
+        vault,
+        globalState,
+        marketPool,
+        auction: aucPda,
+        wsxmrMint,
+        userWsxmrAta,
+        collateralMint,
+        vaultCollateralEscrow: vaultEscrow,
+        userCollateralAta: userCollAta,
+        collateralTokenProgram: TOKEN_PROGRAM_ID,
+        tokenProgram: TOKEN_2022_PROGRAM_ID,
+      }),
+      [user]
+    );
+    const vAfter = await program.account.vault.fetch(vault);
+    const collAfter = (await getAccount(conn, userCollAta)).amount;
+    const payout = collAfter - collBefore;
+    assert.isTrue(payout > 0n, "redemption must pay collateral atomically");
+    assert.isTrue(
+      BigInt(vBefore.normalizedDebt.toString()) > BigInt(vAfter.normalizedDebt.toString()),
+      "redemption must reduce debt atomically"
+    );
+    assert.equal(
+      (BigInt(vBefore.collateralAmount.toString()) - BigInt(vAfter.collateralAmount.toString())).toString(),
+      payout.toString(),
+      "vault collateral decrease must match the redemption payout exactly"
+    );
+    assert.equal(
+      vAfter.activeBurnCount.toString(),
+      vBefore.activeBurnCount.toString(),
+      "redemption must leave nothing in flight"
+    );
+
+    // M5: a covering deposit during grace executes the cure — and the LP cannot
+    // starve the kicker's bond refund by omitting the refund accounts (the
+    // transaction must fail); with the accounts passed, the refund lands in the
+    // kicker's PendingReturns unconditionally.
+    const vPreCure = await program.account.vault.fetch(vault);
+    const backingNow = BigInt(vPreCure.collateralAmount.toString());
+    const debtNow = BigInt(vPreCure.normalizedDebt.toString());
+    // required = debt * t1 / 1e8 at the inflated threshold; deposit 1.5x the deficit.
+    const required = (debtNow * t1) / 100_000_000n;
+    const deficit = required > backingNow ? required - backingNow : 0n;
+    const depositAmt = deficit + deficit / 2n + 1_000_000_000n;
+    const cureAccounts = {
+      lp: lp.publicKey,
+      vault,
+      globalState,
+      marketPool,
+      collateralMint,
+      lpCollateralAta: lpCollAta,
+      vaultCollateralEscrow: vaultEscrow,
+      auction: aucPda,
+      bondEscrow: bondOf(vault),
+      collateralTokenProgram: TOKEN_PROGRAM_ID,
+    };
+    await mintTo(
+      conn,
+      admin,
+      collateralMint,
+      lpCollAta,
+      admin,
+      depositAmt + 1_000_000_000n,
+      [],
+      undefined,
+      TOKEN_PROGRAM_ID
+    );
+    await expectReject(
+      program.methods
+        .depositCollateral(new BN(depositAmt.toString()))
+        .accounts({
+          ...cureAccounts,
+          kickerPendingReturns: null,
+          programCollateralPool: null,
+        })
+        .signers([lp])
+        .rpc(),
+      "InvalidValue"
+    );
+    const prBefore = await program.account.pendingReturns.fetch(pendingOf(keeper.publicKey));
+    await rpcWithCu(
+      program.methods.depositCollateral(new BN(depositAmt.toString())).accounts({
+        ...cureAccounts,
+        kickerPendingReturns: pendingOf(keeper.publicKey),
+        programCollateralPool: programCollateralVault,
+      }),
+      [lp]
+    );
+    await rpcWithCu(
+      program.methods.setThreshold(new BN(originalThreshold.toString())).accounts({ lp: lp.publicKey, vault }),
+      [lp]
+    );
+    const vCured = await program.account.vault.fetch(vault);
+    assert.isFalse(vCured.kickActive, "covering deposit must cancel the kick");
+    const prAfter = await program.account.pendingReturns.fetch(pendingOf(keeper.publicKey));
+    assert.equal(
+      (BigInt(prAfter.collateralAmount.toString()) - BigInt(prBefore.collateralAmount.toString())).toString(),
+      aucBond.toString(),
+      "cure must refund the full bond into the kicker's PendingReturns"
+    );
+    const poolBal = (await getAccount(conn, programCollateralVault)).amount;
+    assert.isTrue(poolBal >= aucBond, "refund must be backed by the program collateral pool");
+  });
+
   it("activates endogenous risk, rejects undercollateralized mint and healthy kick", async function () {
     this.timeout(90000);
     // Positive admission control: vault3 is funded above the active 750
