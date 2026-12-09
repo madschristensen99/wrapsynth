@@ -6,6 +6,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { Keypair, PublicKey } from '@solana/web3.js';
 import { solEscrowPda } from './pdas.js';
+import { isNativeWsol } from './wsol.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const SOLANA_ROOT = path.join(__dirname, '..');
@@ -34,6 +35,7 @@ export function loadConfig(configPath = process.env.DEVNET_CONFIG || DEFAULT_CON
     globalState: new PublicKey(cfg.globalState),
     wsxmrMint: new PublicKey(cfg.wsxmrMint),
     collateralMint: new PublicKey(cfg.collateralMint),
+    collateralDecimals: Number(cfg.collateralDecimals ?? (isNativeWsol(cfg.collateralMint) ? 9 : 6)),
     collateralEscrow: new PublicKey(cfg.programCollateralVault ?? cfg.collateralEscrow ?? cfg.programCollateralAta),
     programCollateralVault: new PublicKey(cfg.programCollateralVault ?? cfg.collateralEscrow ?? cfg.programCollateralAta),
     programCollateralAta: new PublicKey(cfg.programCollateralVault ?? cfg.collateralEscrow ?? cfg.programCollateralAta),

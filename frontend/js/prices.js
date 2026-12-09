@@ -20,6 +20,7 @@ const DEFAULT_PROXIES = {
     sDAI: { yahoo: null, coingecko: 'dai' },
     DAI: { yahoo: null, coingecko: 'dai' },
     USDC: { fixedUsd: 1 },
+    SOL: { yahoo: 'SOL-USD', coingecko: 'solana' },
 };
 const XMR_PROXIES = { yahoo: 'XMR-USD', coingecko: 'monero' };
 

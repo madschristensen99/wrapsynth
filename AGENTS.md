@@ -73,9 +73,20 @@ node scripts/devnet-smoke.js
 The smoke uses the dedicated unserved control LP `devnet/smoke-control-lp.json`; do not point its manual mint/burn handshakes at the canonical VPS-served vault or the daemon will race them. Do not run it during the liquidation rehearsal pump/hold because it may use a small market-aligning swap before co-LP fulfillment.
 
 ## Mainnet-beta deployment tooling (added 2026-12-07)
-- `solana/anchor-program/scripts/mainnet-setup.js` — one-time mainnet provisioning: verifies native USDC, runs `initialize` (pre-funds the sol_escrow rent floor), `initialize_market`, bootstrap caps; writes `mainnet/mainnet-config.json`. Requires explicit env for all security parameters (no silent defaults).
+- `solana/anchor-program/scripts/mainnet-setup.js` — one-time mainnet provisioning: verifies canonical WSOL (NATIVE_MINT, 9 decimals, no freeze authority), runs `initialize` (pre-funds the sol_escrow rent floor), `initialize_market`, bootstrap caps; writes `mainnet/mainnet-config.json`. Requires explicit env for all security parameters (no silent defaults).
 - `solana/anchor-program/scripts/sync-frontend-config.js [devnet|mainnet]` — copies the cluster config into the browser bundle inputs, writes `frontend/deployment.solana.json` with enrichment fields, preserves operator-tuned rpc/gpaRpc, and rebuilds the sdk bundle.
 - `set_market_floors` is the authority-gated ratchet for oracle security floors (min_liquidity/min_depth_value) — floors can only ever be raised, never lowered, so the multisig cannot weaken oracle security.
 - The liquidator (`lp-server/scripts/liquidator.js`) permissionlessly unwinds co-LP positions, resolves in-flight burns, and opens auctions during OPEN_DELAY/ACTIVE — kicked vaults cannot stall waiting for a counterparty.
 - `lp-server/scripts/arbiter.js` is a deprecated shim delegating to `pegBot.js` (the canonical arb defender). Runbook references to "arbiter" mean the peg keeper.
 - The LP server refuses to start against a mainnet-beta cluster config when `SKIP_DEPOSIT_VERIFICATION` is set or Monero wallet-rpc/lp-address env is missing.
+
+## sBPF deployment facts (learned 2026-12-08)
+- Devnet now REJECTS new sBPFv0/v1/v2 program deployments chain-side ("Detected sbpf_version required by the executable which are not enabled") — only sBPFv3 deploys. Already-deployed v3 programs keep executing.
+- solana-cli 2.2.7 cannot deploy v3: it client-side rejects v3 ELFs instantly, and cargo-build-sbf 2.2.7 v3 output fails CLI 4.x pre-flight ("invalid file header"). Build AND deploy with the newer toolchain.
+- Agave 4.4.2 is installed at `~/agave-4.4.2/solana-release/bin/` (2.2.7 in ~/.local/share/solana remains the default for localnet tests). Deploy with:
+  `PATH="$HOME/agave-4.4.2/solana-release/bin:$PATH" cargo-build-sbf --manifest-path programs/wrapsynth-vault-manager/Cargo.toml --arch v3` then `~/agave-4.4.2/solana-release/bin/solana program deploy ...`
+- cargo-build-sbf caching ignores `--arch`: touch the crate lib.rs before rebuilding for a different arch or you get a stale artifact.
+- Deploy peak funding is ~2x program rent: the buffer locks ~3.3 SOL during the write and finalization fronts program-data rent again before the buffer lamports are reclaimed. Keep ~7+ SOL in the deployer for a 1.3MB binary.
+- `solana program show --buffers` lists stranded buffers; recover with `solana program close <buffer>`.
+- The devnet RPC faucet is shut down cluster-wide: `requestAirdrop` returns 410 "The RPC faucet is closed on this cluster". `solana airdrop` can never succeed on devnet anymore — use the web faucet (faucet.solana.com, ~5 SOL/day per IP) or transfer from existing funded accounts.
+- `solana/anchor-program/scripts/devnet-seed.js` is the minimal first-seed for a FRESH deployment: it mints wsXMR (LP self-mint handshake), direct-opens the first pool position (required — `fulfill_co_lp` rejects an empty pool), then opens the large user-requested position that carries depth floor + external oracle credit. Run it before `devnet-oracle-bootstrap.js`. Default sizing needs ~8 SOL in the admin wallet (12 SOL/wsXMR backing floor dominates).

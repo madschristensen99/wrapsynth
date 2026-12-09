@@ -188,40 +188,6 @@ pub fn deposit_collateral(ctx: Context<DepositCollateral>, amount: u64) -> Resul
     Ok(())
 }
 
-/// Shared GRACE-cancel. If the vault has an active auction still in GRACE,
-/// cancel it and transfer the kicker's collateral bond into vault equity.
-pub fn cancel_kick_in_grace<'info>(
-    vault: &mut Vault,
-    auction: Option<&mut Box<Account<'info, Auction>>>,
-    bond_escrow: Option<&AccountInfo<'info>>,
-    collateral_mint: &AccountInfo<'info>,
-    vault_collateral_escrow: &AccountInfo<'info>,
-    collateral_token_program: &Program<'info, Token>,
-) -> Result<()> {
-    if !vault.kick_active {
-        return Ok(());
-    }
-    let auction = match auction {
-        Some(a) => a,
-        None => return Ok(()),
-    };
-    require!(
-        auction.vault == vault_key_for(vault),
-        WrapSynthError::InvalidValue
-    );
-    if !auction.active || kick_phase(auction) != KickPhase::Grace {
-        return Ok(());
-    }
-    cancel_kick_bond_to_lp(
-        vault,
-        auction,
-        bond_escrow,
-        collateral_mint,
-        vault_collateral_escrow,
-        collateral_token_program,
-    )
-}
-
 /// Phase-agnostic kick cancellation; callers enforce phase rules. The auction
 /// PDA is the bond token account authority and signs the transfer.
 pub fn cancel_kick_bond_to_lp<'info>(

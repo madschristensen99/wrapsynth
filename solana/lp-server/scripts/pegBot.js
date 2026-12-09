@@ -19,7 +19,7 @@
 //   PEG_SLIPPAGE_BPS                 default 25
 //   PEG_MIN_SOL                      default 0.01
 //   PEG_REFERENCE_XMR_USD            optional fixed reference for tests/devnet
-//   PEG_COLLATERAL_USD               default 1 (USDC-like collateral)
+//   PEG_COLLATERAL_USD               optional fixed collateral USD price (auto-fetched for WSOL, 1 for stablecoins)
 //   PEG_DRY_RUN                      default 1; set 0 to send swaps
 
 import {
@@ -30,7 +30,7 @@ import {
 } from '@solana/spl-token';
 import { ComputeBudgetProgram } from '@solana/web3.js';
 import BN from 'bn.js';
-import { WrapSynthClient } from '../../client/client.js';
+import { WrapSynthClient, wsol } from '../../client/client.js';
 
 const INTERVAL_MS = Number(process.env.PEG_INTERVAL_MS || 15_000);
 const DRIFT_BPS = BigInt(process.env.PEG_DRIFT_BPS || 30);
@@ -146,6 +146,55 @@ async function referenceXmrUsd() {
   return null;
 }
 
+async function krakenSolPrice() {
+  const res = await fetch('https://api.kraken.com/0/public/Ticker?pair=SOLUSD', {
+    signal: AbortSignal.timeout(8000),
+  });
+  const j = await res.json();
+  const k = Object.keys(j.result || {})[0];
+  const price = k ? Number(j.result[k].c[0]) : 0;
+  if (!price) throw new Error('no Kraken SOL-USD price');
+  return price;
+}
+
+async function yahooSolPrice() {
+  const res = await fetch('https://query1.finance.yahoo.com/v8/finance/chart/SOL-USD?interval=1d&range=1d', {
+    signal: AbortSignal.timeout(8000),
+    headers: { 'User-Agent': 'Mozilla/5.0' },
+  });
+  const price = (await res.json())?.chart?.result?.[0]?.meta?.regularMarketPrice;
+  if (!price) throw new Error('no Yahoo SOL-USD price');
+  return Number(price);
+}
+
+async function coingeckoSolPrice() {
+  const res = await fetch('https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd', {
+    signal: AbortSignal.timeout(8000),
+  });
+  const price = (await res.json())?.solana?.usd;
+  if (!price) throw new Error('no CoinGecko solana price');
+  return Number(price);
+}
+
+let solRefCache = null;
+let solRefAt = 0;
+async function referenceCollateralUsd() {
+  if (process.env.PEG_COLLATERAL_USD) return { price: Number(process.env.PEG_COLLATERAL_USD), src: 'env' };
+  if (!c.isNativeWsol) return { price: 1, src: 'fixed-1' };
+  if (solRefCache && Date.now() - solRefAt < 45_000) return solRefCache;
+  for (const [src, fn] of [['kraken', krakenSolPrice], ['yahoo', yahooSolPrice], ['coingecko', coingeckoSolPrice]]) {
+    try {
+      const price = await fn();
+      if (price > 0) {
+        solRefCache = { price, src };
+        solRefAt = Date.now();
+        return solRefCache;
+      }
+    } catch {}
+  }
+  return null;
+}
+
 async function tokenBalance(ata, tokenProgram) {
   try {
     return BigInt((await getAccount(c.conn, ata, undefined, tokenProgram)).amount.toString());
@@ -174,16 +223,19 @@ async function tick() {
       return;
     }
 
-    const collateralUsd = Number(process.env.PEG_COLLATERAL_USD || 1);
-    if (!(collateralUsd > 0)) throw new Error('PEG_COLLATERAL_USD must be positive');
-    // collateral is 6-decimal and wsXMR price units are collateral-base per 1e8 wsXMR.
-    const target = BigInt(Math.round((ref.price / collateralUsd) * 1e6));
+    const collRef = await referenceCollateralUsd();
+    if (!collRef || !(collRef.price > 0)) {
+      console.log('[peg-sol] no collateral reference price — skipping');
+      return;
+    }
+    const collateralScale = 10 ** c.collateralDecimals;
+    const target = BigInt(Math.round((ref.price / collRef.price) * collateralScale));
     const spot = spotPrice(collateralReserve, wsxmrReserve);
     const diff = spot > target ? spot - target : target - spot;
     const drift = diff * BPS / target;
     if (drift < DRIFT_BPS) {
       if (ticks === 1 || ticks % HEARTBEAT_TICKS === 0) {
-        console.log(`[peg-sol] ok — drift ${drift}bps (<${DRIFT_BPS}) | XMR $${ref.price.toFixed(2)} (${ref.src}) | spot ${spot} target ${target}`);
+        console.log(`[peg-sol] ok — drift ${drift}bps (<${DRIFT_BPS}) | XMR $${ref.price.toFixed(2)} (${ref.src}) | coll $${collRef.price.toFixed(2)} (${collRef.src}) | spot ${spot} target ${target}`);
       }
       return;
     }
@@ -198,12 +250,14 @@ async function tick() {
     const collateralIn = spot < target;
     const collateralAta = getAssociatedTokenAddressSync(c.collateralMint, keeper.publicKey, true, TOKEN_PROGRAM_ID);
     const wsxmrAta = getAssociatedTokenAddressSync(c.wsxmrMint, keeper.publicKey, true, TOKEN_2022_PROGRAM_ID);
-    const inputAta = collateralIn ? collateralAta : wsxmrAta;
-    const inputProgram = collateralIn ? TOKEN_PROGRAM_ID : TOKEN_2022_PROGRAM_ID;
-    const balance = await tokenBalance(inputAta, inputProgram);
+    const existingWsol = await tokenBalance(collateralAta, TOKEN_PROGRAM_ID);
+    const spendableNativeSol = c.isNativeWsol && sol > MIN_SOL ? sol - MIN_SOL : 0n;
+    const balance = collateralIn
+      ? (c.isNativeWsol ? existingWsol + spendableNativeSol : existingWsol)
+      : await tokenBalance(wsxmrAta, TOKEN_2022_PROGRAM_ID);
     const maxIn = balance * MAX_TRADE_PCT / 100n;
     const amountIn = inputTowardTarget(collateralIn, maxIn, collateralReserve, wsxmrReserve, target);
-    const symbol = collateralIn ? 'collateral' : 'wsXMR';
+    const symbol = collateralIn ? (c.isNativeWsol ? 'SOL' : 'collateral') : 'wsXMR';
     if (amountIn <= 0n) {
       console.log(`[peg-sol] drift ${drift}bps but no usable ${symbol} balance — skipping`);
       return;
@@ -217,8 +271,19 @@ async function tick() {
       return;
     }
     const minOut = expectedOut * (BPS - SLIPPAGE_BPS) / BPS;
-    console.log(`[peg-sol] drift ${drift}bps | XMR $${ref.price.toFixed(2)} (${ref.src}) | ${collateralIn ? 'buy wsXMR with collateral' : 'sell wsXMR'} amountIn=${amountIn} minOut=${minOut} spot=${spot} target=${target}${DRY_RUN ? ' | DRY RUN' : ''}`);
+    console.log(`[peg-sol] drift ${drift}bps | XMR $${ref.price.toFixed(2)} (${ref.src}) | ${collateralIn ? `buy wsXMR with ${symbol}` : 'sell wsXMR'} amountIn=${amountIn} minOut=${minOut} spot=${spot} target=${target}${DRY_RUN ? ' | DRY RUN' : ''}`);
     if (DRY_RUN) return;
+
+    const pre = [ComputeBudgetProgram.setComputeUnitLimit({ units: 400_000 })];
+    const post = [];
+    if (c.isNativeWsol) {
+      if (collateralIn) {
+        pre.push(...wsol.wrapSolInstructions(keeper.publicKey, amountIn, c.collateralMint, existingWsol));
+      } else {
+        pre.push(wsol.ensureCollateralAtaInstruction(keeper.publicKey, keeper.publicKey, c.collateralMint));
+        post.push(...wsol.unwrapSolInstructions(keeper.publicKey, c.collateralMint));
+      }
+    }
 
     const sig = await c.rpcIx(
       c.program.methods.swap(collateralIn, new BN(amountIn.toString()), new BN(minOut.toString())).accounts({
@@ -233,9 +298,7 @@ async function tick() {
         userWsxmrAta: wsxmrAta,
         collateralTokenProgram: TOKEN_PROGRAM_ID,
         tokenProgram: TOKEN_2022_PROGRAM_ID,
-      }).preInstructions([
-        ComputeBudgetProgram.setComputeUnitLimit({ units: 400_000 }),
-      ]),
+      }).preInstructions(pre).postInstructions(post),
       []
     );
     console.log(`[peg-sol] swap sent: ${sig}`);
@@ -244,7 +307,9 @@ async function tick() {
     // cannot defend the peg in both directions. Warn loudly when either side
     // falls below PEG_MIN_INVENTORY_PCT of the pool's matching reserve.
     const minPct = BigInt(process.env.PEG_MIN_INVENTORY_PCT || 20);
-    const collBal = await tokenBalance(collateralAta, TOKEN_PROGRAM_ID);
+    const postWsol = await tokenBalance(collateralAta, TOKEN_PROGRAM_ID);
+    const postNative = c.isNativeWsol ? BigInt(await c.conn.getBalance(keeper.publicKey)) : 0n;
+    const collBal = c.isNativeWsol ? postWsol + (postNative > MIN_SOL ? postNative - MIN_SOL : 0n) : postWsol;
     const wxBal = await tokenBalance(wsxmrAta, TOKEN_2022_PROGRAM_ID);
     if (collateralReserve > 0n && collBal * 100n < collateralReserve * minPct) {
       console.log(`[peg-sol] WARNING: collateral inventory ${collBal} < ${minPct}% of pool reserve ${collateralReserve} — cannot defend a low-wsXMR-price manipulation`);

@@ -586,7 +586,7 @@ pub fn backstop_vault(ctx: Context<BackstopVault>) -> Result<()> {
     let global_debt_index = ctx.accounts.global_state.load()?.global_debt_index;
     let old_debt = get_actual_debt(old.normalized_debt, global_debt_index);
     require!(old_debt > 0, WrapSynthError::InsufficientDebt);
-    let absorbed = old.collateral_amount;
+    let absorbed = old.collateral_amount.saturating_sub(old.locked_collateral);
 
     new.normalized_debt = new
         .normalized_debt
@@ -612,8 +612,7 @@ pub fn backstop_vault(ctx: Context<BackstopVault>) -> Result<()> {
     }
 
     old.normalized_debt = 0;
-    old.collateral_amount = 0;
-    old.locked_collateral = 0;
+    old.collateral_amount = old.collateral_amount.saturating_sub(absorbed);
     old.deployed_collateral = 0;
     old.liquidation_nonce = old
         .liquidation_nonce
@@ -697,25 +696,25 @@ fn resolve_kick_to_frozen_inline<'info>(
     Ok(())
 }
 
-fn current_x_bps(auction: &Auction) -> u64 {
-    let now = Clock::get().map(|c| c.unix_timestamp).unwrap_or(0);
+pub(crate) fn current_x_bps_at(auction: &Auction, now: i64) -> u64 {
     let start = auction.kick_time + KICK_GRACE_SECONDS + AUCTION_OPEN_DELAY_SECONDS;
     if now <= start {
-        return HAIRCUT_START_BPS;
+        return HAIRCUT_FLOOR_BPS;
     }
     let elapsed = now - start;
     if elapsed >= AUCTION_DURATION_SECONDS {
-        return HAIRCUT_FLOOR_BPS;
+        return HAIRCUT_START_BPS;
     }
     let span = HAIRCUT_START_BPS - HAIRCUT_FLOOR_BPS;
-    HAIRCUT_START_BPS - ((span as u128 * elapsed as u128) / AUCTION_DURATION_SECONDS as u128) as u64
+    HAIRCUT_FLOOR_BPS + ((span as u128 * elapsed as u128) / AUCTION_DURATION_SECONDS as u128) as u64
+}
+
+fn current_x_bps(auction: &Auction) -> u64 {
+    let now = Clock::get().map(|c| c.unix_timestamp).unwrap_or(0);
+    current_x_bps_at(auction, now)
 }
 
 // ─── Accounts ────────────────────────────────────────────────────────────────
-
-macro_rules! collateral_common {
-    () => {};
-}
 
 #[derive(Accounts)]
 pub struct Kick<'info> {

@@ -20,7 +20,6 @@ const {
   ASSOCIATED_TOKEN_PROGRAM_ID,
   createAssociatedTokenAccountInstruction,
   getAssociatedTokenAddressSync,
-  createMintToInstruction,
   getAccount,
 } = require("@solana/spl-token");
 const anchor = require("@coral-xyz/anchor");
@@ -38,7 +37,7 @@ const marketPool = L.findPda([L.MARKET_POOL_SEED]);
 const marketCollateralVault = L.findPda([L.MARKET_COLLATERAL_VAULT_SEED]);
 const marketWsxmrVault = L.findPda([L.MARKET_WSXMR_VAULT_SEED]);
 const colpRequestEscrow = L.findPda([L.CO_LP_REQUEST_ESCROW_SEED]);
-const COLLATERAL_UNIT = 1_000_000n;
+const COLLATERAL_UNIT = 1_000_000_000n; // 1 SOL in lamports (9-decimal WSOL)
 const WSXMR_UNIT = 100_000_000n;
 const CU = () => ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 });
 const send = L.sendAndConfirm;
@@ -86,10 +85,12 @@ async function ensureSol(kp, minLamports, fundLamports) {
     })), [admin]);
   }
 }
-async function mintCollateral(destination, amount) {
-  await send(new Transaction().add(createMintToInstruction(
-    collateralMint, destination, admin.publicKey, amount, [], TOKEN_PROGRAM_ID
-  )), [admin]);
+// WSOL has no mint authority: fund `owner`'s collateral ATA by wrapping admin
+// native SOL into it (create ATA idempotent + transfer + SyncNative).
+async function mintCollateral(owner, amount) {
+  await send(new Transaction().add(
+    ...L.wrapFundingIxs(admin.publicKey, owner, BigInt(amount))
+  ), [admin]);
 }
 
 async function ensureVault(lp, collateralToDeposit) {
@@ -107,18 +108,18 @@ async function ensureVault(lp, collateralToDeposit) {
     }), [lp], lp);
   }
   const v = await program.account.vault.fetch(vault);
-  if (BigInt(v.thresholdLamportsPerWsxmr.toString()) < 630_000_000n) {
-    await rpc(`set_bootstrap_threshold`, program.methods.setThreshold(new BN("630000000")).accounts({
+  if (BigInt(v.thresholdLamportsPerWsxmr.toString()) < 12_000_000_000n) {
+    await rpc(`set_bootstrap_threshold`, program.methods.setThreshold(new BN("12000000000")).accounts({
       lp: lp.publicKey,
       vault,
     }), [lp], lp);
   }
   const free = BigInt(v.collateralAmount.toString()) - BigInt(v.lockedCollateral.toString());
   if (free < collateralToDeposit) {
-    const need = collateralToDeposit - free + 5n * COLLATERAL_UNIT;
+    const need = collateralToDeposit - free + COLLATERAL_UNIT / 5n;
     const ata = collAta(lp.publicKey);
     const bal = BigInt((await getAccount(conn, ata, undefined, TOKEN_PROGRAM_ID)).amount.toString());
-    if (bal < need) await mintCollateral(ata, need - bal + 10n * COLLATERAL_UNIT);
+    if (bal < need) await mintCollateral(lp.publicKey, need - bal + COLLATERAL_UNIT / 2n);
     await rpc(`deposit_bootstrap_collateral`, program.methods.depositCollateral(new BN(need.toString())).accounts({
       lp: lp.publicKey,
       vault,
@@ -228,7 +229,7 @@ async function main() {
   // Ensure each vault has enough collateral for a large proportional position.
   const vaults = [];
   for (const lp of lps) {
-    vaults.push({ lp, ...(await ensureVault(lp, 90n * COLLATERAL_UNIT)) });
+    vaults.push({ lp, ...(await ensureVault(lp, 4n * COLLATERAL_UNIT)) });
   }
 
   let pool = await program.account.marketPool.fetch(marketPool);

@@ -5,14 +5,28 @@ This runbook tracks the week-long devnet operational test for the Tier-0-hardene
 
 ## Deployment under test
 
-- Program: `38jbcSgBENeQ9xV2oqVVPYue6wdgpTBprAhJ3oUjpczZ`
-- Deployed binary SHA256: `3a6ed4ca17c84e007be3b841b4852d7927e49dcfcb0ec97b4493f1c59214a1f5`
-- Upgrade transaction: `5q3KFju2esa6xkkenSRaQuxBMPq9MKZWCYQMbs5yprFfMpHfb1bhQVDgnSKbXQkmpUkFDAFerdcSVWCbdec9ThpG`
-- Global state: `A3zPwF85kEXrmwCGteF988i2vhh1xvfvvM5GyCbMdSsm`
-- wsXMR mint: `9uEWNvGjcj8ScdTkwtojXunLbFS2mXQuH2zYXPFreeQi`
-- Collateral mint: `AzbtcKwopNvTiSEzLtQ4HaHCoq8dW8oBQTb1vWsTxVNm`
-- Market pool: `96PXPSwFDuPH7qeHSEsopQfAugfkK2HdvtT4TSiEPYfx`
-- Canonical live/VPS LP vault: `BzhNG6MFgoDdEs7XezVVugruvhKSaze9MuNNChZ2yQGu`
+### Soak clock status (WSOL deployment)
+
+- **Oracle accumulation started 2026-12-09 ~01:45 UTC** — `devnet-seed.js` completed: pool seeded to 2.69 SOL collateral + 0.414 wsXMR at ~6.5 SOL/wsXMR across 10 vaults (1 backing/seed vault `DfhKdUvM7jcW6wpBtqkEXqX28tLRDsLDqGUzNbxJdj3n` carrying the 0.55 wsXMR mint debt + 9 debt-free distribution vaults). Floors at completion: depth 5.38 SOL (>5.0), shares 334M (>80M), external credit 47.6% (>5%). Evidence: `solana/anchor-program/devnet/devnet-seed-evidence.json`.
+- TWAP windows are [2h, 6h, 24h]; earliest oracle activation ~2026-12-10 01:45 UTC **if depth stays above the floor the whole time**. The soak week counts from sustained `oracle=active`.
+- **Do NOT fund the peg keeper wsXMR inventory yet.** The keeper correctly sees the ~13% pool-vs-market drift (seed ratio 6.5 vs market ~5.75) and wants to sell wsXMR into the pool — but correcting the price down shrinks total depth value proportionally to sqrt(price): full correction lands depth at ~5.06, within 1.2% of the floor, and any further market drop poisons the accumulation window. First ADD depth buffer (more positions, next faucet drip), then enable the keeper.
+- The concentration cap (one vault ≤ 50% of activation-floor shares ≈ 40M shares ≈ 0.049 wsXMR leg at ratio 6.5) means depth floor liquidity MUST be distributed across ~10 vaults by design — plan collateral accordingly for any reseed.
+
+**WSOL deployment (2026-12-09, current — the soak clock applies to this one):**
+
+- Program: `DtHeijz8eBf3WfqmRHSTaZ9cMwqwfrzWJpycERnWRHHE` (program data `6MKjxLT7jkMc1Bwe2gdvWiVr5e7qqUYpfUCSWjXEot3r`)
+- Deployed binary SHA256: `0414c2143522968a8b7d60c7af886773da2e913b63f8bc2e0238a7c790ebe9c1` (sBPFv3, ~1,270,208 bytes, built and deployed with Agave/Solana CLI 4.4.2 — the 2.2.7 toolchain cannot produce valid v3 artifacts; see AGENTS.md)
+- `MIN_THRESHOLD_COLLATERAL` raised to 12 SOL/wsXMR (1.5× the 30d-high XMR/SOL ratio of ~7.37, plus margin)
+- Global state: `3Cm3n8cYTxs8XjMkg5zrDR2UqsmZThXYvPiy9gNzKw7m`
+- wsXMR mint: `6DQxpGN3wSt3yDTxWr4xUVoEFZmU77BgsihdhLLdhnPg`
+- Collateral mint: `So11111111111111111111111111111111111111112` (canonical WSOL, 9 decimals — no freeze/mint authority)
+- Market pool: `JHPqwDCo1HuHSUa9dQ8M1pwpQiye4gW8MdnmYcRtwZG`
+- Bootstrap caps: global 25 wsXMR / per-vault 5 wsXMR
+- Initialize txs: `3V3NJHaUyYsXqnc67DbhDAWLVEVGJRYkNYZGDhc8LDZoEEJJjNGPCJNhRKhfEsG5ALb8LNXe3sjt4sZvEzwUfttk` (initialize), `5nSNcLhMPQuTtreWu7tYq3vveVbQanoRtofA7GLNxo3fQFP4UFUG7EkJtfbU9m1h942NV3deNAoVvAa9ifbp426R` (market), `2YDQkcXMvLPQ4cFpuGDa5qFcHTiQ25nbx71JVKmcq3KA4fho9FrinmCJXK9M12PAKZWKUUHzGCwiXWew4F1YJXvz` (caps)
+
+**Retired deployment (historical reference only):** program `38jbcSgBENeQ9xV2oqVVPYue6wdgpTBprAhJ3oUjpczZ` (6-decimal test-mint collateral, pre-auction-fix binary sha `3a6ed4ca…`) — CLOSED 2026-12-09, rent reclaimed; it can never be invoked again. Old vault/pool state is inaccessible. Do not use any of its addresses.
+
+**Devnet SOL funding note:** the devnet RPC faucet is shut down chain-wide (`requestAirdrop` returns 410 "faucet is closed"); the web faucet (faucet.solana.com, ~5 SOL/day/IP) is the only source. With WSOL collateral every wsXMR minted needs ≥12 SOL of vault backing at the floor, so seeding is capital-hungry — budget drip-by-drip. `scripts/devnet-seed.js` is the minimal first-seed path for a fresh deployment (mint + direct seed + user position); run it before `devnet-oracle-bootstrap.js`.
 
 ## VPS services
 

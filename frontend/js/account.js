@@ -237,7 +237,7 @@ async function initSolanaAccount() {
 
   let sdk;
   try {
-    sdk = await import('./solana/sdk.js?v=9');
+    sdk = await import('./solana/sdk.js?v=10');
     activeSolanaSdk = sdk;
   } catch (e) {
     console.error('Solana SDK load failed:', e);
@@ -398,7 +398,11 @@ function solanaRequestHistoryItem(kind, row, sdk) {
     { label: 'LP Vault', value: formatAddr(vault) },
   ];
   if (kind === 'mint') details.push({ label: 'Fee', value: formatToken(solBig(acc.feeAmount), 8) + ' wsXMR' });
-  else details.push({ label: 'Burn reward', value: formatToken(solBig(acc.rewardCollateral), 6) + ' dUSDC' });
+  else {
+    const collDec = getActiveChain()?.collateral?.decimals ?? sdk?.cfg?.collateralDecimals ?? 9;
+    const collSym = getActiveChain()?.collateral?.symbol || 'SOL';
+    details.push({ label: 'Burn reward', value: `${formatToken(solBig(acc.rewardCollateral), collDec)} ${collSym}` });
+  }
 
   const solanaClaimable = kind === 'burn'
     && statusKey === 'completed'

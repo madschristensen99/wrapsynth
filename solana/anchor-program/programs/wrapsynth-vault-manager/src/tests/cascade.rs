@@ -393,3 +393,44 @@ fn bid_on_drained_vault_does_not_underflow() {
     );
     assert_eq!(vault.collateral_amount, offered - payout - chip);
 }
+
+#[test]
+fn dutch_haircut_curve_ascends_from_floor_to_start() {
+    use crate::instructions::auction::current_x_bps_at;
+    use crate::state::Auction;
+
+    let kick_time = 10_000i64;
+    let active_start = kick_time + KICK_GRACE_SECONDS + AUCTION_OPEN_DELAY_SECONDS;
+    let auction = Auction {
+        vault: Default::default(),
+        kicker: Default::default(),
+        bond: 5_000_000,
+        kick_time,
+        auction_end: active_start + AUCTION_DURATION_SECONDS,
+        offered_collateral: 1_000_000_000,
+        auction_opened: true,
+        active: true,
+        is_reauction: false,
+        bump: 0,
+    };
+
+    assert_eq!(current_x_bps_at(&auction, active_start - 1), HAIRCUT_FLOOR_BPS);
+    assert_eq!(current_x_bps_at(&auction, active_start), HAIRCUT_FLOOR_BPS);
+
+    let mid = current_x_bps_at(&auction, active_start + AUCTION_DURATION_SECONDS / 2);
+    assert!(mid > HAIRCUT_FLOOR_BPS && mid < KICK_SANE_BPS);
+    assert_eq!(mid, HAIRCUT_FLOOR_BPS + (HAIRCUT_START_BPS - HAIRCUT_FLOOR_BPS) / 2);
+
+    // Late in the auction X(t) rises past KICK_SANE_BPS (80%) so distressed liquidations are not marked wrongful.
+    let late = current_x_bps_at(&auction, active_start + (AUCTION_DURATION_SECONDS * 9) / 10);
+    assert!(late > KICK_SANE_BPS && late < HAIRCUT_START_BPS);
+
+    assert_eq!(
+        current_x_bps_at(&auction, active_start + AUCTION_DURATION_SECONDS),
+        HAIRCUT_START_BPS
+    );
+    assert_eq!(
+        current_x_bps_at(&auction, active_start + AUCTION_DURATION_SECONDS + 100),
+        HAIRCUT_START_BPS
+    );
+}

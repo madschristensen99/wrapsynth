@@ -61,8 +61,8 @@ const CO_LP_POSITION_SEED = Buffer.from("co_lp_position");
 const CO_LP_REQUEST_SEED = Buffer.from("co_lp_request");
 
 const WSXMR_UNIT = 100_000_000n;
-const COLLATERAL_UNIT = 1_000_000n;
-const MIN_THRESHOLD = 630_000_000n; // 630 collateral per wsXMR
+const COLLATERAL_UNIT = 1_000_000_000n;
+const MIN_THRESHOLD = 12_000_000_000n; // 12 SOL per wsXMR (matches production MIN_THRESHOLD_COLLATERAL)
 const XMR_TO_WSXMR_DIVISOR = 10_000n;
 const MINT_FEE_BPS = 100n;
 const BURN_REWARD_BPS = 50n;
@@ -354,7 +354,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
         admin,
         admin.publicKey,
         null,
-        6,
+        9,
         undefined,
         undefined,
         TOKEN_PROGRAM_ID
@@ -364,7 +364,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
         admin,
         admin.publicKey,
         null,
-        6,
+        9,
         undefined,
         undefined,
         TOKEN_PROGRAM_ID
@@ -464,6 +464,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
           wsxmrMint,
           collateralMint,
           programCollateralVault,
+          solEscrow,
           tokenProgram: TOKEN_2022_PROGRAM_ID,
           collateralTokenProgram: TOKEN_PROGRAM_ID,
           systemProgram: SystemProgram.programId,
@@ -1126,7 +1127,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
       vaultEscrow,
       lpWsxmrAta,
       2_500_000n,
-      12_500_000n
+      12_500n * COLLATERAL_UNIT / 1_000n
     );
     void bootNonce;
     await openDirect(
@@ -1135,7 +1136,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
       vault2Escrow,
       lp2WsxmrAta,
       5_000_000n,
-      25_000_000n
+      25_000n * COLLATERAL_UNIT / 1_000n
     );
     await openDirect(
       lp3,
@@ -1143,7 +1144,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
       vault3Escrow,
       lp3WsxmrAta,
       5_000_000n,
-      25_000_000n
+      25_000n * COLLATERAL_UNIT / 1_000n
     );
     await openDirect(
       lp4,
@@ -1151,7 +1152,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
       vault4Escrow,
       lp4WsxmrAta,
       5_000_000n,
-      25_000_000n
+      25_000n * COLLATERAL_UNIT / 1_000n
     );
 
     // Third-party request escrows wsXMR on-chain; LP fulfills at exact current proportion.

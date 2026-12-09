@@ -6,7 +6,7 @@ pub struct GlobalState {
     pub authority: Pubkey,
     /// wsXMR SPL Token 2022 mint address
     pub wsxmr_mint: Pubkey,
-    /// Collateral SPL token mint (devnet USDC substitute; exactly 6 decimals)
+    /// Collateral SPL token mint (Wrapped SOL / NATIVE_MINT; 9 decimals)
     pub collateral_mint: Pubkey,
     /// Authorized liquidity router program
     pub liquidity_router: Pubkey,

@@ -273,7 +273,7 @@ export function coLpRequestsForUser(user) {
   ];
 }
 
-function coLpPositionsForVault(vault) {
+export function coLpPositionsForVault(vault) {
   return [
     { memcmp: { offset: 0, bytes: bs58.encode(DISCRIMINATORS.coLpPosition) } },
     { memcmp: { offset: 8, bytes: vault.toBase58() } },

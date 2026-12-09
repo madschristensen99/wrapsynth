@@ -158,15 +158,15 @@ export const CHAINS = {
         nativeCurrency: { name: 'Solana', symbol: 'SOL', decimals: 9 },
         manifestUrl: './deployment.solana.json',
         collateral: {
-            symbol: 'dUSDC',
-            decimals: 6,
+            symbol: 'SOL',
+            decimals: 9,
             collateralScale: '1',
-            name: 'Devnet USDC substitute',
+            name: 'Solana (native WSOL)',
             icon: null,
-            priceProxy: { fixedUsd: 1 },
-            address: 'AzbtcKwopNvTiSEzLtQ4HaHCoq8dW8oBQTb1vWsTxVNm',
-            whatItIs: 'Valueless 6-decimal SPL collateral minted only for Solana devnet testing',
-            note: 'Devnet deployment — collateral and wsXMR have no real-world value, while Monero swap addresses may still be mainnet XMR addresses. Use only small test amounts.',
+            priceProxy: { yahoo: 'SOL-USD', coingecko: 'solana' },
+            address: 'So11111111111111111111111111111111111111112',
+            whatItIs: 'Native SOL (automatically wrapped/unwrapped via canonical SPL WSOL with no freeze authority)',
+            note: 'Devnet deployment — devnet SOL and wsXMR have no real-world value, while Monero swap addresses may still be mainnet XMR addresses. Use only small test amounts.',
         },
         acquire: {
             gas: [
@@ -174,7 +174,7 @@ export const CHAINS = {
             ],
             collateral: [],
             wsxmr: [],
-            gasHint: 'Devnet: get free SOL from the faucet. Collateral is a valueless devnet USDC substitute distributed only by the test mint authority.',
+            gasHint: 'Devnet: get free SOL from the faucet. SOL is used for both gas and collateral (wrapped/unwrapped automatically).',
         },
         // Solana-specific runtime config — consumed by js/solana/solanaApp.js
         solana: {
@@ -255,8 +255,40 @@ export function validateDeploymentManifest(key, manifest) {
         for (const field of ['pool', 'collateralVault', 'wsxmrVault', 'coLpRequestEscrow']) {
             if (!_isBase58Key(manifest.market?.[field])) return `missing/invalid market.${field}`;
         }
-        if (manifest.collateralMint !== cfg.collateral.address) {
-            return `manifest collateralMint ${manifest.collateralMint} does not match ${cfg.collateral.symbol} ${cfg.collateral.address}`;
+        // Cluster-aware validation + display metadata: the same frontend serves
+        // devnet and mainnet-beta deployments, and the manifest is the source of
+        // truth for which one this build targets. Mainnet collateral is canonical
+        // Wrapped SOL (NATIVE_MINT — censorship-resistant, no freeze authority).
+        const NATIVE_WSOL = 'So11111111111111111111111111111111111111112';
+        const LEGACY_DEVNET_DUSDC = 'AzbtcKwopNvTiSEzLtQ4HaHCoq8dW8oBQTb1vWsTxVNm';
+        const isMainnetManifest = (manifest.cluster || '').startsWith('mainnet');
+        const allowedDevnet = new Set([NATIVE_WSOL, LEGACY_DEVNET_DUSDC]);
+        if (isMainnetManifest && manifest.collateralMint !== NATIVE_WSOL) {
+            return `manifest collateralMint ${manifest.collateralMint} does not match expected WSOL ${NATIVE_WSOL}`;
+        }
+        if (!isMainnetManifest && !allowedDevnet.has(manifest.collateralMint)) {
+            return `manifest collateralMint ${manifest.collateralMint} does not match expected devnet collateral`;
+        }
+        const isWsol = manifest.collateralMint === NATIVE_WSOL;
+        cfg.collateral.address = manifest.collateralMint;
+        cfg.collateral.decimals = Number(manifest.collateralDecimals ?? (isWsol ? 9 : 6));
+        if (!isWsol) {
+            cfg.collateral.symbol = 'dUSDC';
+            cfg.collateral.name = 'Devnet USDC substitute';
+            cfg.collateral.priceProxy = { fixedUsd: 1 };
+        }
+        if (isMainnetManifest) {
+            cfg.name = 'Solana Mainnet Beta';
+            cfg.collateral.address = NATIVE_WSOL;
+            cfg.collateral.symbol = 'SOL';
+            cfg.collateral.decimals = 9;
+            cfg.collateral.name = 'Solana (native WSOL)';
+            cfg.collateral.priceProxy = { yahoo: 'SOL-USD', coingecko: 'solana' };
+            cfg.collateral.whatItIs = 'Native SOL on Solana mainnet (auto-wrapped via canonical WSOL — no freeze authority)';
+            cfg.collateral.note = 'Mainnet beta — real SOL collateral and real XMR. Supply is hard-capped and oracle security is bootstrapping. Use small amounts only.';
+            cfg.acquire.gas = [];
+            cfg.acquire.gasHint = 'Minting needs SOL for gas plus the vault\'s SOL griefing deposit. Vault collateral is native SOL (wrapped/unwrapped automatically).';
+            if (cfg.solana) cfg.solana.cluster = 'mainnet-beta';
         }
         return null;
     }

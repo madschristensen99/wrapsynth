@@ -15,7 +15,7 @@ import {
     web3, splToken, BN,
     cfg, conn, program, attachWallet, walletTx, sendWalletTransaction, confirm, fetchRetry,
     vaultPda, pendingReturns, collateralAccounts, nextNonce,
-    listVaults, pdas, accounts, secrets,
+    listVaults, pdas, accounts, secrets, wsol,
 } from './sdk.js?v=12';
 import { computeDepositAddress, computeBurnAddress } from '../moneroCrypto.js?v=3.74';
 import {
@@ -55,11 +55,14 @@ const clusterName = () => cfg?.raw?.cluster || 'devnet';
 const isMainnet = () => clusterName().startsWith('mainnet');
 // Human cluster label for headers/badges/prompts.
 const clusterLabel = () => isMainnet() ? 'mainnet-beta' : clusterName();
+const collDecimals = () => cfg?.collateralDecimals ?? getActiveChain()?.collateral?.decimals ?? 9;
+const collScale = () => 10 ** collDecimals();
+const isWsolCollateral = () => wsol.isNativeWsol(cfg.collateralMint);
 const fmtSol = (lamports) => (Number(lamports) / LAMPORTS_PER_SOL).toFixed(4);
 const fmtWsxmr = (atomic) => (Number(atomic) / 1e8).toFixed(8);
-const fmtColl = (raw) => (Number(raw) / 1e6).toFixed(6).replace(/\.0+$/, '').replace(/(\.\d*?)0+$/, '$1');
+const fmtColl = (raw) => (Number(raw) / collScale()).toFixed(Math.min(collDecimals(), 6)).replace(/\.0+$/, '').replace(/(\.\d*?)0+$/, '$1');
 const fmtXmr = (atomic) => (Number(atomic) / 1e12).toFixed(8);
-const collSymbol = () => getActiveChain()?.collateral?.symbol || 'collateral';
+const collSymbol = () => getActiveChain()?.collateral?.symbol || (isWsolCollateral() ? 'SOL' : 'collateral');
 const bytesHex = (arr) => Array.from(arr || [], (b) => b.toString(16).padStart(2, '0')).join('');
 const isZero32 = (arr) => !arr || arr.length !== 32 || Array.from(arr).every((b) => b === 0);
 const escapeHtml = (s) => String(s ?? '').replace(/[&<>'"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[c]));
@@ -78,7 +81,7 @@ const BPS_DENOMINATOR = 10_000n;
 const RATIO_PRECISION = 100n;
 const ENDOGENOUS_MINT_RATIO = 150n;
 const ENDOGENOUS_LIQUIDATION_RATIO = 120n;
-const MIN_THRESHOLD_COLLATERAL = 630_000_000n;
+const MIN_THRESHOLD_COLLATERAL = isWsolCollateral() ? 12_000_000_000n : 630_000_000n;
 const MIN_POOL_SHARES = 1_000n;
 const ORACLE_MIN_EXTERNAL_CREDIT_BPS = 500n;
 const Q64 = 1n << 64n;
@@ -499,16 +502,18 @@ function resolveSolanaSwap(swap) {
 function renderSolanaRiskStrip() {
     const pool = marketPoolState;
     if (!pool) return;
-    const coll = Number(toBig(pool.collateralReserve)) / 1e6;
+    const scale = collScale();
+    const sym = collSymbol();
+    const coll = Number(toBig(pool.collateralReserve)) / scale;
     const wsx = Number(toBig(pool.wsxmrReserve)) / 1e8;
     const spot = wsx > 0 ? coll / wsx : 0;
     const set = (id, text) => { const el = $(id); if (el) el.textContent = text; };
     set('risk-mode', marketRiskState?.active ? 'Endogenous market active' : 'Endogenous market bootstrap');
-    set('risk-mode-detail', `Solana backing is enforced by the vault collateral ledger and the protocol-owned wsXMR/collateral market. Long-window oracle confidence is still bootstrapping on ${clusterLabel()}; use small amounts only.`);
-    set('risk-liquidity', wsx > 0 ? `${wsx.toFixed(4)} wsXMR · ${coll.toFixed(2)} collateral` : 'bootstrapping');
+    set('risk-mode-detail', `Solana backing is enforced by the vault collateral ledger and the protocol-owned wsXMR/${sym} market. Long-window oracle confidence is still bootstrapping on ${clusterLabel()}; use small amounts only.`);
+    set('risk-liquidity', wsx > 0 ? `${wsx.toFixed(4)} wsXMR · ${coll.toFixed(4)} ${sym}` : 'bootstrapping');
     const oracleText = marketRiskState?.active
-        ? `${(Number(marketRiskState.mintThreshold) / 1e6).toFixed(1)} collateral/wsXMR`
-        : spot > 0 ? `spot ${spot.toFixed(1)} + bootstrap` : 'unavailable';
+        ? `${(Number(marketRiskState.mintThreshold) / scale).toFixed(2)} ${sym}/wsXMR`
+        : spot > 0 ? `spot ${spot.toFixed(2)} ${sym}/wsXMR + bootstrap` : 'unavailable';
     set('risk-mint-threshold', oracleText);
     set('risk-liquidation-threshold', 'auction');
 }
@@ -517,7 +522,7 @@ function renderSolanaBetaBanner() {
     const el = $('beta-banner');
     if (!el) return;
     el.innerHTML = isMainnet()
-        ? '<strong>Solana mainnet beta — capped launch.</strong> Real USDC collateral and real XMR are at stake. Supply is hard-capped, oracle security is bootstrapping, and XMR backing is beta-operated LP custody. Use small amounts only.'
+        ? `<strong>Solana mainnet beta — capped launch.</strong> Real ${collSymbol()} collateral and real XMR are at stake. Supply is hard-capped, oracle security is bootstrapping, and XMR backing is beta-operated LP custody. Use small amounts only.`
         : '<strong>Solana devnet beta.</strong> Devnet collateral and wsXMR have no value. Oracle security is bootstrapping, and XMR backing is beta-operated LP custody. Use small test amounts only.';
 }
 
@@ -568,7 +573,7 @@ function buildWorkspace() {
     panel.className = 'body panel';
     panel.innerHTML = `
       <div class="label-row" style="margin-bottom:4px">
-        <span>Solana ${clusterLabel()} · wsXMR backed by ${isMainnet() ? 'USDC' : 'devnet'} collateral</span>
+        <span>Solana ${clusterLabel()} · wsXMR backed by ${isMainnet() ? collSymbol() : 'devnet ' + collSymbol()} collateral</span>
         <span class="badge" style="font-size:11px;color:var(--warning,#f5a623)">${clusterLabel()}</span>
       </div>
 
@@ -1027,9 +1032,9 @@ function sharedVaultDisplayShape(entry) {
     return {
         address: entry.publicKey.toBase58(),
         name: entry.publicKey.toBase58(),
-        collateralAmount: Number(toBig(v.collateralAmount)) / 1e6,
+        collateralAmount: Number(toBig(v.collateralAmount)) / collScale(),
         actualDebt: Number(totalDebt),
-        thresholdSharesPerWsxmr: Number(effectiveCoverageThreshold(v)) * 1e12,
+        thresholdSharesPerWsxmr: Number(effectiveCoverageThreshold(v)) * (10 ** (18 - collDecimals())),
         maxMintCapacityXmr: Number(cap.maxWsxmrAtomic) / 1e8,
         mintFeeBps: Number(v.mintFeeBps),
         lockedCollateral: toBig(v.lockedCollateral),
@@ -1122,8 +1127,9 @@ async function refreshAll() {
     const wsxmr = tokenAmountFromInfo(wsxmrAta, wsxmrInfo, TOKEN_2022_PROGRAM_ID);
     const coll = tokenAmountFromInfo(collateralAta, collInfo, TOKEN_PROGRAM_ID);
     solLamports = BigInt(sol); wsxmrAtomic = wsxmr;
+    const totalColl = isWsolCollateral() ? solLamports + coll : coll;
     const ccb = $('sol-colp-collateral-balance');
-    if (ccb) ccb.textContent = fmtColl(coll) + ' collateral';
+    if (ccb) ccb.textContent = `${fmtColl(totalColl)} ${collSymbol()}`;
     renderSolFunding('mint');
     renderSolFunding('burn');
     const hdrBal = $('user-balance');
@@ -2591,7 +2597,9 @@ async function doWithdrawReturns() {
         }), wallet).then(() => log('withdrew SOL returns')).catch((e) => log('sol withdraw failed: ' + e.message));
     }
     if (hasCol) {
-        const ownerCollateralAta = await ensureAta(cfg.collateralMint, wallet.publicKey, TOKEN_PROGRAM_ID);
+        const ownerCollateralAta = getAssociatedTokenAddressSync(cfg.collateralMint, wallet.publicKey, true, TOKEN_PROGRAM_ID);
+        const pre = [wsol.ensureCollateralAtaInstruction(wallet.publicKey, wallet.publicKey, cfg.collateralMint)];
+        const post = wsol.unwrapSolInstructions(wallet.publicKey, cfg.collateralMint);
         await walletTx(program.methods.withdrawCollateralReturns().accounts({
             owner: wallet.publicKey, pendingReturns: pr, globalState: cfg.globalState,
             collateralMint: cfg.collateralMint,
@@ -2599,7 +2607,7 @@ async function doWithdrawReturns() {
             ownerCollateralAta,
             collateralTokenProgram: TOKEN_PROGRAM_ID,
             systemProgram: SystemProgram.programId,
-        }), wallet).then(() => log('withdrew collateral returns')).catch((e) => log('collateral withdraw failed: ' + e.message));
+        }).preInstructions(pre).postInstructions(post), wallet).then(() => log(`withdrew ${collSymbol()} returns`)).catch((e) => log('collateral withdraw failed: ' + e.message));
     }
     await refreshAll();
 }
@@ -2777,7 +2785,7 @@ async function openColpRequest() {
         if (!exact) throw new Error('market has no active two-sided liquidity yet');
         const floorInput = parseFloat($('sol-colp-min-collateral')?.value);
         const floor = floorInput > 0
-            ? BigInt(Math.round(floorInput * 1e6))
+            ? BigInt(Math.round(floorInput * collScale()))
             : (exact * 90n) / 100n || 1n;
         if (floor > exact) throw new Error(`floor ${fmtColl(floor)} exceeds current exact requirement ${fmtColl(exact)}`);
         const deadline = BigInt(Math.floor(Date.now() / 1000) + 3600);
@@ -2866,10 +2874,14 @@ async function unwindColpPosition(entry) {
     try {
         const p = entry.account;
         const vaultAcc = await fetchRetry(() => program.account.vault.fetch(p.vault));
-        const userCollateralAta = await ensureAta(cfg.collateralMint, p.user, TOKEN_PROGRAM_ID);
+        const userCollateralAta = getAssociatedTokenAddressSync(cfg.collateralMint, p.user, true, TOKEN_PROGRAM_ID);
         const userWsxmrAta = await ensureAta(cfg.wsxmrMint, p.user);
         const lpWsxmrAta = await ensureAta(cfg.wsxmrMint, vaultAcc.lpAddress);
-        await walletTx(program.methods.unwindCoLp().preInstructions([CU(400_000)]).accounts({
+        const pre = [CU(400_000), wsol.ensureCollateralAtaInstruction(wallet.publicKey, p.user, cfg.collateralMint)];
+        const post = p.user.equals(wallet.publicKey)
+            ? wsol.unwrapSolInstructions(wallet.publicKey, cfg.collateralMint)
+            : [];
+        await walletTx(program.methods.unwindCoLp().preInstructions(pre).postInstructions(post).accounts({
             caller: wallet.publicKey,
             vault: p.vault,
             globalState: cfg.globalState,
@@ -2937,7 +2949,7 @@ function renderLpPanel(vaults) {
         return;
     }
 
-    const collHuman = (raw) => Number(toBig(raw)) / 1e6;
+    const collHuman = (raw) => Number(toBig(raw)) / collScale();
     const wsxmrHuman = (raw) => Number(toBig(raw)) / 1e8;
     const fmtAmount = (x) => x >= 1000 ? x.toLocaleString(undefined, { maximumFractionDigits: 0 })
         : x >= 100 ? x.toFixed(1)
@@ -2955,7 +2967,7 @@ function renderLpPanel(vaults) {
         const totalColl = collateralIdle + coLpColl;
         const actualDebt = wsxmrHuman(toBig(v.normalizedDebt) * globalDebtIndex / DEBT_INDEX_PRECISION);
         const pendingDebt = wsxmrHuman(v.pendingDebt);
-        const thresholdHuman = Number(toBig(v.thresholdLamportsPerWsxmr)) / 1e6;
+        const thresholdHuman = Number(toBig(v.thresholdLamportsPerWsxmr)) / collScale();
 
         // Match the EVM vault donut semantics: debt-reserved collateral,
         // pending-debt collateral, deployed co-LP, explicit request locks, and
@@ -3079,10 +3091,14 @@ $('sol-lp-deposit-btn')?.addEventListener('click', async () => {
     const own = window.__solOwnVault;
     if (!own || !wallet) return;
     const amount = parseFloat($('sol-lp-deposit-amt')?.value);
-    const raw = BigInt(Math.round(amount * 1e6));
+    const raw = BigInt(Math.round(amount * collScale()));
     if (!(raw > 0n)) return log('enter an amount');
     try {
-        const lpCollateralAta = await ensureAta(cfg.collateralMint, wallet.publicKey, TOKEN_PROGRAM_ID);
+        const lpCollateralAta = getAssociatedTokenAddressSync(cfg.collateralMint, wallet.publicKey, true, TOKEN_PROGRAM_ID);
+        const existingWsol = isWsolCollateral() ? await tokenBal(lpCollateralAta, TOKEN_PROGRAM_ID) : 0n;
+        const pre = isWsolCollateral()
+            ? wsol.wrapSolInstructions(wallet.publicKey, raw, cfg.collateralMint, existingWsol)
+            : [wsol.ensureCollateralAtaInstruction(wallet.publicKey, wallet.publicKey, cfg.collateralMint)];
         await walletTx(program.methods.depositCollateral(new BN(raw.toString())).accounts({
             lp: wallet.publicKey,
             vault: own.publicKey,
@@ -3094,8 +3110,9 @@ $('sol-lp-deposit-btn')?.addEventListener('click', async () => {
             auction: null,
             bondEscrow: null,
             collateralTokenProgram: TOKEN_PROGRAM_ID,
-        }), wallet).then(() => log(`deposited ${amount} collateral`)).catch((e) => log('deposit failed: ' + e.message));
+        }).preInstructions(pre), wallet).then(() => log(`deposited ${amount} ${collSymbol()}`)).catch((e) => log('deposit failed: ' + e.message));
         await refreshVaults();
+        await refreshAll();
     } catch (e) { log('deposit error: ' + e.message); }
 });
 
@@ -3103,10 +3120,12 @@ $('sol-lp-withdraw-btn')?.addEventListener('click', async () => {
     const own = window.__solOwnVault;
     if (!own || !wallet) return;
     const amount = parseFloat($('sol-lp-withdraw-amt')?.value);
-    const raw = BigInt(Math.round(amount * 1e6));
+    const raw = BigInt(Math.round(amount * collScale()));
     if (!(raw > 0n)) return log('enter an amount');
     try {
-        const lpCollateralAta = await ensureAta(cfg.collateralMint, wallet.publicKey, TOKEN_PROGRAM_ID);
+        const lpCollateralAta = getAssociatedTokenAddressSync(cfg.collateralMint, wallet.publicKey, true, TOKEN_PROGRAM_ID);
+        const pre = [wsol.ensureCollateralAtaInstruction(wallet.publicKey, wallet.publicKey, cfg.collateralMint)];
+        const post = wsol.unwrapSolInstructions(wallet.publicKey, cfg.collateralMint);
         await walletTx(program.methods.withdrawCollateral(new BN(raw.toString())).accounts({
             lp: wallet.publicKey,
             vault: own.publicKey,
@@ -3116,27 +3135,35 @@ $('sol-lp-withdraw-btn')?.addEventListener('click', async () => {
             lpCollateralAta,
             vaultCollateralEscrow: pdas.vaultCollateralAtaPda(own.publicKey, program.programId),
             collateralTokenProgram: TOKEN_PROGRAM_ID,
-        }), wallet).then(() => log(`withdrew ${amount} collateral`)).catch((e) => log('withdraw failed: ' + e.message));
+        }).preInstructions(pre).postInstructions(post), wallet).then(() => log(`withdrew ${amount} ${collSymbol()}`)).catch((e) => log('withdraw failed: ' + e.message));
         await refreshVaults();
+        await refreshAll();
     } catch (e) { log('withdraw error: ' + e.message); }
 });
 
 $('sol-lp-deposit-max')?.addEventListener('click', () => {
     const own = window.__solOwnVault;
-    if (!own) return;
-    const v = own.account;
-    const free = BigInt(v.collateralAmount?.toString?.() ?? 0) - BigInt(v.lockedCollateral?.toString?.() ?? 0);
+    if (!own || !wallet) return;
     const ata = getAssociatedTokenAddressSync(cfg.collateralMint, wallet.publicKey, true, TOKEN_PROGRAM_ID);
-    tokenBal(ata, TOKEN_PROGRAM_ID).then((raw) => {
-        $('sol-lp-deposit-amt').value = (Number(raw) / 1e6).toFixed(6);
-    });
+    const dec = Math.min(collDecimals(), 6);
+    if (isWsolCollateral()) {
+        Promise.all([conn.getBalance(wallet.publicKey), tokenBal(ata, TOKEN_PROGRAM_ID)]).then(([sol, wsolRaw]) => {
+            const gasBuf = 10_000_000n; // leave 0.01 SOL for tx fees
+            const spendable = (BigInt(sol) > gasBuf ? BigInt(sol) - gasBuf : 0n) + wsolRaw;
+            $('sol-lp-deposit-amt').value = (Number(spendable) / collScale()).toFixed(dec);
+        });
+    } else {
+        tokenBal(ata, TOKEN_PROGRAM_ID).then((raw) => {
+            $('sol-lp-deposit-amt').value = (Number(raw) / collScale()).toFixed(dec);
+        });
+    }
 });
 $('sol-lp-withdraw-max')?.addEventListener('click', () => {
     const own = window.__solOwnVault;
     if (!own) return;
     const v = own.account;
     const free = BigInt(v.collateralAmount?.toString?.() ?? 0) - BigInt(v.lockedCollateral?.toString?.() ?? 0);
-    $('sol-lp-withdraw-amt').value = (Number(free > 0n ? free : 0n) / 1e6).toFixed(6);
+    $('sol-lp-withdraw-amt').value = (Number(free > 0n ? free : 0n) / collScale()).toFixed(Math.min(collDecimals(), 6));
 });
 
 $('sol-cfg-save')?.addEventListener('click', async () => {
@@ -3223,7 +3250,14 @@ async function refreshStats() {
             } catch {}
         }
         const tvl = $('tvl-stat');
-        if (tvl) tvl.textContent = '$' + (Number(collateralRaw) / 1e6).toFixed(2) + (isMainnet() ? '' : ' devnet');
+        if (tvl) {
+            const collHuman = Number(collateralRaw) / collScale();
+            if (isWsolCollateral()) {
+                tvl.textContent = (solUsd > 0 ? '$' + (collHuman * solUsd).toFixed(2) : `${collHuman.toFixed(2)} SOL`) + (isMainnet() ? '' : ' devnet');
+            } else {
+                tvl.textContent = '$' + collHuman.toFixed(2) + (isMainnet() ? '' : ' devnet');
+            }
+        }
         const vol = $('volume-stat'); if (vol) vol.textContent = '—';
     } catch {}
 }

@@ -3,7 +3,7 @@
 
 const fs = require("fs");
 const path = require("path");
-const { Connection, Keypair, PublicKey } = require("@solana/web3.js");
+const { Connection, Keypair, PublicKey, SystemProgram } = require("@solana/web3.js");
 const anchor = require("@coral-xyz/anchor");
 
 const DEVNET_URL = process.env.DEVNET_URL || "https://api.devnet.solana.com";
@@ -11,7 +11,7 @@ const ROOT = path.join(__dirname, "..");
 const KEY_DIR = path.join(ROOT, "devnet");
 
 const PROGRAM_ID = new PublicKey(
-  "38jbcSgBENeQ9xV2oqVVPYue6wdgpTBprAhJ3oUjpczZ"
+  "DtHeijz8eBf3WfqmRHSTaZ9cMwqwfrzWJpycERnWRHHE"
 ); // wrapsynth_vault_manager
 const TOKEN_2022 = new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
 const TOKEN_PROGRAM = new PublicKey(
@@ -135,6 +135,32 @@ async function rpcIx(builder, signers, payer) {
   return sig;
 }
 
+
+// ─── WSOL (NATIVE_MINT) helpers ──────────────────────────────────────────
+// Collateral is canonical 9-decimal Wrapped SOL. There is no mint authority,
+// so scripts fund collateral by moving native SOL into the target ATA and
+// calling SyncNative — the exact inverse of the old test-mint mintTo.
+const { NATIVE_MINT } = require("@solana/spl-token");
+
+/** Instructions to create `owner`'s WSOL ATA (idempotent, payer-funded),
+ * transfer `lamports` of native SOL from `payer` into it, and SyncNative. */
+function wrapFundingIxs(payer, owner, lamports) {
+  const {
+    getAssociatedTokenAddressSync,
+    createAssociatedTokenAccountIdempotentInstruction,
+    createSyncNativeInstruction,
+    TOKEN_PROGRAM_ID,
+  } = require("@solana/spl-token");
+  const ata = getAssociatedTokenAddressSync(NATIVE_MINT, owner, true, TOKEN_PROGRAM_ID);
+  return [
+    createAssociatedTokenAccountIdempotentInstruction(
+      payer, ata, owner, NATIVE_MINT, TOKEN_PROGRAM_ID
+    ),
+    SystemProgram.transfer({ fromPubkey: payer, toPubkey: ata, lamports }),
+    createSyncNativeInstruction(ata, TOKEN_PROGRAM_ID),
+  ];
+}
+
 module.exports = {
   DEVNET_URL,
   ROOT,
@@ -170,4 +196,6 @@ module.exports = {
   confirm,
   sendAndConfirm,
   rpcIx,
+  NATIVE_MINT,
+  wrapFundingIxs,
 };

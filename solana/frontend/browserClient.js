@@ -16,6 +16,7 @@ import * as pdas from '../client/pdas.js';
 import * as accounts from '../client/accounts.js';
 import * as secrets from '../client/secrets.js';
 import * as events from '../client/events.js';
+import * as wsol from '../client/wsol.js';
 import idl from './idl.json';
 import cfgJson from './devnet-config.json';
 
@@ -89,7 +90,7 @@ function makeFailoverFetch(endpoints) {
   };
 }
 
-export { pdas, accounts, secrets, events, conn_ };
+export { pdas, accounts, secrets, events, conn_, wsol };
 export const cfg = {
   raw: cfgJson,
   rpc: browserRpc,
@@ -97,6 +98,7 @@ export const cfg = {
   globalState: new PublicKey(cfgJson.globalState),
   wsxmrMint: new PublicKey(cfgJson.wsxmrMint),
   collateralMint: new PublicKey(cfgJson.collateralMint),
+  collateralDecimals: Number(cfgJson.collateralDecimals ?? (wsol.isNativeWsol(cfgJson.collateralMint) ? 9 : 6)),
   programCollateralVault: new PublicKey(cfgJson.programCollateralVault),
   programCollateralAta: new PublicKey(cfgJson.programCollateralVault), // legacy alias
   marketPool: new PublicKey(cfgJson.market.pool),

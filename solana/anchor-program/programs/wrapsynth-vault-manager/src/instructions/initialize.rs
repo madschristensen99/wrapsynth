@@ -9,8 +9,8 @@ use crate::state::GlobalState;
 
 /// Initialize the protocol: create GlobalState PDA, the wsXMR Token-2022 mint,
 /// and the program-owned collateral pending-returns pool. The collateral mint
-/// is supplied by the deployer so devnet can use a clearly labelled 6-decimal
-/// USDC substitute while mainnet/test deployments can choose a different mint.
+/// is supplied by the deployer (canonical 9-decimal Wrapped SOL / NATIVE_MINT
+/// on mainnet and devnet).
 pub fn handler(ctx: Context<Initialize>) -> Result<()> {
     require!(
         ctx.accounts.collateral_mint.decimals == COLLATERAL_TOKEN_DECIMALS,
@@ -67,6 +67,24 @@ pub fn handler(ctx: Context<Initialize>) -> Result<()> {
         8,
         &global_key,
         None,
+    )?;
+
+    // Pre-fund the zero-data SOL griefing escrow to rent exemption. Without a
+    // permanent floor the escrow balance could land in (0, rent_minimum) after
+    // deposits/withdrawals and every non-zero system transfer touching it would
+    // revert with InsufficientFundsForRent — freezing mints or SOL withdrawals.
+    // Deposit payout logic only ever pays out user-deposited amounts, so this
+    // floor lamport balance is never spent.
+    let escrow_rent = Rent::get()?.minimum_balance(0);
+    anchor_lang::system_program::transfer(
+        CpiContext::new(
+            ctx.accounts.system_program.to_account_info(),
+            anchor_lang::system_program::Transfer {
+                from: ctx.accounts.authority.to_account_info(),
+                to: ctx.accounts.sol_escrow.to_account_info(),
+            },
+        ),
+        escrow_rent,
     )?;
 
     msg!(
@@ -162,6 +180,13 @@ pub struct Initialize<'info> {
         token::token_program = collateral_token_program,
     )]
     pub program_collateral_vault: Box<Account<'info, CollateralTokenAccount>>,
+
+    /// Canonical zero-data SOL escrow PDA for griefing deposits. Pre-funded to
+    /// rent exemption in the handler so partial withdrawal remainders can never
+    /// leave the account in the non-rent-exempt (0, floor) lamport range.
+    /// CHECK: validated purely by seed constraint; zero-data system account.
+    #[account(mut, seeds = [SOL_ESCROW_SEED], bump)]
+    pub sol_escrow: AccountInfo<'info>,
 
     pub token_program: Program<'info, Token2022>,
     pub collateral_token_program: Program<'info, Token>,

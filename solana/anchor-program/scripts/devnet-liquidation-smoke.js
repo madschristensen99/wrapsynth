@@ -22,7 +22,7 @@ const {
   ASSOCIATED_TOKEN_PROGRAM_ID,
   createAssociatedTokenAccountInstruction,
   getAssociatedTokenAddressSync,
-  createMintToInstruction,
+  getAccount,
 } = require("@solana/spl-token");
 const anchor = require("@coral-xyz/anchor");
 const L = require("./devnet-lib");
@@ -38,7 +38,7 @@ const BN = anchor.BN;
 const globalState = new PublicKey(cfg.globalState);
 const collateralMint = new PublicKey(cfg.collateralMint);
 const marketPool = new PublicKey(cfg.market.pool);
-const COLLATERAL_UNIT = 1_000_000n;
+const COLLATERAL_UNIT = 1_000_000_000n; // 1 SOL in lamports (9-decimal WSOL)
 const collAta = (owner) =>
   getAssociatedTokenAddressSync(collateralMint, owner, true, TOKEN_PROGRAM_ID);
 const vaultOf = (owner) => L.findPda([L.VAULT_SEED, owner.toBuffer()]);
@@ -77,18 +77,13 @@ async function ensureCollateralAta(owner) {
   }
   return ata;
 }
-async function mintCollateral(destination, amount) {
-  const mintTx = new Transaction().add(
-    createMintToInstruction(
-      collateralMint,
-      destination,
-      admin.publicKey,
-      amount,
-      [],
-      TOKEN_PROGRAM_ID
-    )
+// WSOL has no mint authority: fund `owner`'s collateral ATA by wrapping admin
+// native SOL into it (create ATA idempotent + transfer + SyncNative).
+async function mintCollateral(owner, amount) {
+  const wrapTx = new Transaction().add(
+    ...L.wrapFundingIxs(admin.publicKey, owner, BigInt(amount))
   );
-  return L.sendAndConfirm(mintTx, [admin]);
+  return L.sendAndConfirm(wrapTx, [admin]);
 }
 
 async function main() {
@@ -120,7 +115,7 @@ async function main() {
     );
   }
   await ensureCollateralAta(kicker.publicKey);
-  await mintCollateral(collAta(kicker.publicKey), 10n * COLLATERAL_UNIT);
+  await mintCollateral(kicker.publicKey, 2n * COLLATERAL_UNIT);
 
   const before = await program.account.vault.fetch(vault);
   if (before.kickActive)
@@ -165,7 +160,7 @@ async function main() {
   // 250 collateral units above current backing. Exact integer requirements are
   // recomputed after selecting the threshold, then the LP deposits the precise
   // amount needed to become covered again in grace.
-  const targetShortfall = 250n * COLLATERAL_UNIT;
+  const targetShortfall = 2n * COLLATERAL_UNIT;
   const challengeThreshold =
     ((backingBefore + targetShortfall) * WSXMR_DECIMALS) / obligations + 1n;
   const originalThreshold = bi(before.thresholdLamportsPerWsxmr);
@@ -236,6 +231,12 @@ async function main() {
   // LP liveness action during grace. The vault is already covered, so even a
   // one-base-unit deposit proves liveness and cancels the challenge; the bond
   // becomes vault equity rather than being returned to the kicker.
+  {
+    const lpAta = collAta(lp.publicKey);
+    let lpBal = 0n;
+    try { lpBal = BigInt((await getAccount(conn, lpAta, undefined, TOKEN_PROGRAM_ID)).amount.toString()); } catch {}
+    if (lpBal < recoveryDeposit) await mintCollateral(lp.publicKey, recoveryDeposit - lpBal + COLLATERAL_UNIT / 10n);
+  }
   await tx(
     "grace_deposit_cancels_kick",
     program.methods.depositCollateral(new BN(recoveryDeposit.toString())).accounts({

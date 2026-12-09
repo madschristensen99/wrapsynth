@@ -8,7 +8,7 @@ pub mod utils;
 
 use instructions::*;
 
-declare_id!("38jbcSgBENeQ9xV2oqVVPYue6wdgpTBprAhJ3oUjpczZ");
+declare_id!("DtHeijz8eBf3WfqmRHSTaZ9cMwqwfrzWJpycERnWRHHE");
 
 #[program]
 pub mod wrapsynth_vault_manager {
@@ -338,6 +338,15 @@ pub mod wrapsynth_vault_manager {
         vault_cap: u64,
     ) -> Result<()> {
         co_lp::set_bootstrap_debt_caps(ctx, global_cap, vault_cap)
+    }
+
+    /// Ratchet-only oracle security floor governance — see co_lp::set_market_floors.
+    pub fn set_market_floors(
+        ctx: Context<SetMarketFloors>,
+        min_liquidity: u128,
+        min_depth_value: u64,
+    ) -> Result<()> {
+        co_lp::set_market_floors(ctx, min_liquidity, min_depth_value)
     }
 
     /// Legacy LP range preference, retained for compatibility; native positions are full-range.

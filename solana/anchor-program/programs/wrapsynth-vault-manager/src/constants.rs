@@ -1,14 +1,14 @@
 /// Protocol constants — Solana-native endogenous-market variant.
 ///
-/// Collateral is a 6-decimal SPL token (devnet USDC or a clearly labelled
-/// devnet substitute). wsXMR uses 8 decimals. Collateral amounts in state are
-/// always raw SPL base units; thresholds are collateral base units per 1e8
-/// wsXMR. No external price feed or centralized WXMR market is trusted.
+/// Collateral is 9-decimal Wrapped SOL (SPL NATIVE_MINT, So11111...11112 — no
+/// freeze or mint authority). wsXMR uses 8 decimals. Collateral amounts in
+/// state are always raw lamports; thresholds are lamports per 1e8 wsXMR.
+/// No external price feed or centralized WXMR market is trusted.
 
 // Precision constants
 pub const WSXMR_DECIMALS: u64 = 100_000_000; // 1e8
-pub const COLLATERAL_DECIMALS: u64 = 1_000_000; // 1e6 (USDC-compatible)
-pub const COLLATERAL_TOKEN_DECIMALS: u8 = 6;
+pub const COLLATERAL_DECIMALS: u64 = 1_000_000_000; // 1e9 (WSOL / lamports)
+pub const COLLATERAL_TOKEN_DECIMALS: u8 = 9;
 pub const DEBT_INDEX_PRECISION: u64 = 1_000_000_000_000_000_000; // 1e18
 pub const XMR_TO_WSXMR_DIVISOR: u64 = 10_000; // 1e4 (12 dec → 8 dec)
 pub const RATIO_PRECISION: u64 = 100;
@@ -17,11 +17,13 @@ pub const RATIO_PRECISION: u64 = 100;
 pub const MINT_LOCK_RATIO: u64 = 110; // key bond / par lock = 110% of par collateral
 pub const BURN_LOCK_MULTIPLIER_BPS: u64 = 13_000; // 1.3× proportional burn lock
 
-/// Conservative static floor under LP threshold quotes. For the devnet USDC
-/// substitute this represents 630 collateral units per wsXMR (150% of a $420
-/// reference XMR input). It is deliberately high for a capped devnet beta;
-/// activation can impose an even higher market-priced threshold, never a lower one.
-pub const MIN_THRESHOLD_COLLATERAL: u128 = 630_000_000;
+/// Conservative static floor under LP threshold quotes: 12 SOL (12_000_000_000
+/// lamports) per 1 wsXMR. Calibrated 2026-12: 30-day high XMR/SOL ratio was
+/// ~7.37, so 1.5x that high is ~11.05 SOL — 12 SOL adds margin. This floor
+/// binds permanently (even with the endogenous oracle active), so it is the
+/// minimum backing per wsXMR for the life of this binary; activation can
+/// impose a higher market-priced threshold, never a lower one.
+pub const MIN_THRESHOLD_COLLATERAL: u128 = 12_000_000_000;
 
 // ─── Kick auction timing (EVM parity in production; shortened in tests) ────
 #[cfg(feature = "test-lifecycle")]
@@ -41,8 +43,8 @@ pub const AUCTION_OPEN_DELAY_SECONDS: i64 = 10;
 #[cfg(not(feature = "test-lifecycle"))]
 pub const AUCTION_OPEN_DELAY_SECONDS: i64 = 1_800;
 pub const KICK_BOND_BPS: u64 = 200; // 2% of vault collateral backing
-/// Absolute spam floor for kick bonds: 5 collateral units (5 USDC substitute).
-pub const KICK_BOND_MIN_COLLATERAL: u64 = 5_000_000;
+/// Absolute spam floor for kick bonds: 0.05 SOL (50_000_000 lamports).
+pub const KICK_BOND_MIN_COLLATERAL: u64 = 50_000_000;
 pub const HAIRCUT_START_BPS: u64 = 10_000;
 pub const HAIRCUT_FLOOR_BPS: u64 = 500;
 pub const CHIP_BPS: u64 = 50;

@@ -17,7 +17,7 @@ const {
 const {
   TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID, ASSOCIATED_TOKEN_PROGRAM_ID,
   createAssociatedTokenAccountInstruction, getAssociatedTokenAddressSync,
-  createMintToInstruction, createTransferInstruction, getAccount,
+  createTransferInstruction, getAccount,
 } = require("@solana/spl-token");
 const anchor = require("@coral-xyz/anchor");
 const { keccak_256 } = require("@noble/hashes/sha3");
@@ -76,7 +76,7 @@ const marketPool = new PublicKey(cfg.market.pool);
 const marketCollateralVault = new PublicKey(cfg.market.collateralVault);
 const marketWsxmrVault = new PublicKey(cfg.market.wsxmrVault);
 const WSXMR_UNIT = 100_000_000n;
-const COLLATERAL_UNIT = 1_000_000n;
+const COLLATERAL_UNIT = 1_000_000_000n; // 1 SOL in lamports (9-decimal WSOL)
 const CU = () => ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 });
 
 const wsAta = (o) => getAssociatedTokenAddressSync(wsxmrMint, o, true, TOKEN_2022_PROGRAM_ID);
@@ -139,14 +139,13 @@ async function operatorCollateralBalance() {
   await createAtas(admin.publicKey);
   return BigInt((await getAccount(conn, collAta(admin.publicKey), undefined, TOKEN_PROGRAM_ID)).amount.toString());
 }
-async function transferOperatorCollateral(destination, amount) {
+async function transferOperatorCollateral(destinationOwner, amount) {
   if (amount <= 0n) return;
-  const bal = await operatorCollateralBalance();
-  if (bal < amount)
-    throw new Error(`rehearsal operator needs ${amount} collateral raw at ${collAta(admin.publicKey).toBase58()}, has ${bal}`);
-  await send(new Transaction().add(createTransferInstruction(
-    collAta(admin.publicKey), destination, admin.publicKey, amount, [], TOKEN_PROGRAM_ID
-  )), [admin]);
+  // WSOL has no mint authority: wrap the operator's native SOL directly into
+  // the destination owner's ATA (create idempotent + transfer + SyncNative).
+  await send(new Transaction().add(
+    ...L.wrapFundingIxs(admin.publicKey, destinationOwner, BigInt(amount))
+  ), [admin]);
 }
 
 // ─── phases ──────────────────────────────────────────────────────────────────
@@ -170,8 +169,8 @@ async function phaseSetup() {
   // program upgrade authority. Pre-fund its collateral ATA locally, then let it
   // distribute valueless devnet collateral to the rehearsal LP.
   const lpCollBal = BigInt((await getAccount(conn, collAta(lp.publicKey), undefined, TOKEN_PROGRAM_ID)).amount.toString());
-  const lpNeed = 850n * COLLATERAL_UNIT;
-  if (lpCollBal < lpNeed) await transferOperatorCollateral(collAta(lp.publicKey), lpNeed - lpCollBal);
+  const lpNeed = 24n * COLLATERAL_UNIT;
+  if (lpCollBal < lpNeed) await transferOperatorCollateral(lp.publicKey, lpNeed - lpCollBal);
 
   const vault = vaultOf(lp.publicKey);
   if (!(await conn.getAccountInfo(vault))) {
@@ -180,12 +179,12 @@ async function phaseSetup() {
       vaultCollateralEscrow: vaultEscrowOf(vault), collateralTokenProgram: TOKEN_PROGRAM_ID,
       systemProgram: SystemProgram.programId,
     }), [lp]);
-    await rpc("set_threshold", program.methods.setThreshold(new BN("630000000")).accounts({ lp: lp.publicKey, vault }), [lp]);
+    await rpc("set_threshold", program.methods.setThreshold(new BN("12000000000")).accounts({ lp: lp.publicKey, vault }), [lp]);
     await rpc("set_mint_timeout", program.methods.setMintTimeout(new BN(1800)).accounts({ lp: lp.publicKey, vault }), [lp]).catch(e => console.log("setMintTimeout err (continuing):", e.message.slice(0,120)));
   }
   const v0 = await program.account.vault.fetch(vault);
-  if (BigInt(v0.collateralAmount.toString()) < 800n * COLLATERAL_UNIT) {
-    await rpc("deposit_collateral", program.methods.depositCollateral(new BN((800n * COLLATERAL_UNIT).toString())).accounts({
+  if (BigInt(v0.collateralAmount.toString()) < 20n * COLLATERAL_UNIT) {
+    await rpc("deposit_collateral", program.methods.depositCollateral(new BN((20n * COLLATERAL_UNIT).toString())).accounts({
       lp: lp.publicKey, vault, globalState, marketPool, collateralMint,
       lpCollateralAta: collAta(lp.publicKey), vaultCollateralEscrow: vaultEscrowOf(vault),
       auction: null, bondEscrow: null, collateralTokenProgram: TOKEN_PROGRAM_ID,
@@ -299,12 +298,19 @@ async function phasePump() {
   const C = BigInt(pool.collateralReserve.toString());
   const input = C * 4n; // approximately 25x price on the constant-product curve
   await createAtas(admin.publicKey);
-  await rpc("pump_swap", program.methods.swap(true, new BN(input.toString()), new BN(1)).accounts({
-    user: admin.publicKey, globalState, marketPool, collateralMint, wsxmrMint,
-    marketCollateralVault, marketWsxmrVault,
-    userCollateralAta: collAta(admin.publicKey), userWsxmrAta: wsAta(admin.publicKey),
-    collateralTokenProgram: TOKEN_PROGRAM_ID, tokenProgram: TOKEN_2022_PROGRAM_ID,
-  }), []);
+  {
+    const pumpTx = await program.methods.swap(true, new BN(input.toString()), new BN(1)).accounts({
+      user: admin.publicKey, globalState, marketPool, collateralMint, wsxmrMint,
+      marketCollateralVault, marketWsxmrVault,
+      userCollateralAta: collAta(admin.publicKey), userWsxmrAta: wsAta(admin.publicKey),
+      collateralTokenProgram: TOKEN_PROGRAM_ID, tokenProgram: TOKEN_2022_PROGRAM_ID,
+    }).transaction();
+    // Wrap the full pump input (less any WSOL already held) into the ATA in-tx.
+    let existing = 0n;
+    try { existing = BigInt((await getAccount(conn, collAta(admin.publicKey), undefined, TOKEN_PROGRAM_ID)).amount.toString()); } catch {}
+    pumpTx.instructions.unshift(...L.wrapFundingIxs(admin.publicKey, admin.publicKey, input > existing ? input - existing : 0n));
+    await txrec("pump_swap", pumpTx, []);
+  }
   const pool2 = await program.account.marketPool.fetch(marketPool);
   const spotBefore = Number(C) / Number(pool.wsxmrReserve.toString());
   const spotAfter = Number(pool2.collateralReserve.toString()) / Number(pool2.wsxmrReserve.toString());
@@ -323,6 +329,17 @@ async function phaseHold() {
   const lp = L.loadKeypair(path.join(L.KEY_DIR, LP_KEY_FILE));
   const vault = new PublicKey(state.vault);
   try {
+  {
+    // Kick bond is escrowed in WSOL — wrap a small buffer into the kicker ATA.
+    let existing = 0n;
+    try { existing = BigInt((await getAccount(conn, collAta(admin.publicKey), undefined, TOKEN_PROGRAM_ID)).amount.toString()); } catch {}
+    const bondTarget = 600_000_000n; // 0.6 SOL covers 2% backing bond on rehearsal vault sizes
+    if (existing < bondTarget) {
+      await send(new Transaction().add(
+        ...L.wrapFundingIxs(admin.publicKey, admin.publicKey, bondTarget - existing)
+      ), [admin]);
+    }
+  }
     await rpc("kick", program.methods.kick().accounts({
       kicker: admin.publicKey, vault, auction: auctionOf(vault), collateralMint,
       kickerCollateralAta: collAta(admin.publicKey), bondEscrow: bondEscrowOf(vault),

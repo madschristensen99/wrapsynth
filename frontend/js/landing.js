@@ -232,7 +232,7 @@ async function readChainStats(key, client, hub, wsXMR, parseAbi, formatUnits) {
 // read through the same bundled client the app workspace uses.
 async function readSolanaStats(key) {
     const out = { supply: 0, vaults: 0, tvlUsd: 0, debtUsd: 0, xmrUsd: state.xmrUsd || 0, collUsd: 0 };
-    const sdk = await import('./solana/sdk.js?v=9');
+    const sdk = await import('./solana/sdk.js?v=10');
     const { conn, cfg: scfg, program } = sdk;
     const LAMPORTS = sdk.web3.LAMPORTS_PER_SOL;
 
@@ -272,7 +272,7 @@ async function readSolanaStats(key) {
 // reserves; with a USD-denominated collateral token this is displayable as USD.
 async function readSolanaPoolPair(key) {
     try {
-        const sdk = await import('./solana/sdk.js?v=9');
+        const sdk = await import('./solana/sdk.js?v=10');
         const pool = await sdk.program.account.marketPool.fetch(sdk.cfg.marketPool);
         const collateral = Number(pool.collateralReserve.toString()) / 1e6;
         const wsxmr = Number(pool.wsxmrReserve.toString()) / 1e8;
@@ -298,7 +298,8 @@ function deploymentPool(D) {
 
 function explorerAddressUrl(cfg, kind, addr) {
     const base = `${cfg.explorer}/${kind}/${addr}`;
-    return cfg.evm === false && cfg.solana?.cluster ? `${base}?cluster=${cfg.solana.cluster}` : base;
+    const cl = cfg.solana?.cluster;
+    return cfg.evm === false && cl && !cl.startsWith('mainnet') ? `${base}?cluster=${cl}` : base;
 }
 
 function poolUrl(cfg, pool) {
@@ -329,7 +330,7 @@ function renderChainCard(key) {
         ${iconPair(cfg)}
         <b>${cfg.name}</b>
         <span class="badge">wsXMR ⇄ ${cfg.collateral.symbol}</span>
-        ${cfg.solana?.cluster === 'devnet' ? '<span class="badge">devnet</span>' : ''}
+        ${cfg.solana?.cluster ? `<span class="badge">${cfg.solana.cluster}</span>` : ''}
       </div>
       <div class="cprice">
         <span class="p" id="cp-${key}">--</span>
@@ -365,6 +366,11 @@ window.copyHubAddr = function (addr, btn) {
 
 // Roadmap card — upcoming deployments that don't have a manifest yet.
 function renderSoonCard() {
+    // Once the solana manifest targets mainnet-beta the "coming soon" card is
+    // obsolete — the live chain card above IS the mainnet deployment.
+    const solCfg = state.chains?.solana?.cfg;
+    if ((solCfg?.solana?.cluster || '').startsWith('mainnet')) return '';
+    const betaLive = (solCfg?.solana?.cluster || '') === 'devnet';
     return `
     <div class="cchain soon">
       <div class="cchain-head">
@@ -373,7 +379,7 @@ function renderSoonCard() {
         <span class="badge soon-badge">coming soon</span>
       </div>
       <div class="cprice"><span class="p">--</span><span class="prem">wsXMR ⇄ SOL</span></div>
-      <div class="cneed" style="margin-top:14px">Solana devnet is live above — mainnet deployment is the next target once the auction model is proven in production.</div>
+      <div class="cneed" style="margin-top:14px">${betaLive ? 'Solana devnet is live above — mainnet deployment is the next target once the auction model is proven in production.' : 'Mainnet deployment is the next target once the auction model is proven in production.'}</div>
     </div>`;
 }
 

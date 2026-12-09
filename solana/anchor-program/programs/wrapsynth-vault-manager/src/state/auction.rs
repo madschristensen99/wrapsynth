@@ -1,41 +1,44 @@
 use anchor_lang::prelude::*;
 
-/// Bonded-kick Dutch haircut auction — the oracle-free replacement for
-/// oracle-triggered liquidation (EVM Kick struct + KickPhase parity).
+/// Bonded-kick Dutch haircut auction.
+///
+/// Triggering `kick()` requires proven undercoverage against the endogenous
+/// market TWAP liquidation threshold (or the vault's declared par threshold
+/// when the endogenous market is inactive). Settlement pricing never consults
+/// an external oracle — the auction discovers the collateral fraction needed
+/// to clear the vault's wsXMR debt.
 ///
 /// Lifecycle (times are unix seconds):
-///   1. kick() posts a bond into the vault's bond-escrow PDA → GRACE opens.
-///      The LP cancels by acting (deposit_collateral / repay_debt); the bond
-///      is paid to the vault either way the kick resolves in the LP's favor.
-///   2. After KICK_GRACE_SECONDS, keepers resolve in-flight burns and unwind
-///      co-LP positions, then open_auction() snapshots offered_collateral
-///      (free collateral; key bonds excluded) and bumps both nonces.
-///   3. During AUCTION_OPEN_DELAY_SECONDS bids still revert — the LP may
-///      repay_debt in full to cancel outright (bond → LP).
-///   4. ACTIVE: X(t) decays linearly from HAIRCUT_START_BPS to
-///      HAIRCUT_FLOOR_BPS over AUCTION_DURATION_SECONDS. First bid wins:
-///      bidder burns the vault's FULL actual debt in wsXMR and receives X%
-///      of offered_collateral. Kicker gets CHIP_BPS of the surplus; on a
-///      wrongful kick (clearing X* ≤ KICK_SANE_BPS) the bond goes to the LP.
-///   5. ENDED with no bid → resolve_kick freezes the vault; bond → kicker.
-///      reauction retries discovery exactly once; backstop_vault lets a
-///      healthy LP absorb a frozen vault.
-///
-/// No price is ever consulted — the auction discovers the settlement
-/// haircut in the market.
+///   1. `kick()` posts a collateral bond into the vault's bond-escrow PDA → GRACE.
+///      The LP cancels by restoring effective coverage via `deposit_collateral`
+///      or `repay_debt` (bond → vault).
+///   2. After `KICK_GRACE_SECONDS`, keepers unwind co-LP positions and resolve
+///      in-flight burns, then `open_auction()` snapshots `offered_collateral`
+///      (free collateral; mint key bonds excluded) and bumps both nonces.
+///   3. During `AUCTION_OPEN_DELAY_SECONDS` bids still revert — the LP may
+///      repay debt in full to cancel outright (bond → vault).
+///   4. ACTIVE: `X(t)` ascends linearly from `HAIRCUT_FLOOR_BPS` (5%) to
+///      `HAIRCUT_START_BPS` (100%) over `AUCTION_DURATION_SECONDS`. First bid
+///      wins: bidder burns the vault's full actual debt in wsXMR and receives
+///      `X(t)%` of `offered_collateral`. Kicker receives `CHIP_BPS` of the
+///      surplus; on a wrongful kick (clearing `X* <= KICK_SANE_BPS`) the bond
+///      is forfeited to the vault instead of returned to the kicker.
+///   5. ENDED with no bid → `resolve_kick()` freezes the vault and forfeits the
+///      bond to the vault. `reauction()` retries discovery once; `backstop_vault()`
+///      lets a healthy LP absorb a frozen vault's debt and free collateral.
 #[account]
 pub struct Auction {
     /// Vault this auction belongs to (one auction per vault)
     pub vault: Pubkey,
     /// Who posted the kick bond
     pub kicker: Pubkey,
-    /// Bond held in the bond-escrow PDA (lamports)
+    /// Bond held in the bond-escrow PDA (collateral base units)
     pub bond: u64,
     /// Kick timestamp
     pub kick_time: i64,
     /// kick_time + GRACE + OPEN_DELAY + DURATION — no-bid resolution point
     pub auction_end: i64,
-    /// Free collateral snapshotted at open_auction (lamports)
+    /// Free collateral snapshotted at open_auction (collateral base units)
     pub offered_collateral: u64,
     /// True once open_auction() ran the grace→auction transition
     pub auction_opened: bool,
@@ -46,7 +49,7 @@ pub struct Auction {
     pub bump: u8,
 }
 
-/// Mirrors the EVM KickPhase enum. GRACE → OPEN_DELAY → ACTIVE → ENDED.
+/// Auction lifecycle phase: GRACE → OPEN_DELAY → ACTIVE → ENDED.
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq)]
 pub enum KickPhase {
     Grace,

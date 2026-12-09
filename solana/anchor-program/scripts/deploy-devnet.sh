@@ -9,9 +9,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 WALLET="${ADMIN_KEY:-$HOME/.config/solana/id.json}"
-# Devnet now rejects legacy sBPFv0-v2 deployments. Use Agave/Solana CLI 4.x
-# (cargo-build-sbf defaults to sBPFv3) and put that bin directory first on PATH.
-# Override SOLANA_BIN when the 4.x install is not the default `solana` binary.
+# sBPF version notes (verified empirically 2026-12-08):
+# - solana-cli 2.2.7 CLIENT-SIDE rejects sBPFv3 ELF deployment instantly
+#   ("sbpf_version required by the executable which are not enabled"), even
+#   though devnet itself executes v3 programs fine.
+# - devnet accepts and executes sBPFv2; build with
+#   `cargo build-sbf --arch v2` when using the 2.x CLI.
+# - `anchor build` alone produces sBPFv0 — acceptable but oldest encoding.
 SOLANA_BIN="${SOLANA_BIN:-solana}"
 if ! command -v "$SOLANA_BIN" >/dev/null 2>&1; then
   echo "ERROR: Solana CLI not found: $SOLANA_BIN" >&2
@@ -20,13 +24,13 @@ fi
 SOLANA_PATH=$(command -v "$SOLANA_BIN")
 export PATH="$(dirname "$SOLANA_PATH"):$PATH"
 SOLANA_MAJOR=$(solana --version | awk '{print $2}' | cut -d. -f1)
-BUILD_SBF_MAJOR=$(cargo-build-sbf --version 2>/dev/null | awk '{print $2}' | cut -d. -f1 || echo 0)
-if [ "${SOLANA_MAJOR:-0}" -lt 4 ] || [ "${BUILD_SBF_MAJOR:-0}" -lt 4 ]; then
-  echo "ERROR: devnet deployment requires Agave/Solana CLI 4.x with sBPFv3 cargo-build-sbf." >&2
-  echo "Current: $(solana --version 2>&1 | head -1); $(cargo-build-sbf --version 2>&1 | head -1)" >&2
-  echo "Install Agave 4.4.x+ or rerun with SOLANA_BIN=/path/to/agave/bin/solana." >&2
-  exit 1
+if [ "${SOLANA_MAJOR:-0}" -ge 4 ]; then
+  SBPF_ARCH=v3
+else
+  # 2.x CLI client-side rejects v3 ELFs; v2 is the newest deployable arch.
+  SBPF_ARCH=v2
 fi
+echo "using sBPF arch: $SBPF_ARCH"
 ADDR=$(solana address -k "$WALLET")
 BAL=$(solana balance -u devnet -k "$WALLET" | awk '{print $1}')
 echo "deployer: $ADDR  balance: $BAL SOL"
@@ -35,8 +39,9 @@ if (( $(echo "$BAL < 7.5" | bc -l) )); then
   echo "WARN: balance under 7.5 SOL — deploy may fail partway (program rent)."
 fi
 
-echo "== anchor build =="
+echo "== cargo build-sbf (--arch $SBPF_ARCH) =="
 anchor build
+cargo build-sbf --manifest-path programs/wrapsynth-vault-manager/Cargo.toml --arch "$SBPF_ARCH"
 
 echo "== deploy wrapsynth_vault_manager =="
 anchor deploy --provider.cluster devnet --provider.wallet "$WALLET" \

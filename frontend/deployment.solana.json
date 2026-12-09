@@ -1,27 +1,26 @@
 {
   "cluster": "devnet",
   "rpc": "https://api.devnet.solana.com",
-  "programId": "38jbcSgBENeQ9xV2oqVVPYue6wdgpTBprAhJ3oUjpczZ",
+  "programId": "DtHeijz8eBf3WfqmRHSTaZ9cMwqwfrzWJpycERnWRHHE",
   "deployerAuthority": "7FvX1WSggPmLNVsoQSWkYabEFHGSzetYJGfbz4vwyowU",
-  "globalState": "A3zPwF85kEXrmwCGteF988i2vhh1xvfvvM5GyCbMdSsm",
-  "wsxmrMint": "9uEWNvGjcj8ScdTkwtojXunLbFS2mXQuH2zYXPFreeQi",
-  "collateralMint": "AzbtcKwopNvTiSEzLtQ4HaHCoq8dW8oBQTb1vWsTxVNm",
-  "collateralDecimals": 6,
-  "collateralKind": "devnet USDC substitute \u2014 locally created test mint, no real value",
-  "collateralMintAuthority": "7FvX1WSggPmLNVsoQSWkYabEFHGSzetYJGfbz4vwyowU",
-  "programCollateralVault": "AMhge8HgPczak2e5ERgoHUf3m2bQxAU2skEZGTAyhhLK",
+  "globalState": "3Cm3n8cYTxs8XjMkg5zrDR2UqsmZThXYvPiy9gNzKw7m",
+  "wsxmrMint": "6DQxpGN3wSt3yDTxWr4xUVoEFZmU77BgsihdhLLdhnPg",
+  "collateralMint": "So11111111111111111111111111111111111111112",
+  "collateralDecimals": 9,
+  "collateralKind": "Wrapped SOL (NATIVE_MINT, 9 decimals)",
+  "programCollateralVault": "B4kKQCgRWutL2k2bKV34GWy23m2ij77D4JGHLXChWnTW",
   "market": {
-    "pool": "96PXPSwFDuPH7qeHSEsopQfAugfkK2HdvtT4TSiEPYfx",
-    "collateralVault": "6ibZvxP6hde8hRkjRRqESQM3xVR82RfLVY9citb1mPyK",
-    "wsxmrVault": "8Ur6sbr6R5UCmMYVfgKdpBFNqxokvo8f3e5c8CAkPGBK",
-    "coLpRequestEscrow": "BekSycfbRFuoxTakMTKi7yKenzdBHUo7bYNiSyBqrfkk",
+    "pool": "JHPqwDCo1HuHSUa9dQ8M1pwpQiye4gW8MdnmYcRtwZG",
+    "collateralVault": "FY7VD7ae3NfdsBfWfnDfdL62NPdv8xcYWNrAR6udwDWX",
+    "wsxmrVault": "542LinEvJjsT7x3YSw8HF8Z4LF4BKmxrgN6Cw2z8Woq5",
+    "coLpRequestEscrow": "4HeKbtTC41LJF5GTBSzKJuF2mjvYcbYgJcniEeYU78wq",
     "twapWindowsSeconds": [
       7200,
       21600,
       86400
     ],
     "minLiquidityShares": "80000000",
-    "minDepthCollateralRaw": "50000000",
+    "minDepthCollateralRaw": "5000000000",
     "bootstrapDebtCapRaw": "2500000000",
     "bootstrapVaultDebtCapRaw": "500000000",
     "circularityNote": "protocol co-LP depth counts toward activation by design; independent manipulation resistance is limited in capped beta"
@@ -46,26 +45,15 @@
   },
   "transactions": {
     "collateralMint": null,
-    "initialize": null,
-    "initializeMarket": null,
-    "bootstrapCaps": null
+    "initialize": "3V3NJHaUyYsXqnc67DbhDAWLVEVGJRYkNYZGDhc8LDZoEEJJjNGPCJNhRKhfEsG5ALb8LNXe3sjt4sZvEzwUfttk",
+    "initializeMarket": "5nSNcLhMPQuTtreWu7tYq3vveVbQanoRtofA7GLNxo3fQFP4UFUG7EkJtfbU9m1h942NV3deNAoVvAa9ifbp426R",
+    "bootstrapCaps": "2YDQkcXMvLPQ4cFpuGDa5qFcHTiQ25nbx71JVKmcq3KA4fho9FrinmCJXK9M12PAKZWKUUHzGCwiXWew4F1YJXvz"
   },
-  "generatedAt": "2026-12-06T22:18:28.544Z",
-  "oracleBootstrap": {
-    "note": "Fresh asset-leg deployment. Oracle activation remains time-weighted: user-requested positions, not LP self-opens, supply external credit, and the pool must stay above liquidity/depth floors for the full longest configured window."
-  },
+  "generatedAt": "2026-12-09T01:17:43.480Z",
   "network": "solana",
-  "wsXmrHub": "38jbcSgBENeQ9xV2oqVVPYue6wdgpTBprAhJ3oUjpczZ",
-  "wsXMR": "9uEWNvGjcj8ScdTkwtojXunLbFS2mXQuH2zYXPFreeQi",
-  "liquidityRouter": "A3zPwF85kEXrmwCGteF988i2vhh1xvfvvM5GyCbMdSsm",
+  "wsXmrHub": "DtHeijz8eBf3WfqmRHSTaZ9cMwqwfrzWJpycERnWRHHE",
+  "wsXMR": "6DQxpGN3wSt3yDTxWr4xUVoEFZmU77BgsihdhLLdhnPg",
+  "liquidityRouter": "3Cm3n8cYTxs8XjMkg5zrDR2UqsmZThXYvPiy9gNzKw7m",
   "collateralTokenProgram": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
-  "wsxmrTokenProgram": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
-  "vaults": [
-    "BzhNG6MFgoDdEs7XezVVugruvhKSaze9MuNNChZ2yQGu"
-  ],
-  "lpAddress": "8bs3PZqoaKi4c3Eq6rosgxC3uCQwHxKnqy7w24MdsS6",
-  "programDeploymentSignature": "4DVgnUcRpoDMRFnYPKNHk25mEDwTxab3YWCZCGGjhLi99T1JAnVRYifdcniP6Qjp8zJb4WcRBRxs4tmRGLKoCSR3",
-  "programBinarySha256": "3a6ed4ca17c84e007be3b841b4852d7927e49dcfcb0ec97b4493f1c59214a1f5",
-  "lastProgramDataLength": 1261744,
-  "programUpgradeSignature": "5q3KFju2esa6xkkenSRaQuxBMPq9MKZWCYQMbs5yprFfMpHfb1bhQVDgnSKbXQkmpUkFDAFerdcSVWCbdec9ThpG"
+  "wsxmrTokenProgram": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
 }

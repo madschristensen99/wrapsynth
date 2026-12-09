@@ -55,21 +55,46 @@ defense = arb-imposed hold cost ≈ 5–20× pool depth at 2–10min arb latency
 1. `cargo build-sbf` production — record sha256, commit hash, tag the commit.
 2. Deploy program with vanity keypair if grind succeeded (`monero…` prefix),
    else fresh keypair. Verify dump == build byte-exact.
-3. Create wsXMR mint (Token-2022), wire authority to program PDA.
-4. `initialize` global state with real USDC as collateral mint.
-5. `initialize_market` with production windows/floors.
-6. Write + publish deployment manifest (same schema as devnet).
-7. **Transfer upgrade authority to multisig** (Squads) — same day.
-8. Seed initial pool liquidity. LP bootstrap co-LP alone is **not sufficient**:
+3. Run `scripts/mainnet-setup.js` — it verifies native USDC on-chain, runs
+   `initialize` (which also pre-funds the sol_escrow rent floor — required, see
+   note below), runs `initialize_market` with production windows/floors, sets
+   the bootstrap debt caps, and writes `mainnet/mainnet-config.json`. Required
+   env: `MAINNET_URL`, `MAINNET_PROGRAM_ID`, `MIN_LIQUIDITY_SHARES`,
+   `MIN_DEPTH_COLLATERAL_RAW`, `BOOTSTRAP_GLOBAL_CAP_RAW`,
+   `BOOTSTRAP_VAULT_CAP_RAW` (no silent defaults for real money).
+4. Run `node scripts/sync-frontend-config.js mainnet` — copies the config into
+   the browser bundle inputs, writes `frontend/deployment.solana.json`, and
+   rebuilds `frontend/js/solana/sdk.js`. The frontend renders mainnet-beta
+   banners/labels/explorer links automatically from the manifest cluster.
+5. **Transfer upgrade authority to multisig** (Squads) — same day, plus
+   `transfer_authority` for `GlobalState.authority` (controls mint pause,
+   bootstrap caps, and the ratchet-only `set_market_floors` oracle floor
+   governance — floors can only be raised, never lowered).
+6. Seed initial pool liquidity. LP bootstrap co-LP alone is **not sufficient**:
    LP self-opened positions receive zero external-oracle credit. Seed enough
    user-requested/external co-LP liquidity that risk-weighted external credit is
    at least 5% of shares (in practice user-requested positions must represent at
    least 10% of current shares), then keep the pool continuously above the
    liquidity/depth floors for the full longest TWAP window. Activation is
    time-weighted and is not immediate.
-9. Start arbiter (--act), cranks, liquidator — verify heartbeats before users.
-10. First tortoise mint: owner executes one full lifecycle with tiny value.
-11. Open to curated beta users with caps.
+7. Start the peg keeper (`PEG_DRY_RUN=0 node scripts/pegBot.js` — the canonical
+   arbitrage defender; `arbiter.js` is a deprecated shim delegating to it),
+   cranks, liquidator — verify heartbeats before users. The liquidator now
+   permissionlessly unwinds co-LP positions, resolves in-flight burns, and
+   opens auctions during OPEN_DELAY, so kicked vaults cannot stall.
+8. LP server: point `DEVNET_CONFIG` at `mainnet/mainnet-config.json` with
+   `MONERO_NETWORK=mainnet` and both wallet-rpc instances. The startup gate
+   refuses to run mainnet with `SKIP_DEPOSIT_VERIFICATION`, missing
+   `MONERO_WALLET_RPC_URL`, or missing `LP_MONERO_ADDRESS`.
+9. First tortoise mint: owner executes one full lifecycle with tiny value.
+10. Open to curated beta users with caps.
+
+**sol_escrow rent note**: `initialize` permanently pre-funds the zero-data SOL
+griefing escrow to rent exemption. Without the floor, partial withdrawal
+remainders could leave the escrow in the non-rent-exempt (0, 890880) lamport
+range and every griefing-deposit transfer would revert with
+InsufficientFundsForRent. The floor is never spent because withdrawal payouts
+are always exactly the user-credited amounts.
 
 ## 4. Governance
 
@@ -83,7 +108,7 @@ defense = arb-imposed hold cost ≈ 5–20× pool depth at 2–10min arb latency
 
 | Process | Machine | Cadence |
 |---|---|---|
-| arbiter --act | this machine initially, VPS later | 30s loop |
+| pegBot (PEG_DRY_RUN=0) | this machine initially, VPS later | 15s loop |
 | cranks | same | 15s tick |
 | liquidator | same | 60s scan |
 | LP server (mint/burn pipelines) | same | event loop |
@@ -93,11 +118,14 @@ defense = arb-imposed hold cost ≈ 5–20× pool depth at 2–10min arb latency
 ## 6. Kill-switch criteria — pre-committed
 
 Halt new mints (deactivate vaults) and notify users to burn+exit if ANY:
-- arbiter inventory exhausted twice in 24h (defense failing);
+- peg keeper inventory exhausted twice in 24h (defense failing) — the keeper
+  self-reports inventory depletion vs pool reserves every trade;
 - any liquidation settles at a loss vs par;
 - any unexplained discrepancy in collateral conservation reconciliation
   (cranks report);
-- XMR price moves > 40% in 24h (parameters stale);
+- the XMR/SOL ratio moves > 40% in 24h in either direction (parameters
+  stale) — collateral is WSOL, so a SOL crash squeezes vault coverage just
+  as much as an XMR rally; evaluate both assets, not XMR/USD alone;
 - any Solana mainnet instability event affecting liquidation timing.
 
 ## 7. Known accepted risks (no audit — disclosed to beta users)

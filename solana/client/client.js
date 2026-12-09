@@ -9,9 +9,10 @@ import * as pdas from './pdas.js';
 import * as accounts from './accounts.js';
 import * as secrets from './secrets.js';
 import * as events from './events.js';
+import * as wsol from './wsol.js';
 import { loadConfig, loadIdl, loadKeypair } from './config.js';
 
-export { conn_, pdas, accounts, secrets, events };
+export { conn_, pdas, accounts, secrets, events, wsol };
 export { TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID, SystemProgram, PublicKey };
 
 export class WrapSynthClient {
@@ -52,6 +53,8 @@ export class WrapSynthClient {
   get globalState() { return this.cfg.globalState; }
   get wsxmrMint() { return this.cfg.wsxmrMint; }
   get collateralMint() { return this.cfg.collateralMint; }
+  get collateralDecimals() { return this.cfg.collateralDecimals; }
+  get isNativeWsol() { return wsol.isNativeWsol(this.cfg.collateralMint); }
   get programCollateralVault() { return this.cfg.programCollateralVault; }
   get programCollateralAta() { return this.cfg.programCollateralVault; } // legacy alias
   get marketPool() { return this.cfg.marketPool; }

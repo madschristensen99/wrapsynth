@@ -3,17 +3,16 @@
 //
 //   DEVNET_URL=https://... node scripts/devnet-setup.js
 //
-// SPL-collateral/endogenous-market deployment. Creates (idempotently):
-//   - a 6-decimal devnet collateral substitute mint (key persisted locally)
+// SPL-collateral/endogenous-market deployment. Uses canonical Wrapped SOL
+// (NATIVE_MINT, 9 decimals) and initializes (idempotently):
 //   - protocol initialize (GlobalState, wsXMR mint, program collateral vault)
-//   - the program-owned wsXMR/collateral market and risk-oracle configuration
+//   - the program-owned wsXMR/WSOL market and risk-oracle configuration
 // Writes devnet/devnet-config.json consumed by smoke tests, LP server, frontend.
 "use strict";
 
 const fs = require("fs");
 const path = require("path");
 const {
-  Keypair,
   SystemProgram,
   SYSVAR_RENT_PUBKEY,
   LAMPORTS_PER_SOL,
@@ -21,7 +20,7 @@ const {
 const {
   TOKEN_PROGRAM_ID,
   TOKEN_2022_PROGRAM_ID,
-  createMint,
+  NATIVE_MINT,
   getMint,
 } = require("@solana/spl-token");
 const anchor = require("@coral-xyz/anchor");
@@ -32,12 +31,10 @@ const L = require("./devnet-lib");
 const SHORT_WINDOW = 2 * 60 * 60;
 const MEDIUM_WINDOW = 6 * 60 * 60;
 const LONG_WINDOW = 24 * 60 * 60;
-// With the devnet seeding plan one balanced co-LP position is ~25.1m shares.
-// Four independent vaults are required to cross the 80m floor while each stays
-// under the 50% concentration cap. Units are pool shares, not token base units.
+// Pool share floor (sqrt(lamports * wsxmr_raw)); sized for 9-decimal WSOL.
 const MIN_LIQUIDITY = new anchor.BN("80000000");
-// 50 collateral units of pool depth, in raw 6-decimal collateral units.
-const MIN_DEPTH_VALUE = new anchor.BN("50000000");
+// 5 SOL of total pool depth, in raw 9-decimal WSOL lamports.
+const MIN_DEPTH_VALUE = new anchor.BN("5000000000");
 
 async function main() {
   const admin = L.adminKeypair();
@@ -59,51 +56,22 @@ async function main() {
       );
   }
 
-  // ── 1. Collateral substitute mint (6 decimals, clearly devnet-only) ──────
-  // Use a dedicated legacy-SPL mint file; the older collateral-mint.json was a
-  // Token-2022 experiment and is intentionally not reused for this deployment.
-  const mintFile = path.join(L.KEY_DIR, "collateral-mint-spl.json");
-  const collateralKp = fs.existsSync(mintFile)
-    ? L.loadKeypair(mintFile)
-    : L.keypairOrNew("collateral-mint-spl.json");
-  const collateralMint = collateralKp.publicKey;
-  let collateralMintTx = null;
-  const mintInfo = await conn.getAccountInfo(collateralMint);
-  if (!mintInfo) {
-    collateralMintTx = await createMint(
-      conn,
-      admin,
-      admin.publicKey,
-      null,
-      6,
-      collateralKp,
-      undefined,
-      TOKEN_PROGRAM_ID
-    );
-    console.log(
-      "created devnet collateral mint:",
-      collateralMint.toBase58(),
-      collateralMintTx
-    );
-  } else {
-    const mint = await getMint(
-      conn,
-      collateralMint,
-      undefined,
-      TOKEN_PROGRAM_ID
-    );
-    if (mint.decimals !== 6)
-      throw new Error("collateral mint exists but is not 6 decimals");
-    if (!mint.mintAuthority || !mint.mintAuthority.equals(admin.publicKey)) {
-      throw new Error(
-        "collateral mint exists but admin is not its mint authority"
-      );
-    }
-    console.log(
-      "using existing devnet collateral mint:",
-      collateralMint.toBase58()
-    );
-  }
+  // ── 1. Canonical Wrapped SOL mint (NATIVE_MINT, 9 decimals) ──────────────
+  const collateralMint = NATIVE_MINT;
+  const collateralMintTx = null;
+  const mint = await getMint(
+    conn,
+    collateralMint,
+    undefined,
+    TOKEN_PROGRAM_ID
+  );
+  if (mint.decimals !== 9)
+    throw new Error("collateral mint is not 9 decimals");
+  console.log(
+    "using canonical WSOL collateral mint:",
+    collateralMint.toBase58(),
+    "(9 decimals)"
+  );
 
   const globalState = L.findPda([L.GLOBAL_STATE_SEED]);
   const wsxmrMint = L.findPda([L.WSXMR_MINT_SEED]);
@@ -123,6 +91,7 @@ async function main() {
         wsxmrMint,
         collateralMint,
         programCollateralVault,
+        solEscrow: L.findPda([L.SOL_ESCROW_SEED]),
         tokenProgram: TOKEN_2022_PROGRAM_ID,
         collateralTokenProgram: TOKEN_PROGRAM_ID,
         systemProgram: SystemProgram.programId,
@@ -207,10 +176,8 @@ async function main() {
     globalState: globalState.toBase58(),
     wsxmrMint: wsxmrMint.toBase58(),
     collateralMint: collateralMint.toBase58(),
-    collateralDecimals: 6,
-    collateralKind:
-      "devnet USDC substitute — locally created test mint, no real value",
-    collateralMintAuthority: admin.publicKey.toBase58(),
+    collateralDecimals: 9,
+    collateralKind: "Wrapped SOL (NATIVE_MINT, 9 decimals)",
     programCollateralVault: programCollateralVault.toBase58(),
     market: {
       pool: marketPool.toBase58(),

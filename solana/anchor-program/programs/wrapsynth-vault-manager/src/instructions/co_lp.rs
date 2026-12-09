@@ -133,6 +133,41 @@ pub fn set_bootstrap_debt_caps(
     Ok(())
 }
 
+// ─── oracle security floor governance ────────────────────────────────────────
+/// Raise the market oracle activation floors as TVL grows. Ratchet-only: the
+/// authority can never lower min_liquidity or min_depth_value, so moving the
+/// authority to a multisig cannot be used to weaken oracle security — only a
+/// program upgrade could. Floors are written once at initialize_market and
+/// otherwise immutable without this instruction.
+pub fn set_market_floors(
+    ctx: Context<SetMarketFloors>,
+    min_liquidity: u128,
+    min_depth_value: u64,
+) -> Result<()> {
+    let global = ctx.accounts.global_state.load()?;
+    require!(
+        ctx.accounts.authority.key() == global.authority,
+        WrapSynthError::OnlyDeployer
+    );
+    require!(
+        global.market_pool == ctx.accounts.market_pool.key(),
+        WrapSynthError::InvalidMarketPool
+    );
+    let pool = &mut ctx.accounts.market_pool;
+    require!(
+        min_liquidity >= pool.min_liquidity && min_depth_value >= pool.min_depth_value,
+        WrapSynthError::InvalidValue
+    );
+    pool.min_liquidity = min_liquidity;
+    pool.min_depth_value = min_depth_value;
+    msg!(
+        "Market oracle floors set: min_liquidity {} shares, min_depth_value {}",
+        min_liquidity,
+        min_depth_value
+    );
+    Ok(())
+}
+
 // ─── shared liquidity accounting ─────────────────────────────────────────────
 
 fn validate_market_accounts(
@@ -1047,6 +1082,15 @@ pub struct InitializeMarket<'info> {
 
 #[derive(Accounts)]
 pub struct SetBootstrapDebtCaps<'info> {
+    pub authority: Signer<'info>,
+    #[account(seeds = [GLOBAL_STATE_SEED], bump)]
+    pub global_state: AccountLoader<'info, GlobalState>,
+    #[account(mut, seeds = [MARKET_POOL_SEED], bump = market_pool.bump)]
+    pub market_pool: Box<Account<'info, MarketPool>>,
+}
+
+#[derive(Accounts)]
+pub struct SetMarketFloors<'info> {
     pub authority: Signer<'info>,
     #[account(seeds = [GLOBAL_STATE_SEED], bump)]
     pub global_state: AccountLoader<'info, GlobalState>,

@@ -1,7 +1,7 @@
 /// Safe math helpers — all intermediate calculations use u128.
 ///
-/// Threshold semantics: collateral base units per 1e8 wsXMR. For the devnet
-/// USDC substitute, 420_000_000 means 420 collateral units per 1 wsXMR.
+/// Threshold semantics: collateral lamports per 1e8 wsXMR. For 9-decimal WSOL,
+/// 1_500_000_000 means 1.5 SOL per 1 wsXMR.
 use crate::constants::*;
 use crate::state::{MarketPool, Vault};
 

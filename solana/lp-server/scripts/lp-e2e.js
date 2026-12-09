@@ -9,9 +9,9 @@
 //   node scripts/lp-e2e.js      # terminal 2
 
 import { Keypair, PublicKey, SystemProgram, Transaction, ComputeBudgetProgram } from '@solana/web3.js';
-import { TOKEN_2022_PROGRAM_ID, getAssociatedTokenAddressSync, createAssociatedTokenAccountInstruction, getAccount, ASSOCIATED_TOKEN_PROGRAM_ID } from '@solana/spl-token';
+import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID, getAssociatedTokenAddressSync, createAssociatedTokenAccountInstruction, getAccount, ASSOCIATED_TOKEN_PROGRAM_ID } from '@solana/spl-token';
 import BN from 'bn.js';
-import { WrapSynthClient, secrets, accounts } from '../../client/client.js';
+import { WrapSynthClient, secrets, accounts, wsol } from '../../client/client.js';
 import { mintRequestPda, mintRequestId, burnRequestPda, burnRequestId } from '../../client/pdas.js';
 import { sendAndConfirm } from '../../client/connection.js';
 
@@ -40,6 +40,25 @@ async function createAta(mint, owner, payer = lp) {
 const statusOf = async (pda) =>
   accounts.statusName((await c.fetchRetry(() => c.program.account.mintRequest.fetch(pda))).status);
 
+// Wrap native SOL into the LP WSOL ATA (deficit only) then deposit in one tx.
+async function depositSolCollateral(amountBn) {
+  const lpCollAta = wsol.wsolAtaOf(lp.publicKey);
+  let existing = 0n;
+  try { existing = BigInt((await getAccount(c.conn, lpCollAta, undefined, TOKEN_PROGRAM_ID)).amount.toString()); } catch {}
+  const need = BigInt(amountBn.toString());
+  const wrapIxs = wsol.wrapSolInstructions(lp.publicKey, need, c.collateralMint, existing);
+  const tx = await c.program.methods.depositCollateral(amountBn).accounts({
+    lp: lp.publicKey, vault: vaultPda, globalState: c.globalState,
+    marketPool: c.marketPool,
+    collateralMint: c.collateralMint,
+    lpCollateralAta: lpCollAta,
+    vaultCollateralEscrow, auction: null, bondEscrow: null,
+    collateralTokenProgram: TOKEN_PROGRAM_ID,
+  }).transaction();
+  tx.instructions.unshift(...wrapIxs);
+  await send(tx, [lp]);
+}
+
 // ── 1. LP vault setup (idempotent) ─────────────────────────────────────────
 console.log('lp:', lp.publicKey.toBase58(), 'vault:', vaultPda.toBase58());
 if (!(await c.conn.getAccountInfo(vaultPda))) {
@@ -47,6 +66,9 @@ if (!(await c.conn.getAccountInfo(vaultPda))) {
   const rentFloor = await c.conn.getMinimumBalanceForRentExemption(0);
   const createIx = await c.program.methods.createVault().accounts({
     lp: lp.publicKey, vault: vaultPda, globalState: c.globalState,
+    collateralMint: c.collateralMint,
+    vaultCollateralEscrow,
+    collateralTokenProgram: TOKEN_PROGRAM_ID,
     systemProgram: SystemProgram.programId,
   }).instruction();
   await send(new Transaction().add(createIx, SystemProgram.transfer({
@@ -54,22 +76,14 @@ if (!(await c.conn.getAccountInfo(vaultPda))) {
   await rpcIx(c.program.methods.setVaultMarketMetrics(Number(MINT_FEE_BPS), Number(BURN_REWARD_BPS)).accounts({
     lp: lp.publicKey, vault: vaultPda,
   }), []);
-  await rpcIx(c.program.methods.depositCollateral(new BN('2000000000')).accounts({
-    lp: lp.publicKey, vault: vaultPda, globalState: c.globalState,
-    vaultCollateralEscrow, auction: null, bondEscrow: null,
-    systemProgram: SystemProgram.programId,
-  }), []);
-  console.log('[vault] configured + 2 SOL deposited');
+  await depositSolCollateral(new BN('6000000000'));
+  console.log('[vault] configured + 6 SOL deposited');
 } else {
   const v = await c.fetchRetry(() => c.program.account.vault.fetch(vaultPda));
   console.log('[vault] exists — collateral:', v.collateralAmount.toString(), 'debt:', v.normalizedDebt.toString());
   if (v.collateralAmount.toString() === '0') {
-    await rpcIx(c.program.methods.depositCollateral(new BN('2000000000')).accounts({
-      lp: lp.publicKey, vault: vaultPda, globalState: c.globalState,
-      vaultCollateralEscrow, auction: null, bondEscrow: null,
-      systemProgram: SystemProgram.programId,
-    }), []);
-    console.log('[vault] deposited 2 SOL');
+    await depositSolCollateral(new BN('6000000000'));
+    console.log('[vault] deposited 6 SOL');
   }
 }
 
@@ -102,7 +116,7 @@ await rpcIx(c.program.methods.setMinterWhitelist(user.publicKey, true).accounts(
   lp: lp.publicKey, vault: vaultPda }), []);
 
 const userSecret = secrets.makeSecret();
-const XMR_AMOUNT = 4n * 10n ** 12n;
+const XMR_AMOUNT = 3n * 10n ** 11n; // 0.3 XMR — fits the 12 SOL/wsXMR floor on a 6 SOL vault
 const MINT_WSXMR = XMR_AMOUNT / 10_000n;
 const EXPECTED_MINT_FEE = MINT_WSXMR * MINT_FEE_BPS / 10_000n;
 const EXPECTED_MINT_NET = MINT_WSXMR - EXPECTED_MINT_FEE;

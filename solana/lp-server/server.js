@@ -43,6 +43,36 @@ console.error = (...args) => {
 };
 
 const client = WrapSynthClient.fromDevnet(cfg.lpKeypairPath, cfg.devnetConfigPath);
+
+// ── Mainnet safety gate ─────────────────────────────────────────────────────
+// Refuse to start against a mainnet deployment with any devnet-style bypass or
+// missing Monero infrastructure. SKIP_DEPOSIT_VERIFICATION would let mints be
+// marked ready without real XMR arriving — catastrophic with real money — and
+// without LP_MONERO_ADDRESS swept deposit recovery is impossible.
+if (client.cfg.cluster === 'mainnet-beta' || client.cfg.cluster === 'mainnet') {
+  const fatal = [];
+  if (process.env.SKIP_DEPOSIT_VERIFICATION) {
+    fatal.push('SKIP_DEPOSIT_VERIFICATION is set — XMR deposits would go unverified');
+  }
+  if (process.env.MONERO_NETWORK && process.env.MONERO_NETWORK !== 'mainnet') {
+    fatal.push(`MONERO_NETWORK=${process.env.MONERO_NETWORK} — must be mainnet`);
+  }
+  if (!process.env.MONERO_WALLET_RPC_URL) {
+    fatal.push('MONERO_WALLET_RPC_URL missing — cannot scan mint deposits');
+  }
+  if (!cfg.lpMoneroAddress) {
+    fatal.push('LP_MONERO_ADDRESS missing — swept mint deposits have no destination');
+  }
+  if (fatal.length) {
+    console.error('REFUSING to start mainnet LP node:');
+    for (const f of fatal) console.error(`  - ${f}`);
+    process.exit(1);
+  }
+  console.log('[startup] mainnet safety gate passed — deposit verification enforced');
+} else if (process.env.SKIP_DEPOSIT_VERIFICATION === '1') {
+  console.log('[startup] WARNING: SKIP_DEPOSIT_VERIFICATION=1 — devnet/test use only');
+}
+
 const lpPubkey = client.payer.publicKey;
 const vault = client.vaultPda(lpPubkey);
 const mintSecrets = new JsonStore(cfg.secretsFile);
