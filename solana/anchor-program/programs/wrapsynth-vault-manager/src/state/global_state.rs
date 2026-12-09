@@ -2,16 +2,22 @@ use anchor_lang::prelude::*;
 
 #[account(zero_copy)]
 pub struct GlobalState {
-    /// Deployer/admin pubkey (one-time router setup)
+    /// Deployer/admin pubkey. Mutated only through the two-step
+    /// transfer_authority/accept_authority handshake.
     pub authority: Pubkey,
     /// wsXMR SPL Token 2022 mint address
     pub wsxmr_mint: Pubkey,
     /// Collateral SPL token mint (Wrapped SOL / NATIVE_MINT; 9 decimals)
     pub collateral_mint: Pubkey,
-    /// Authorized liquidity router program
-    pub liquidity_router: Pubkey,
+    /// Pending authority in the two-step transfer handshake. Zero when no
+    /// transfer is in progress. This slot replaced the removed liquidity-router
+    /// trusted hot path; there is intentionally no router exemption anywhere.
+    pub pending_authority: Pubkey,
     /// Program-owned endogenous wsXMR/collateral market pool PDA
     pub market_pool: Pubkey,
+    /// Optional emergency pause role. It can pause new mints but cannot unpause
+    /// or exercise any other authority power.
+    pub pauser: Pubkey,
 
     /// Total wsXMR debt across all vaults (8 decimals)
     pub global_total_debt: u64,
@@ -28,7 +34,8 @@ pub struct GlobalState {
     pub global_bad_debt: u64,
     /// wsXMR debt currently locked in pending burn requests
     pub global_pending_burn_debt: u64,
-    /// Global nonce for request ID generation
+    /// Deprecated shared request nonce, retained only as reserved layout space.
+    /// Request IDs are client-chosen and PDA uniqueness is enforced by init.
     pub request_nonce: u64,
     /// Number of vault PDAs ever created. Debt reconciliation must include all
     /// of them; otherwise a partial vault subset could artificially lower the cap.
@@ -36,15 +43,18 @@ pub struct GlobalState {
     pub bump: u8,
     /// Non-zero pauses new mint initiation while keeping burns/exits/liquidations live
     pub mint_paused: u8,
+    /// Non-zero requires every new vault LP to have a governance-created
+    /// VaultAllowlistEntry. Enabled by default for capped-beta operation.
+    pub vault_allowlist_enabled: u8,
     /// Explicit padding so the struct is Pod-compatible (no implicit alignment padding)
-    pub _reserved: [u8; 6],
+    pub _reserved: [u8; 5],
 }
 
 impl GlobalState {
     /// Account discriminator + all fields (zero-copy, no implicit padding).
-    /// Pubkeys: 5 * 32 = 160
+    /// Pubkeys: 6 * 32 = 192
     /// u64s: 8 * 8 = 64
-    /// u8 bump + 7 reserved = 8
-    /// Total data: 8 + 160 + 64 + 8 = 240
-    pub const LEN: usize = 8 + 160 + 64 + 8; // = 240
+    /// u8 flags/padding: 8
+    /// Total data: 8 + 192 + 64 + 8 = 272
+    pub const LEN: usize = 8 + 192 + 64 + 8;
 }

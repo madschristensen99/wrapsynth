@@ -113,3 +113,12 @@ The repo has NO deploy keypair for the production program id `DtHeijz...`; `targ
 - Post-M3 unwind semantics: the vault's wsXMR share is burned against vault debt in unwind_co_lp; the lp_wsxmr_ata account no longer exists on UnwindCoLP and LP wallets see zero wsXMR delta.
 - Mint/burn user slippage bounds: initiate_mint(xmr_amount, commitment, pubkey, request_id, max_fee_bps, max_griefing_deposit) and request_burn(..., min_burn_reward_bps). Scripts pass generous bounds (1000bps/u64max/0); the frontend passes the vault's current configured values.
 
+
+## Dec 2026 mainnet-readiness remediation (post C1/H1/H2/H3 audit)
+- `GlobalState`/`MarketPool` layouts changed again: pending authority, pauser, oracle-enable flag, bootstrap-cap timelock fields, and per-LP vault allowlist entries. Pre-remediation devnet/mainnet accounts are layout-incompatible; use a fresh deployment/reinitialization, not an upgrade-in-place.
+- `redeem_par` is intentionally pro-rata capped: `min(par, amount * redeemable_collateral / actual_debt)`. Do not "fix" tests by expecting full threshold-par payouts on underbacked vaults.
+- `request_burn_from_router`/`set_liquidity_router` no longer exist. Client request IDs are client-chosen nonzero unique IDs; `nextRequestNonce` generates a local random nonce and does NOT read the legacy global nonce.
+- Bootstrap caps bind in both oracle modes. First cap configuration while debt/pending debt and existing caps are zero applies immediately; later increases require two identical calls separated by `BOOTSTRAP_CAP_TIMELOCK_SECONDS` (5s test-lifecycle, 24h production).
+- Oracle activation requires `set_oracle_enabled(true)` in addition to market floors. Vault creation requires a `vault_allowlist` entry while the beta allowlist is enabled; pass `vaultAllowlistEntry` in `createVault` accounts (or `null` when testing rejection).
+- `transfer_authority` is now propose-only and must be completed by `accept_authority` from the pending key. `pauser` can pause but not unpause.
+- LP/keeper transaction plumbing adds compute-unit price by default (`PRIORITY_FEE_MICROLAMPORTS`, default 1000). Set it to 0 to disable. The LP server keys mints only for on-chain whitelisted minters unless `LP_KEY_UNWHITELISTED_MINTS=1` or `LP_MINTER_ALLOWLIST` is set.

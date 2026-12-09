@@ -3,7 +3,8 @@
 
 const fs = require("fs");
 const path = require("path");
-const { Connection, Keypair, PublicKey, SystemProgram } = require("@solana/web3.js");
+const { Connection, Keypair, PublicKey, SystemProgram, ComputeBudgetProgram } = require("@solana/web3.js");
+const crypto = require("crypto");
 const anchor = require("@coral-xyz/anchor");
 
 const DEVNET_URL = process.env.DEVNET_URL || "https://api.devnet.solana.com";
@@ -35,6 +36,7 @@ const MARKET_WSXMR_VAULT_SEED = Buffer.from("market_wsxmr_vault");
 const CO_LP_POSITION_SEED = Buffer.from("co_lp_position");
 const CO_LP_REQUEST_SEED = Buffer.from("co_lp_request");
 const CO_LP_REQUEST_ESCROW_SEED = Buffer.from("co_lp_request_escrow");
+const VAULT_ALLOWLIST_SEED = Buffer.from("vault_allowlist");
 
 const findPda = (seeds, pid = PROGRAM_ID) =>
   PublicKey.findProgramAddressSync(seeds, pid)[0];
@@ -119,8 +121,20 @@ async function confirm(sig, timeoutMs = 60_000) {
   throw new Error("confirmation timeout: " + sig);
 }
 
-/** Send + confirm via HTTP polling (429-safe). */
+function newRequestNonce() {
+  return BigInt("0x" + crypto.randomBytes(8).toString("hex")) || 1n;
+}
+
+function priorityFeeIx() {
+  const microLamports = Number(process.env.PRIORITY_FEE_MICROLAMPORTS || 1000);
+  return microLamports > 0 ? ComputeBudgetProgram.setComputeUnitPrice({ microLamports }) : null;
+}
+
+/** Send + confirm via HTTP polling (429-safe), with a configurable priority fee. */
 async function sendAndConfirm(tx, signers) {
+  const ix = priorityFeeIx();
+  if (ix && !tx.instructions.some((x) => x.programId.equals(ComputeBudgetProgram.programId) && x.data?.[0] === 3))
+    tx.instructions.unshift(ix);
   const sig = await conn.sendTransaction(tx, signers);
   await confirm(sig);
   return sig;
@@ -135,6 +149,26 @@ async function rpcIx(builder, signers, payer) {
   return sig;
 }
 
+
+/** Idempotently allowlist one LP key for capped-beta vault creation. */
+async function ensureVaultAllowlist(program, admin, lp) {
+  const entry = findPda([VAULT_ALLOWLIST_SEED, lp.toBuffer()]);
+  let allowed = false;
+  try {
+    allowed = !!(await program.account.vaultAllowlistEntry.fetch(entry)).allowed;
+  } catch {}
+  if (allowed) return null;
+  const tx = await program.methods
+    .setVaultAllowlist(lp, true)
+    .accounts({
+      authority: admin.publicKey,
+      globalState: findPda([GLOBAL_STATE_SEED]),
+      vaultAllowlistEntry: entry,
+      systemProgram: SystemProgram.programId,
+    })
+    .transaction();
+  return sendAndConfirm(tx, [admin]);
+}
 
 // ─── WSOL (NATIVE_MINT) helpers ──────────────────────────────────────────
 // Collateral is canonical 9-decimal Wrapped SOL. There is no mint authority,
@@ -185,7 +219,10 @@ module.exports = {
   CO_LP_POSITION_SEED,
   CO_LP_REQUEST_SEED,
   CO_LP_REQUEST_ESCROW_SEED,
+  VAULT_ALLOWLIST_SEED,
   findPda,
+  newRequestNonce,
+  ensureVaultAllowlist,
   conn,
   loadKeypair,
   saveKeypair,

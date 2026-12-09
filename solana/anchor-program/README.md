@@ -1,6 +1,6 @@
 # WrapSynth Vault Manager — Solana Program
 
-Experimental Solana/Anchor implementation of WrapSynth: minting and burning **wsXMR** backed by a **6-decimal SPL collateral token** in permissioned LP vaults. On devnet this is a clearly labelled USDC substitute, not native SOL and not real USDC.
+Experimental Solana/Anchor implementation of WrapSynth: minting and burning **wsXMR** backed by **canonical 9-decimal Wrapped SOL (WSOL)** in allowlisted LP vaults during capped beta.
 
 **No trusted third-party oracle.** The program never reads Pyth, Switchboard, RedStone, or a keeper-pushed price. Instead it uses a program-owned wsXMR/collateral constant-product market as an endogenous risk oracle: bucketed multi-window price/liquidity observations gate minting and liquidation, while bonded-kick Dutch auctions remain the collateral execution/discovery mechanism. LP-declared thresholds are collateral-unit quote floors and fallback terms, not protocol-verified solvency proofs.
 
@@ -41,7 +41,7 @@ The Solana port is deliberately **not** an Orca/Uniswap clone. Solana cannot obs
 
 | Concept | Current meaning |
 |---|---|
-| Collateral | SPL token with exactly 6 decimals (`COLLATERAL_TOKEN_DECIMALS = 6`); devnet USDC substitute in the current deployment |
+| Collateral | SPL token with exactly 9 decimals (`COLLATERAL_TOKEN_DECIMALS = 9`); production accepts only canonical WSOL/`NATIVE_MINT` |
 | wsXMR | 8 decimals |
 | `threshold` | Raw collateral base units per `1e8` wsXMR, declared by the LP. Static floor: `MIN_THRESHOLD_COLLATERAL` |
 | `par(wsxmr)` | `wsxmr × threshold / 1e8` in collateral base units |
@@ -59,7 +59,9 @@ Several Rust names are legacy and still say `lamports` (for example `threshold_l
 - liquidation threshold: lowest window price × 120%
 - inactive/unavailable windows: fail closed, leaving conservative static/fallback terms
 
-`coverage_threshold` is `max(vault.declared_threshold, endogenous_mint_threshold)` when active. Market-priced liquidation counts idle free collateral plus deployed collateral at face value; user-owned wsXMR in co-LP does not net against debt before unwind.
+Activation requires both the market floors/external-credit conditions and the authority-held `oracle_enabled` flag. Bootstrap debt caps bind in BOTH modes; activation changes pricing evidence, not the beta exposure limit.
+
+`coverage_threshold` is `max(vault.declared_threshold, endogenous_mint_threshold)` when active. Market-priced liquidation counts idle free collateral plus a conservative 70%-haircut, TWAP-anchored valuation of only the vault-owned collateral leg; user-owned wsXMR in co-LP never counts as backing.
 
 ## Auction liquidation
 
@@ -77,6 +79,8 @@ reauction                   # one retry of price discovery
 
 `open_auction` settles in-flight requests before seizure and bumps request nonces so stale requests cannot execute against the post-liquidation vault. Wrongful-kick semantics are fallback-mode legacy logic; under active endogenous triggering the auction result is execution discovery rather than ex-post oracle judgement.
 
+Interactive burns close while a vault is kicked/frozen. Holder exit is atomic `redeem_par`, capped at `min(par, pro-rata redeemable backing)`; it cannot pay a premium or let a self-kicking LP drain collateral for dust wsXMR. Once the auction is open, redemptions shrink `offered_collateral` one-for-one.
+
 ## Solana-native co-LP and swaps
 
 The current market is a full-range, program-owned constant-product pool:
@@ -92,8 +96,8 @@ The current market is a full-range, program-owned constant-product pool:
 
 ## Key design decisions
 
-### `request_id` — client-side keccak
-Both `initiate_mint` and `request_burn` take a client-computed `request_id: [u8; 32]` so runtime-expression PDA seeds do not break Anchor's `Bumps` derive.
+### `request_id` — unique client-chosen identifier
+`initiate_mint`, `request_burn`, and `request_co_lp` take client-chosen nonzero `request_id` values. The chain enforces uniqueness through PDA initialization rather than a shared global nonce, so unrelated users cannot jam one another in the same slot. Client libraries derive IDs with keccak domain separation plus a local random nonce, but that exact hash formula is not a consensus requirement.
 
 ### `PendingReturns` — pre-creation pattern
 `PendingReturns` per actor is created up front via `initialize_pending_returns`; `init_if_needed` was abandoned because cross-account-field PDA seeds break the `Bumps` derive.
@@ -146,7 +150,7 @@ Devnet now rejects legacy sBPFv0-v2 program deployments. Use Agave/Solana CLI
 4.x so `cargo-build-sbf` defaults to sBPFv3; if it is not the default `solana`
 binary, run `SOLANA_BIN=/path/to/agave/bin/solana bash scripts/deploy-devnet.sh`.
 
-`devnet-setup.js` funds program escrow rent floors, initializes the program and market, and writes `devnet/devnet-config.json` for the LP server + frontend. The current devnet collateral is a valueless 6-decimal test SPL token; do not describe it as native SOL or real USDC.
+`devnet-setup.js` funds program escrow rent floors, initializes the program and market, and writes `devnet/devnet-config.json` for the LP server + frontend. Current devnet collateral is canonical 9-decimal WSOL; local lifecycle tests use a test-only 9-decimal mint because canonical WSOL cannot be minted locally.
 
 ---
 

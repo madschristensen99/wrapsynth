@@ -1,10 +1,7 @@
 // pdas.js — PDA seeds, derivations, and request-ID hashing.
-// MUST mirror the on-chain formulas exactly or transactions revert:
-//   mint: request_id = keccak(initiator, vault, xmr_amount[u64le],
-//                             claim_commitment, nonce[u64le])
-//   burn: request_id = keccak(user, vault, wsxmr_amount[u64le], nonce[u64le])
-// where nonce = global_state.request_nonce + 1 AT CALL TIME — read it fresh
-// immediately before building the request.
+// Request IDs are client-chosen unique identifiers; the chain enforces only
+// nonzero uniqueness through PDA init. The hash helpers remain a convenient
+// domain-separated way to derive those IDs from user/vault/amount plus a local nonce.
 
 import { PublicKey } from '@solana/web3.js';
 import { keccak_256 } from '@noble/hashes/sha3';
@@ -28,6 +25,7 @@ export const SEEDS = {
   marketCollateralVault: Buffer.from('market_collateral_vault'),
   marketWsxmrVault: Buffer.from('market_wsxmr_vault'),
   coLpRequestEscrow: Buffer.from('co_lp_request_escrow'),
+  vaultAllowlist: Buffer.from('vault_allowlist'),
 };
 
 export const findPda = (seeds, programId) =>
@@ -44,6 +42,8 @@ export const vaultPda = (lp, pid) =>
   findPda([SEEDS.vault, lp.toBuffer()], pid);
 export const vaultCollateralEscrowPda = (vault, pid) =>
   findPda([SEEDS.vaultCollateral, vault.toBuffer()], pid);
+export const vaultAllowlistPda = (lp, pid) =>
+  findPda([SEEDS.vaultAllowlist, lp.toBuffer()], pid);
 // Alias retained for call sites that still say "vault collateral ata"
 export const vaultCollateralAtaPda = vaultCollateralEscrowPda;
 export const pendingReturnsPda = (owner, pid) =>
@@ -119,10 +119,22 @@ export const coLpRequestPda = (requestId, pid) =>
 export const coLpPositionPda = (vault, user, nonce, pid) =>
   findPda([SEEDS.coLpPosition, vault.toBuffer(), user.toBuffer(), le64(nonce)], pid);
 
-/** Read global.request_nonce fresh — the value to hash is nonce + 1. */
-export async function nextRequestNonce(program, globalState) {
-  const gs = await program.account.globalState.fetch(globalState);
-  return BigInt(gs.requestNonce.toString()) + 1n;
+/** Generate a local collision-resistant nonce for a client-chosen request id.
+ * Kept async for compatibility with older callers that awaited a chain read.
+ */
+let localNonceCounter = 0n;
+export async function nextRequestNonce(_program, _globalState) {
+  localNonceCounter = (localNonceCounter + 1n) & 0xffffn;
+  const bytes = new Uint8Array(8);
+  if (globalThis.crypto?.getRandomValues) {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < 8; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  let nonce = 0n;
+  for (const b of bytes) nonce = (nonce << 8n) | BigInt(b);
+  nonce ^= BigInt(Date.now()) ^ localNonceCounter;
+  return nonce === 0n ? 1n : nonce;
 }
 
 

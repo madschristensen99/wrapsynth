@@ -13,7 +13,7 @@
 //     the public RPC's per-IP budget. Point DEVNET_URL at a real RPC
 //     (Helius/QuickNode) for anything serious.
 
-import { Connection } from '@solana/web3.js';
+import { ComputeBudgetProgram, Connection } from '@solana/web3.js';
 import * as anchor from '@coral-xyz/anchor';
 
 export const DEFAULT_COMMITMENT = 'confirmed';
@@ -67,8 +67,28 @@ export async function confirm(conn, sig, timeoutMs = 60_000) {
   throw new Error('confirmation timeout: ' + sig);
 }
 
+export function priorityFeeMicroLamports() {
+  return Number(process.env.PRIORITY_FEE_MICROLAMPORTS || 1000);
+}
+
+export function priorityFeeIx() {
+  const microLamports = priorityFeeMicroLamports();
+  if (!Number.isFinite(microLamports) || microLamports <= 0) return null;
+  return ComputeBudgetProgram.setComputeUnitPrice({ microLamports });
+}
+
+function hasComputeUnitPrice(tx) {
+  return tx.instructions.some((ix) =>
+    ix.programId.equals(ComputeBudgetProgram.programId) && ix.data?.[0] === 3
+  );
+}
+
 /** Send + confirm via HTTP polling (429-safe). */
 export async function sendAndConfirm(conn, tx, signers, opts = {}) {
+  if (!hasComputeUnitPrice(tx)) {
+    const ix = priorityFeeIx();
+    if (ix) tx.instructions.unshift(ix);
+  }
   const sig = await conn.sendTransaction(tx, signers, opts);
   await confirm(conn, sig, opts.timeoutMs);
   return sig;

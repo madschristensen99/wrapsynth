@@ -68,6 +68,7 @@ if (!(await c.conn.getAccountInfo(vaultPda))) {
   const rentFloor = await c.conn.getMinimumBalanceForRentExemption(0);
   const createIx = await c.program.methods.createVault().accounts({
     lp: lp.publicKey, vault: vaultPda, globalState: c.globalState,
+    vaultAllowlistEntry: c.vaultAllowlistPda(lp.publicKey),
     collateralMint: c.collateralMint,
     vaultCollateralEscrow,
     collateralTokenProgram: TOKEN_PROGRAM_ID,

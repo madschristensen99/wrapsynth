@@ -25,6 +25,7 @@ import {
 } from '@solana/spl-token';
 import { accounts } from '../../client/client.js';
 import { cfg } from './config.js';
+import { sendAndConfirm } from '../../client/connection.js';
 
 const CU = (u) => ComputeBudgetProgram.setComputeUnitLimit({ units: u });
 const hex = (arr) => Buffer.from(arr).toString('hex');
@@ -50,8 +51,7 @@ export class Cranks {
       const tx = new Transaction().add(createAssociatedTokenAccountInstruction(
         this.client.payer.publicKey, ata, owner,
         this.client.wsxmrMint, TOKEN_2022_PROGRAM_ID));
-      await this.client.conn.sendTransaction(tx, [this.client.payer])
-        .then((s) => this.client.confirm(s));
+      await sendAndConfirm(this.client.conn, tx, [this.client.payer]);
       this.log(`[crank] created wsXMR ATA for ${owner.toBase58().slice(0, 8)}`);
     }
     return ata;

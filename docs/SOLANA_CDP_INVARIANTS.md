@@ -45,13 +45,16 @@ below document only the fixes verified at review time.
 
 ### C. Coverage enforcement
 - C1. No state transition may leave `total_backing < required(obligations, threshold)`
-  where `obligations = actual_debt + pending_debt` and `threshold =
+  where solvency-transition `obligations = actual_debt + pending_debt` and `threshold =
   max(vault_declared, endogenous_mint_threshold)`. Enforced at: deposit (n/a),
-  withdraw, co-LP open/unwind, config change, mint finalize.
-- C2. When co-LP is deployed, ≥20% of required backing stays idle
+  withdraw, co-LP open/unwind, config change, mint finalize. Kick/cure accounting is
+  consistent with mint engagement instead: in-flight mint debt and its excluded
+  110% key bond are both left out, so a healthy vault cannot become kickable merely
+  because a handshake is in flight (M1).
+- C2. When co-LP is deployed, ≥40% of required backing stays idle
   (`MIN_IDLE_REDEMPTION_BPS`) so par redemption is always partially serviceable.
-- C3. The static floor `MIN_THRESHOLD_COLLATERAL = 630` collateral units per
-  wsXMR applies even when the endogenous oracle is inactive.
+- C3. The static floor `MIN_THRESHOLD_COLLATERAL = 12_000_000_000` WSOL lamports per
+  wsXMR (12 SOL/wsXMR) applies even when the endogenous oracle is inactive.
 - C4. Liquidation trigger: `backing < required(debt, liquidation_threshold)`
   where `liquidation_threshold = 1.2 × min_window_price` when active.
 
@@ -60,7 +63,7 @@ below document only the fixes verified at review time.
   time before every reserve/share mutation (`accrue_market` first).
 - D2. Windows report "inactive" (fail-closed) if: any window price or liquidity
   is zero, harmonic liquidity < floor or < current shares, depth < floor, or
-  risk-weighted external liquidity credit is below 5% of current shares.
+  risk-weighted external liquidity credit is below 5% of current shares, or the authority-held `oracle_enabled` flag is off.
 - D3. Harmonic liquidity is capped by CURRENT `total_shares` — withdrawn
   liquidity cannot activate via stale buckets.
 - D4. Empty/one-sided book time saturates inverse-liquidity, driving harmonic
@@ -80,13 +83,13 @@ below document only the fixes verified at review time.
   leg goes to the user. Accrued fees in each token split 50/50, with odd units
   favoring the user. Vault collateral principal plus the vault collateral-fee
   half returns to vault collateral; the vault wsXMR-fee half goes to the LP ATA.
-  No wsXMR principal is burned against debt during unwind.
+  The vault-owned wsXMR principal share is burned against vault debt during unwind (capped at outstanding debt); user-owned wsXMR principal is never burned.
 - E2b. Unclaimed exact input fees are tracked only as a conservative backing
   haircut ledger. Index/rounding dust may make that ledger slightly high (which
   is safe for backing); dust economically remains in reserves and can be
   distributed as principal. The ledger must never be used to user-price exact
   fee entitlement — the checkpointed indices are authoritative for that.
-- E3. Concentration: one vault's shares ≤ 50% of `min_liquidity` activation floor.
+- E3. Concentration: one vault's shares ≤ 90% of `min_liquidity` activation floor.
 - E4. `protocol_colp_shares ≤ total_shares` and `external_colp_credit ≤ total_shares`
   always; all are updated in lockstep. LP self-opened positions contribute zero
   external credit; user-requested positions contribute 50% of their shares.
@@ -106,6 +109,11 @@ below document only the fixes verified at review time.
 - F4. Inconclusive auction → frozen vault: only repay/deposit/reauction/backstop.
 - F5. `offered_collateral` excludes locked collateral; deployed collateral must
   already be zero by F2.
+- F5b. Holder exit during a kick/freeze is atomic `redeem_par`, paying
+  `min(par(amount,T), amount × redeemable_collateral / actual_debt)`. It never
+  pays a premium over the vault's pro-rata backing, so a self-inflicted kick
+  cannot drain collateral for dust wsXMR; after auction open it also shrinks
+  `offered_collateral` one-for-one.
 - F6. Kick bond can never be released to anyone except kicker (correct kick)
   or vault (wrongful kick / cancel paths).
 
@@ -165,8 +173,7 @@ the spec's bootstrap-cap behavior instead of treating the static floor as the
 security model: while the endogenous oracle is inactive, mint initiation and LP
 engagement are bounded by authority-configured global and per-vault debt caps.
 Pending mint exposure is reserved at initiation so parallel requests cannot race
-the global cap. Zero caps disable static-fallback minting. Once the external-
-participation oracle is active, endogenous market-priced terms govern instead.
+the global cap. Zero caps disable static-fallback minting. The caps bind in BOTH static and oracle-active modes; oracle activation changes pricing/liquidation evidence, never the beta exposure limit. Activation itself additionally requires the authority-held `oracle_enabled` flag, and capped-beta vault creation requires an authority-controlled per-LP allowlist entry.
 
 ### R5 (LOW-MEDIUM, mechanism) — permissionless unwind during kick
 `unwind_co_lp` allows ANY caller once `kick_active`. Required by F2 (auction

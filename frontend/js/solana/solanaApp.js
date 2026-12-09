@@ -3090,10 +3090,13 @@ $('sol-new-vault')?.addEventListener('click', async () => {
     const pda = vaultPda(wallet.publicKey);
     if (await conn.getAccountInfo(pda)) return log('you already have a vault');
     try {
+        const allowEntry = pdas.vaultAllowlistPda(wallet.publicKey, program.programId);
+        const allowExists = !!(await conn.getAccountInfo(allowEntry));
         await walletTx(program.methods.createVault().accounts({
             lp: wallet.publicKey,
             vault: pda,
             globalState: cfg.globalState,
+            vaultAllowlistEntry: allowExists ? allowEntry : null,
             collateralMint: cfg.collateralMint,
             vaultCollateralEscrow: pdas.vaultCollateralAtaPda(pda, program.programId),
             collateralTokenProgram: TOKEN_PROGRAM_ID,

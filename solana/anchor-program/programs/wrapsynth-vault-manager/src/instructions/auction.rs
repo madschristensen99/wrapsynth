@@ -93,7 +93,12 @@ pub fn kick(ctx: Context<Kick>) -> Result<()> {
     } else {
         vault.threshold_lamports_per_wsxmr
     };
-    let obligations = debt.saturating_add(vault.pending_debt);
+    // Pending mint reservations are deliberately excluded, matching the mint
+    // engagement rule: every engaged mint has a 110% key bond locked in the
+    // vault, and that bond is also excluded from free backing. Counting both
+    // sides consistently prevents a healthy vault at its mint limit from
+    // becoming kickable merely because a handshake is in flight (M1).
+    let obligations = debt;
     require!(
         !market_liquidation_coverage_ok(
             &ctx.accounts.market_pool,

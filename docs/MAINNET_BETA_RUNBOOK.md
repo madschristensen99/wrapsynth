@@ -70,16 +70,18 @@ defense = arb-imposed hold cost ≈ 5–20× pool depth at 2–10min arb latency
 3. Run `scripts/mainnet-setup.js` — it verifies canonical WSOL on-chain, runs
    `initialize` (which also pre-funds the sol_escrow rent floor — required, see
    note below), runs `initialize_market` with production windows/floors, sets
-   the bootstrap debt caps, and writes `mainnet/mainnet-config.json`. Required
+   the bootstrap debt caps, and writes `mainnet/mainnet-config.json`. Vault creation is allowlist-gated: before an LP provisions its vault, the authority must create that LP's `vault_allowlist` entry (`set_vault_allowlist`). Required
    env: `MAINNET_URL`, `MAINNET_PROGRAM_ID`, `MIN_LIQUIDITY_SHARES`,
    `MIN_DEPTH_COLLATERAL_RAW`, `BOOTSTRAP_GLOBAL_CAP_RAW`,
-   `BOOTSTRAP_VAULT_CAP_RAW` (no silent defaults for real money).
+   `BOOTSTRAP_VAULT_CAP_RAW` (no silent defaults for real money). Set `PAUSER`
+   to the dedicated emergency pause key and `BETA_VAULT_LPS` to the comma-separated
+   initial LP allowlist; otherwise create those entries before any LP provisioning.
 4. Run `node scripts/sync-frontend-config.js mainnet` — copies the config into
    the browser bundle inputs, writes `frontend/deployment.solana.json`, and
    rebuilds `frontend/js/solana/sdk.js`. The frontend renders mainnet-beta
    banners/labels/explorer links automatically from the manifest cluster.
 5. **Transfer upgrade authority to multisig** (Squads) — same day, plus
-   `transfer_authority` for `GlobalState.authority` (controls mint pause,
+   two-step `transfer_authority` + `accept_authority` for `GlobalState.authority` (controls unpause,
    bootstrap caps, and the ratchet-only `set_market_floors` oracle floor
    governance — floors can only be raised, never lowered).
 6. Seed initial pool liquidity. LP bootstrap co-LP alone is **not sufficient**:
@@ -91,7 +93,8 @@ defense = arb-imposed hold cost ≈ 5–20× pool depth at 2–10min arb latency
    user-requested positions count 50% risk-weighted external credit toward the
    separate 5%-of-shares external-credit requirement. The beta
    therefore runs ORACLE-INACTIVE BY DESIGN until genuine external co-LP
-   liquidity exists: minting is bounded by the bootstrap debt caps and declared
+   liquidity exists AND the authority explicitly calls `set_oracle_enabled(true)`:
+   minting is bounded by the bootstrap debt caps in both oracle modes and declared
    vault thresholds only, kicks are judged against declared terms, and step 6's
    "hold above floors" goal applies to the post-beta multi-vault phase. Do not
    treat oracle activation as a beta launch gate. Seed enough
@@ -128,8 +131,8 @@ are always exactly the user-credited amounts.
   exploit; users can exit within notice window. Holder exit is always
   available: healthy vaults use the interactive burn flow, while kicked or
   frozen vaults use atomic `redeem_par` — a single transaction that burns
-  wsXMR, pays par collateral and reduces debt with nothing left in flight
-  (N1/N2).
+  wsXMR, pays the lesser of par and pro-rata backing and reduces debt with nothing left in flight
+  (N1/N2/C1/H1).
 - `reconcile_global_debt` accepts any subset of vaults and can therefore LOWER
   global_total_debt, loosening the bootstrap caps. It must only ever be called
   with the complete current vault set; the multisig policy is to treat partial
@@ -179,7 +182,8 @@ Halt new mints (deactivate vaults) and notify users to burn+exit if ANY:
 3. R2 residual: deployed co-LP collateral is now haircut to 70% before it counts
    as backing. That is intentionally conservative beta treatment, not exact
    position valuation; severe gaps beyond the haircut can still impair recovery.
-4. R3 residual: oracle activation now requires risk-weighted external liquidity
+4. Oracle activation now requires both risk-weighted external liquidity AND
+   the authority-held `oracle_enabled` flag; keep it false for capped beta
    credit, but minority external credit is only a beta floor, not proof of
    independent market support. Circular liquidity can still dominate the pool.
 4b. Redemption capacity floor (post-audit R3 decision): burn payouts are 100%

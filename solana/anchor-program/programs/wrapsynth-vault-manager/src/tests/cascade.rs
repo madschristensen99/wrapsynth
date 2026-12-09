@@ -9,7 +9,7 @@ use crate::state::{
     BurnRequest, BurnStatus, CoLPPosition, GlobalState, MarketPool, RiskBucket, Vault,
     RISK_BUCKET_COUNT,
 };
-use crate::utils::market::{increment_fee_index, input_fee_amount, position_fee_entitlement, sample_window};
+use crate::utils::market::{increment_fee_index, input_fee_amount, market_liquidation_coverage_ok, position_fee_entitlement, sample_window};
 use crate::utils::math::*;
 
 /// Simulate the core state mutations of `bid` on a single vault — whole-debt
@@ -53,8 +53,9 @@ fn make_global() -> GlobalState {
         authority: Default::default(),
         wsxmr_mint: Default::default(),
         collateral_mint: Default::default(),
-        liquidity_router: Default::default(),
+        pending_authority: Default::default(),
         market_pool: Default::default(),
+        pauser: Default::default(),
         global_total_debt: 0,
         global_debt_index: INITIAL_DEBT_INDEX,
         global_pending_collateral: 0,
@@ -65,7 +66,8 @@ fn make_global() -> GlobalState {
         vault_count: 0,
         bump: 0,
         mint_paused: 0,
-        _reserved: [0u8; 6],
+        vault_allowlist_enabled: 1,
+        _reserved: [0u8; 5],
     }
 }
 
@@ -132,6 +134,10 @@ fn empty_market_pool() -> MarketPool {
         collateral_fees_unclaimed: 0,
         last_swap_slot: 0,
         wsxmr_fees_unclaimed: 0,
+        oracle_enabled: 0,
+        pending_bootstrap_debt_cap: 0,
+        pending_bootstrap_vault_debt_cap: 0,
+        bootstrap_cap_update_after: 0,
     }
 }
 
@@ -511,4 +517,78 @@ fn dutch_haircut_curve_ascends_from_floor_to_start() {
         current_x_bps_at(&auction, active_start + AUCTION_DURATION_SECONDS + 100),
         HAIRCUT_START_BPS
     );
+}
+
+#[test]
+fn pro_rata_redemption_never_exceeds_backing_share_or_par() {
+    // H1 regression: debt 1 wsXMR, backing 11.5 SOL, static par 12 SOL/wsXMR.
+    // A half-unit redemption receives half the backing (5.75 SOL), not 6 SOL,
+    // so repeated redemptions cannot manufacture unbacked debt.
+    let half = WSXMR_DECIMALS / 2;
+    let payout = pro_rata_redemption_payout(
+        half,
+        WSXMR_DECIMALS,
+        11_500_000_000,
+        MIN_THRESHOLD_COLLATERAL,
+    );
+    assert_eq!(payout, 5_750_000_000);
+
+    // A fully backed vault still exits at exact par rather than being haircut.
+    let full_backing = MIN_THRESHOLD_COLLATERAL as u64;
+    let payout = pro_rata_redemption_payout(
+        half,
+        WSXMR_DECIMALS,
+        full_backing,
+        MIN_THRESHOLD_COLLATERAL,
+    );
+    assert_eq!(payout, (MIN_THRESHOLD_COLLATERAL / 2) as u64);
+
+    // Dust cannot round up into free collateral extraction.
+    assert_eq!(
+        pro_rata_redemption_payout(1, WSXMR_DECIMALS, 10, MIN_THRESHOLD_COLLATERAL),
+        0
+    );
+}
+
+#[test]
+fn bootstrap_caps_bind_even_when_oracle_active() {
+    let risk = crate::utils::market::EndogenousRisk {
+        active: true,
+        ..Default::default()
+    };
+    let mut pool = empty_market_pool();
+    pool.bootstrap_debt_cap = 10;
+    pool.bootstrap_vault_debt_cap = 5;
+    assert!(crate::utils::market::enforce_bootstrap_debt_caps(&risk, &pool, 0, 0, 5).is_ok());
+    assert!(crate::utils::market::enforce_bootstrap_debt_caps(&risk, &pool, 0, 0, 6).is_err());
+    assert!(crate::utils::market::enforce_bootstrap_debt_caps(&risk, &pool, 10, 0, 1).is_err());
+}
+
+#[test]
+fn mid_handshake_kick_accounting_excludes_bonded_pending_mint() {
+    // M1 regression example from the audit: 1 wsXMR debt, 18.6 SOL idle
+    // collateral, and a 0.5 wsXMR in-flight mint whose 110% bond locks 6.6 SOL
+    // at the 12 SOL static floor. Correct kick accounting excludes BOTH the
+    // pending obligation and the locked bond, leaving exactly 12 SOL backing
+    // against 12 SOL required — the vault is not kickable merely because the
+    // handshake is in flight.
+    let mut vault = make_vault(18_600_000_000, 0, INITIAL_DEBT_INDEX);
+    vault.locked_collateral = 6_600_000_000;
+    vault.normalized_debt = WSXMR_DECIMALS;
+    vault.pending_debt = WSXMR_DECIMALS / 2;
+    let pool = empty_market_pool();
+    let debt = WSXMR_DECIMALS;
+    assert!(market_liquidation_coverage_ok(
+        &pool,
+        &vault,
+        debt,
+        MIN_THRESHOLD_COLLATERAL,
+    ));
+    // Demonstrates why the old double-counting rule produced a false kick.
+    assert!(!market_liquidation_coverage_ok(
+        &pool,
+        &vault,
+        debt + vault.pending_debt,
+        MIN_THRESHOLD_COLLATERAL,
+    ));
 }

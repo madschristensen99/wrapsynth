@@ -18,7 +18,14 @@ export const cfg = {
   // How often to scan request accounts for our vault
   pollMs: Number(process.env.POLL_MS || 15000),
 
-  // Mint pipeline tuning
+  // Mint pipeline tuning. By default the LP only engages requests from its
+  // on-chain curated minter whitelist (or LP_MINTER_ALLOWLIST when provided);
+  // LP_KEY_UNWHITELISTED_MINTS=1 restores the old permissive devnet behavior.
+  keyUnwhitelistedMints: process.env.LP_KEY_UNWHITELISTED_MINTS === '1',
+  minterAllowlist: (process.env.LP_MINTER_ALLOWLIST || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean),
   depositPollIntervalMs: Number(process.env.DEPOSIT_POLL_INTERVAL_MS || 30000),
   depositMaxWaitMs: Number(process.env.DEPOSIT_MAX_WAIT_MS || 2 * 60 * 60 * 1000),
   // Deposits are accepted only at full payment or overpayment; this legacy

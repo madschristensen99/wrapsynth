@@ -401,6 +401,52 @@ export type WrapsynthVaultManager = {
       "args": []
     },
     {
+      "name": "acceptAuthority",
+      "discriminator": [
+        107,
+        86,
+        198,
+        91,
+        33,
+        12,
+        107,
+        160
+      ],
+      "accounts": [
+        {
+          "name": "newAuthority",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "globalState",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108,
+                  95,
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "backstopVault",
       "docs": [
         "A healthy LP assumes the debt and collateral of a frozen vault.",
@@ -1828,6 +1874,14 @@ export type WrapsynthVaultManager = {
               }
             ]
           }
+        },
+        {
+          "name": "vaultAllowlistEntry",
+          "docs": [
+            "Governance allowlist entry for this LP. Pass null only when the global",
+            "allowlist is disabled; the handler performs full PDA/owner validation."
+          ],
+          "optional": true
         },
         {
           "name": "collateralMint"
@@ -5380,225 +5434,6 @@ export type WrapsynthVaultManager = {
       ]
     },
     {
-      "name": "requestBurnFromRouter",
-      "discriminator": [
-        165,
-        189,
-        125,
-        181,
-        77,
-        206,
-        115,
-        69
-      ],
-      "accounts": [
-        {
-          "name": "user",
-          "writable": true,
-          "signer": true
-        },
-        {
-          "name": "vault",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  118,
-                  97,
-                  117,
-                  108,
-                  116
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "vault.lp_address",
-                "account": "vault"
-              }
-            ]
-          }
-        },
-        {
-          "name": "globalState",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  103,
-                  108,
-                  111,
-                  98,
-                  97,
-                  108,
-                  95,
-                  115,
-                  116,
-                  97,
-                  116,
-                  101
-                ]
-              }
-            ]
-          }
-        },
-        {
-          "name": "marketPool",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  109,
-                  97,
-                  114,
-                  107,
-                  101,
-                  116,
-                  95,
-                  112,
-                  111,
-                  111,
-                  108
-                ]
-              }
-            ]
-          }
-        },
-        {
-          "name": "burnRequest",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  98,
-                  117,
-                  114,
-                  110,
-                  95,
-                  114,
-                  101,
-                  113,
-                  117,
-                  101,
-                  115,
-                  116
-                ]
-              },
-              {
-                "kind": "arg",
-                "path": "requestId"
-              }
-            ]
-          }
-        },
-        {
-          "name": "userPendingReturns",
-          "docs": [
-            "Burner's PendingReturns PDA. It is created/repaired in the same transaction",
-            "so no burn can later strand settlement proceeds behind a missing account."
-          ],
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  112,
-                  101,
-                  110,
-                  100,
-                  105,
-                  110,
-                  103,
-                  95,
-                  114,
-                  101,
-                  116,
-                  117,
-                  114,
-                  110,
-                  115
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "user"
-              }
-            ]
-          }
-        },
-        {
-          "name": "wsxmrMint",
-          "writable": true
-        },
-        {
-          "name": "userWsxmrAta",
-          "writable": true
-        },
-        {
-          "name": "tokenProgram",
-          "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
-        },
-        {
-          "name": "systemProgram",
-          "address": "11111111111111111111111111111111"
-        }
-      ],
-      "args": [
-        {
-          "name": "wsxmrAmount",
-          "type": "u64"
-        },
-        {
-          "name": "claimCommitment",
-          "type": {
-            "array": [
-              "u8",
-              32
-            ]
-          }
-        },
-        {
-          "name": "userPublicKey",
-          "type": {
-            "array": [
-              "u8",
-              32
-            ]
-          }
-        },
-        {
-          "name": "userViewKey",
-          "type": {
-            "array": [
-              "u8",
-              32
-            ]
-          }
-        },
-        {
-          "name": "requestId",
-          "type": {
-            "array": [
-              "u8",
-              32
-            ]
-          }
-        },
-        {
-          "name": "minBurnRewardBps",
-          "type": "u16"
-        }
-      ]
-    },
-    {
       "name": "requestCoLp",
       "docs": [
         "Third-party user escrows wsXMR on-chain for LP fulfillment."
@@ -6627,56 +6462,6 @@ export type WrapsynthVaultManager = {
       ]
     },
     {
-      "name": "setLiquidityRouter",
-      "discriminator": [
-        4,
-        57,
-        195,
-        0,
-        242,
-        41,
-        192,
-        236
-      ],
-      "accounts": [
-        {
-          "name": "authority",
-          "signer": true
-        },
-        {
-          "name": "globalState",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  103,
-                  108,
-                  111,
-                  98,
-                  97,
-                  108,
-                  95,
-                  115,
-                  116,
-                  97,
-                  116,
-                  101
-                ]
-              }
-            ]
-          }
-        }
-      ],
-      "args": [
-        {
-          "name": "router",
-          "type": "pubkey"
-        }
-      ]
-    },
-    {
       "name": "setMarketFloors",
       "docs": [
         "Ratchet-only oracle security floor governance — see co_lp::set_market_floors."
@@ -7221,6 +7006,132 @@ export type WrapsynthVaultManager = {
       ]
     },
     {
+      "name": "setOracleEnabled",
+      "docs": [
+        "Authority gate for endogenous oracle activation."
+      ],
+      "discriminator": [
+        228,
+        68,
+        123,
+        251,
+        66,
+        79,
+        128,
+        247
+      ],
+      "accounts": [
+        {
+          "name": "authority",
+          "signer": true
+        },
+        {
+          "name": "globalState",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108,
+                  95,
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "marketPool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116,
+                  95,
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "args": [
+        {
+          "name": "enabled",
+          "type": "bool"
+        }
+      ]
+    },
+    {
+      "name": "setPauser",
+      "discriminator": [
+        22,
+        198,
+        152,
+        61,
+        2,
+        13,
+        145,
+        238
+      ],
+      "accounts": [
+        {
+          "name": "authority",
+          "signer": true
+        },
+        {
+          "name": "globalState",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108,
+                  95,
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "args": [
+        {
+          "name": "pauser",
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
       "name": "setThreshold",
       "docs": [
         "LP-declared collateral threshold: lamports per 1e8 wsXMR. Governs mint",
@@ -7268,6 +7179,146 @@ export type WrapsynthVaultManager = {
         {
           "name": "threshold",
           "type": "u128"
+        }
+      ]
+    },
+    {
+      "name": "setVaultAllowlist",
+      "discriminator": [
+        167,
+        50,
+        18,
+        29,
+        217,
+        8,
+        213,
+        197
+      ],
+      "accounts": [
+        {
+          "name": "authority",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "globalState",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108,
+                  95,
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "vaultAllowlistEntry",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116,
+                  95,
+                  97,
+                  108,
+                  108,
+                  111,
+                  119,
+                  108,
+                  105,
+                  115,
+                  116
+                ]
+              },
+              {
+                "kind": "arg",
+                "path": "lp"
+              }
+            ]
+          }
+        },
+        {
+          "name": "systemProgram",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "lp",
+          "type": "pubkey"
+        },
+        {
+          "name": "allowed",
+          "type": "bool"
+        }
+      ]
+    },
+    {
+      "name": "setVaultAllowlistEnabled",
+      "discriminator": [
+        24,
+        172,
+        255,
+        239,
+        49,
+        9,
+        231,
+        14
+      ],
+      "accounts": [
+        {
+          "name": "authority",
+          "signer": true
+        },
+        {
+          "name": "globalState",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108,
+                  95,
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "args": [
+        {
+          "name": "enabled",
+          "type": "bool"
         }
       ]
     },
@@ -8823,6 +8874,19 @@ export type WrapsynthVaultManager = {
         117,
         119
       ]
+    },
+    {
+      "name": "vaultAllowlistEntry",
+      "discriminator": [
+        70,
+        147,
+        5,
+        60,
+        149,
+        163,
+        33,
+        230
+      ]
     }
   ],
   "events": [
@@ -9147,7 +9211,7 @@ export type WrapsynthVaultManager = {
     {
       "code": 6058,
       "name": "bootstrapDebtCapExceeded",
-      "msg": "Bootstrap debt cap exceeded while the endogenous oracle is inactive"
+      "msg": "Bootstrap debt cap exceeded"
     },
     {
       "code": 6059,
@@ -9158,6 +9222,21 @@ export type WrapsynthVaultManager = {
       "code": 6060,
       "name": "mintPaused",
       "msg": "Minting is paused by protocol governance"
+    },
+    {
+      "code": 6061,
+      "name": "vaultNotAllowlisted",
+      "msg": "Vault creator is not allowlisted by protocol governance"
+    },
+    {
+      "code": 6062,
+      "name": "invalidAuthorityTransfer",
+      "msg": "Invalid or incomplete authority transfer"
+    },
+    {
+      "code": 6063,
+      "name": "capIncreaseTimelocked",
+      "msg": "Bootstrap debt-cap increase is still timelocked"
     }
   ],
   "types": [
@@ -9733,7 +9812,8 @@ export type WrapsynthVaultManager = {
           {
             "name": "authority",
             "docs": [
-              "Deployer/admin pubkey (one-time router setup)"
+              "Deployer/admin pubkey. Mutated only through the two-step",
+              "transfer_authority/accept_authority handshake."
             ],
             "type": "pubkey"
           },
@@ -9752,9 +9832,11 @@ export type WrapsynthVaultManager = {
             "type": "pubkey"
           },
           {
-            "name": "liquidityRouter",
+            "name": "pendingAuthority",
             "docs": [
-              "Authorized liquidity router program"
+              "Pending authority in the two-step transfer handshake. Zero when no",
+              "transfer is in progress. This slot replaced the removed liquidity-router",
+              "trusted hot path; there is intentionally no router exemption anywhere."
             ],
             "type": "pubkey"
           },
@@ -9762,6 +9844,14 @@ export type WrapsynthVaultManager = {
             "name": "marketPool",
             "docs": [
               "Program-owned endogenous wsXMR/collateral market pool PDA"
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "pauser",
+            "docs": [
+              "Optional emergency pause role. It can pause new mints but cannot unpause",
+              "or exercise any other authority power."
             ],
             "type": "pubkey"
           },
@@ -9813,7 +9903,8 @@ export type WrapsynthVaultManager = {
           {
             "name": "requestNonce",
             "docs": [
-              "Global nonce for request ID generation"
+              "Deprecated shared request nonce, retained only as reserved layout space.",
+              "Request IDs are client-chosen and PDA uniqueness is enforced by init."
             ],
             "type": "u64"
           },
@@ -9837,6 +9928,14 @@ export type WrapsynthVaultManager = {
             "type": "u8"
           },
           {
+            "name": "vaultAllowlistEnabled",
+            "docs": [
+              "Non-zero requires every new vault LP to have a governance-created",
+              "VaultAllowlistEntry. Enabled by default for capped-beta operation."
+            ],
+            "type": "u8"
+          },
+          {
             "name": "reserved",
             "docs": [
               "Explicit padding so the struct is Pod-compatible (no implicit alignment padding)"
@@ -9844,7 +9943,7 @@ export type WrapsynthVaultManager = {
             "type": {
               "array": [
                 "u8",
-                6
+                5
               ]
             }
           }
@@ -10056,6 +10155,30 @@ export type WrapsynthVaultManager = {
               "this slot is retained as defense-in-depth evidence for keepers and future guards."
             ],
             "type": "u64"
+          },
+          {
+            "name": "oracleEnabled",
+            "docs": [
+              "Authority-controlled oracle gate. Zero means the endogenous risk engine",
+              "always fails closed to static terms even if every market floor is met."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "pendingBootstrapDebtCap",
+            "docs": [
+              "Timelocked bootstrap-cap proposal. Values become active only through a",
+              "matching set_bootstrap_debt_caps call after bootstrap_cap_update_after."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "pendingBootstrapVaultDebtCap",
+            "type": "u64"
+          },
+          {
+            "name": "bootstrapCapUpdateAfter",
+            "type": "i64"
           }
         ]
       }
@@ -10622,6 +10745,31 @@ export type WrapsynthVaultManager = {
           },
           {
             "name": "active",
+            "type": "bool"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "vaultAllowlistEntry",
+      "docs": [
+        "Governance-controlled permission to create one LP vault during capped beta.",
+        "The account is keyed by LP so vault creation does not consume a scarce global",
+        "slot and entries can be revoked independently."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "lp",
+            "type": "pubkey"
+          },
+          {
+            "name": "allowed",
             "type": "bool"
           },
           {

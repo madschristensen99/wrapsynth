@@ -71,7 +71,7 @@ async function ensureSol(kp, minLamports, fundLamports) {
   }
 }
 async function nonce() {
-  return BigInt((await program.account.globalState.fetch(globalState)).requestNonce.toString()) + 1n;
+  return L.newRequestNonce();
 }
 
 async function main() {
@@ -96,8 +96,10 @@ async function main() {
     const vault = vaultOf(lp.publicKey);
     const vaultEscrow = vaultEscrowOf(vault);
     if (!(await conn.getAccountInfo(vault))) {
+      await L.ensureVaultAllowlist(program, admin, lp.publicKey);
       await rpc(`create_vault_${idx}`, program.methods.createVault().accounts({
-        lp: lp.publicKey, vault, globalState, collateralMint,
+        lp: lp.publicKey, vault, globalState,
+      vaultAllowlistEntry: L.findPda([L.VAULT_ALLOWLIST_SEED, lp.publicKey.toBuffer()]), collateralMint,
         vaultCollateralEscrow: vaultEscrow,
         collateralTokenProgram: TOKEN_PROGRAM_ID,
         systemProgram: SystemProgram.programId,

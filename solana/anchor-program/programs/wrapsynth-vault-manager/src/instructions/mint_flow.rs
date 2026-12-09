@@ -168,25 +168,10 @@ pub fn initiate_mint(
         WrapSynthError::InsufficientCollateral
     );
 
-    // Increment nonce. Client pre-computed request_id = keccak(initiator, vault, amount, commitment, nonce+1).
-    let gs = &mut ctx.accounts.global_state.load_mut()?;
-    gs.request_nonce = gs
-        .request_nonce
-        .checked_add(1)
-        .ok_or(WrapSynthError::MathOverflow)?;
-    // Bind the passed request_id to the canonical hash (seed uses request_id directly)
-    let expected_id = anchor_lang::solana_program::keccak::hashv(&[
-        ctx.accounts.initiator.key().as_ref(),
-        ctx.accounts.vault.key().as_ref(),
-        &xmr_amount.to_le_bytes(),
-        &claim_commitment,
-        &gs.request_nonce.to_le_bytes(),
-    ])
-    .0;
-    require!(
-        request_id == expected_id,
-        WrapSynthError::InvalidMintRequest
-    );
+    // Request IDs are client-chosen unique identifiers. The PDA `init` constraint
+    // is the replay/collision check; there is no shared global nonce that another
+    // user can use to jam unrelated requests in the same slot (M4).
+    require!(request_id != [0u8; 32], WrapSynthError::InvalidMintRequest);
 
     // Extract vault key before mutable borrow.
     let vault_key = ctx.accounts.vault.key();

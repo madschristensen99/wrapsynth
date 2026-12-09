@@ -60,7 +60,7 @@ pub const KICK_SANE_BPS: u64 = 8_000;
 #[cfg(feature = "test-lifecycle")]
 pub const LP_CLAIM_WINDOW: i64 = 20;
 #[cfg(not(feature = "test-lifecycle"))]
-pub const LP_CLAIM_WINDOW: i64 = 1_800;
+pub const LP_CLAIM_WINDOW: i64 = 14_400; // 4 hours — mainnet inclusion/restart margin
 #[cfg(feature = "test-lifecycle")]
 pub const MINT_READY_EXTENSION: i64 = 90;
 #[cfg(not(feature = "test-lifecycle"))]
@@ -139,8 +139,18 @@ pub const MAX_MARGIN_BPS: u64 = 1_000;
 
 // Protocol limits
 pub const MIN_BURN_AMOUNT: u64 = 1_000_000; // 0.01 wsXMR (8 decimals)
+/// Upper bound for an LP-configured minimum burn. A larger value would let the
+/// LP close the holder exit entirely by setting an impossible minimum.
+pub const MAX_MIN_BURN_AMOUNT: u64 = WSXMR_DECIMALS; // 1 wsXMR
 pub const MAX_BURN_REQUESTS_PER_VAULT: u32 = 50;
 pub const INITIAL_DEBT_INDEX: u64 = 1_000_000_000_000_000_000; // 1e18
+
+/// Governance delay before bootstrap debt-cap increases become active. The
+/// test lifecycle build shortens it so localnet can exercise both steps.
+#[cfg(feature = "test-lifecycle")]
+pub const BOOTSTRAP_CAP_TIMELOCK_SECONDS: i64 = 5;
+#[cfg(not(feature = "test-lifecycle"))]
+pub const BOOTSTRAP_CAP_TIMELOCK_SECONDS: i64 = 86_400;
 
 // PDA seeds
 pub const GLOBAL_STATE_SEED: &[u8] = b"global_state";
@@ -160,3 +170,4 @@ pub const MARKET_POOL_SEED: &[u8] = b"market_pool";
 pub const MARKET_COLLATERAL_VAULT_SEED: &[u8] = b"market_collateral_vault";
 pub const MARKET_WSXMR_VAULT_SEED: &[u8] = b"market_wsxmr_vault";
 pub const CO_LP_REQUEST_ESCROW_SEED: &[u8] = b"co_lp_request_escrow";
+pub const VAULT_ALLOWLIST_SEED: &[u8] = b"vault_allowlist";

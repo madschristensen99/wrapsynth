@@ -20,10 +20,6 @@ pub mod wrapsynth_vault_manager {
         initialize::handler(ctx)
     }
 
-    pub fn set_liquidity_router(ctx: Context<SetLiquidityRouter>, router: Pubkey) -> Result<()> {
-        initialize::set_liquidity_router(ctx, router)
-    }
-
     pub fn transfer_authority(
         ctx: Context<UpdateGlobalAuthority>,
         new_authority: Pubkey,
@@ -31,8 +27,31 @@ pub mod wrapsynth_vault_manager {
         initialize::transfer_authority(ctx, new_authority)
     }
 
+    pub fn accept_authority(ctx: Context<AcceptAuthority>) -> Result<()> {
+        initialize::accept_authority(ctx)
+    }
+
+    pub fn set_pauser(ctx: Context<UpdateGlobalAuthority>, pauser: Pubkey) -> Result<()> {
+        initialize::set_pauser(ctx, pauser)
+    }
+
     pub fn set_mint_paused(ctx: Context<UpdateGlobalAuthority>, paused: bool) -> Result<()> {
         initialize::set_mint_paused(ctx, paused)
+    }
+
+    pub fn set_vault_allowlist_enabled(
+        ctx: Context<UpdateGlobalAuthority>,
+        enabled: bool,
+    ) -> Result<()> {
+        initialize::set_vault_allowlist_enabled(ctx, enabled)
+    }
+
+    pub fn set_vault_allowlist(
+        ctx: Context<SetVaultAllowlist>,
+        lp: Pubkey,
+        allowed: bool,
+    ) -> Result<()> {
+        initialize::set_vault_allowlist(ctx, lp, allowed)
     }
 
     // ── Vault Management ──────────────────────────────────────────────────────
@@ -203,26 +222,6 @@ pub mod wrapsynth_vault_manager {
         )
     }
 
-    pub fn request_burn_from_router(
-        ctx: Context<RequestBurn>,
-        wsxmr_amount: u64,
-        claim_commitment: [u8; 32],
-        user_public_key: [u8; 32],
-        user_view_key: [u8; 32],
-        request_id: [u8; 32],
-        min_burn_reward_bps: u16,
-    ) -> Result<()> {
-        burn_flow::request_burn_from_router(
-            ctx,
-            wsxmr_amount,
-            claim_commitment,
-            user_public_key,
-            user_view_key,
-            request_id,
-            min_burn_reward_bps,
-        )
-    }
-
     pub fn redeem_par(ctx: Context<RedeemPar>, wsxmr_amount: u64) -> Result<()> {
         burn_flow::redeem_par(ctx, wsxmr_amount)
     }
@@ -350,6 +349,11 @@ pub mod wrapsynth_vault_manager {
         vault_cap: u64,
     ) -> Result<()> {
         co_lp::set_bootstrap_debt_caps(ctx, global_cap, vault_cap)
+    }
+
+    /// Authority gate for endogenous oracle activation.
+    pub fn set_oracle_enabled(ctx: Context<SetOracleEnabled>, enabled: bool) -> Result<()> {
+        co_lp::set_oracle_enabled(ctx, enabled)
     }
 
     /// Ratchet-only oracle security floor governance — see co_lp::set_market_floors.

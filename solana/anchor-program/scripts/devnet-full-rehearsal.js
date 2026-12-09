@@ -133,7 +133,7 @@ async function createAtas(owner) {
   if (tx.instructions.length) await send(tx, [admin]);
 }
 async function nonce() {
-  return BigInt((await program.account.globalState.fetch(globalState)).requestNonce.toString()) + 1n;
+  return L.newRequestNonce();
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function operatorCollateralBalance() {
@@ -175,8 +175,10 @@ async function phaseSetup() {
 
   const vault = vaultOf(lp.publicKey);
   if (!(await conn.getAccountInfo(vault))) {
+    await L.ensureVaultAllowlist(program, admin, lp.publicKey);
     await rpc("create_vault", program.methods.createVault().accounts({
-      lp: lp.publicKey, vault, globalState, collateralMint,
+      lp: lp.publicKey, vault, globalState,
+      vaultAllowlistEntry: L.findPda([L.VAULT_ALLOWLIST_SEED, lp.publicKey.toBuffer()]), collateralMint,
       vaultCollateralEscrow: vaultEscrowOf(vault), collateralTokenProgram: TOKEN_PROGRAM_ID,
       systemProgram: SystemProgram.programId,
     }), [lp]);

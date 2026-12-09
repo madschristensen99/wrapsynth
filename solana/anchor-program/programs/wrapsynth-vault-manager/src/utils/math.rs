@@ -37,6 +37,26 @@ pub fn par_lamports(wsxmr_amount: u64, threshold: u128) -> u64 {
     par_collateral(wsxmr_amount, threshold)
 }
 
+/// Liquidation redemption payout capped at pro-rata backing. `redeemable`
+/// must already exclude senior in-flight burn locks and, once an auction has
+/// opened, be no greater than the collateral offered to bidders. The minimum
+/// with nominal par is what prevents both premium redemptions and self-kick
+/// drainage while preserving exact par when the vault is fully backed.
+pub fn pro_rata_redemption_payout(
+    wsxmr_amount: u64,
+    actual_debt: u64,
+    redeemable_collateral: u64,
+    threshold: u128,
+) -> u64 {
+    if actual_debt == 0 {
+        return 0;
+    }
+    let pro_rata = ((wsxmr_amount as u128).saturating_mul(redeemable_collateral as u128)
+        / actual_debt as u128)
+        .min(u64::MAX as u128) as u64;
+    par_collateral(wsxmr_amount, threshold).min(pro_rata)
+}
+
 /// Collateral base units the vault must hold against wsXMR debt at `threshold`.
 pub fn required_collateral(wsxmr_debt: u64, threshold: u128) -> u64 {
     par_collateral(wsxmr_debt, threshold)

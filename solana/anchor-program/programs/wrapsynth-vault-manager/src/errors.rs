@@ -118,10 +118,16 @@ pub enum WrapSynthError {
     SlippageExceeded,
     #[msg("Vault is healthy under the active endogenous liquidation threshold")]
     VaultHealthyEndogenous,
-    #[msg("Bootstrap debt cap exceeded while the endogenous oracle is inactive")]
+    #[msg("Bootstrap debt cap exceeded")]
     BootstrapDebtCapExceeded,
     #[msg("Invalid wsXMR mint or token account")]
     InvalidWsxmrAccount,
     #[msg("Minting is paused by protocol governance")]
     MintPaused,
+    #[msg("Vault creator is not allowlisted by protocol governance")]
+    VaultNotAllowlisted,
+    #[msg("Invalid or incomplete authority transfer")]
+    InvalidAuthorityTransfer,
+    #[msg("Bootstrap debt-cap increase is still timelocked")]
+    CapIncreaseTimelocked,
 }

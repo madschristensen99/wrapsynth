@@ -7,7 +7,7 @@ use anchor_spl::token_2022::{self, InitializeMint2, Token2022};
 
 use crate::constants::*;
 use crate::errors::WrapSynthError;
-use crate::state::GlobalState;
+use crate::state::{GlobalState, VaultAllowlistEntry};
 
 /// Initialize the protocol: create GlobalState PDA, the wsXMR Token-2022 mint,
 /// and the program-owned collateral pending-returns pool. The collateral mint
@@ -74,8 +74,9 @@ pub fn handler(ctx: Context<Initialize>) -> Result<()> {
     global.authority = ctx.accounts.authority.key();
     global.wsxmr_mint = ctx.accounts.wsxmr_mint.key();
     global.collateral_mint = ctx.accounts.collateral_mint.key();
-    global.liquidity_router = Pubkey::default();
+    global.pending_authority = Pubkey::default();
     global.market_pool = Pubkey::default();
+    global.pauser = Pubkey::default();
     global.global_total_debt = 0;
     global.global_debt_index = INITIAL_DEBT_INDEX;
     global.global_pending_collateral = 0;
@@ -86,7 +87,11 @@ pub fn handler(ctx: Context<Initialize>) -> Result<()> {
     global.vault_count = 0;
     global.bump = ctx.bumps.global_state;
     global.mint_paused = 0;
-    global._reserved = [0u8; 6];
+    // Capped-beta default: nobody can create a vault until the authority
+    // explicitly allowlists that LP. This prevents Sybil vaults from bypassing
+    // per-vault caps or manufacturing oracle activation credit.
+    global.vault_allowlist_enabled = 1;
+    global._reserved = [0u8; 5];
 
     // Manual Token-2022 mint allocation/initialization. Anchor 0.30/0.31's
     // InterfaceAccount<Mint> init path double-invokes InitializeMint2 on Token-2022.
@@ -164,25 +169,9 @@ pub fn handler(ctx: Context<Initialize>) -> Result<()> {
     Ok(())
 }
 
-/// Set the liquidity router — one-time, deployer only. Retained for compatibility;
-/// the Solana-native market/co-LP path does not require a trusted router.
-pub fn set_liquidity_router(ctx: Context<SetLiquidityRouter>, router: Pubkey) -> Result<()> {
-    let global = &mut ctx.accounts.global_state.load_mut()?;
-    require!(
-        ctx.accounts.authority.key() == global.authority,
-        WrapSynthError::OnlyDeployer
-    );
-    require!(
-        global.liquidity_router == Pubkey::default(),
-        WrapSynthError::RouterAlreadySet
-    );
-    require!(router != Pubkey::default(), WrapSynthError::ZeroAddress);
-    global.liquidity_router = router;
-    msg!("Liquidity router set: {}", router);
-    Ok(())
-}
-
-/// Transfer `GlobalState.authority` (e.g. from deployer hot wallet to Squads multisig).
+/// Propose a new `GlobalState.authority`. The transfer is not complete until
+/// the proposed key explicitly accepts it, preventing a typo or an uncontrolled
+/// multisig address from permanently bricking governance.
 pub fn transfer_authority(ctx: Context<UpdateGlobalAuthority>, new_authority: Pubkey) -> Result<()> {
     let global = &mut ctx.accounts.global_state.load_mut()?;
     require!(
@@ -190,22 +179,96 @@ pub fn transfer_authority(ctx: Context<UpdateGlobalAuthority>, new_authority: Pu
         WrapSynthError::OnlyDeployer
     );
     require!(new_authority != Pubkey::default(), WrapSynthError::ZeroAddress);
-    let prev = global.authority;
-    global.authority = new_authority;
-    msg!("Protocol authority transferred: {} -> {}", prev, new_authority);
+    require!(
+        new_authority != global.authority,
+        WrapSynthError::InvalidAuthorityTransfer
+    );
+    global.pending_authority = new_authority;
+    msg!(
+        "Protocol authority transfer proposed: {} -> {}",
+        global.authority,
+        new_authority
+    );
     Ok(())
 }
 
-/// Emergency kill-switch for new mint initiation. Burns, reveals, finalizations,
-/// co-LP unwinds, collateral withdrawals, and liquidations remain live so users can exit.
-pub fn set_mint_paused(ctx: Context<UpdateGlobalAuthority>, paused: bool) -> Result<()> {
+/// Accept a proposed authority transfer. Only the proposed key can complete it.
+pub fn accept_authority(ctx: Context<AcceptAuthority>) -> Result<()> {
+    let global = &mut ctx.accounts.global_state.load_mut()?;
+    require!(
+        global.pending_authority != Pubkey::default()
+            && ctx.accounts.new_authority.key() == global.pending_authority,
+        WrapSynthError::InvalidAuthorityTransfer
+    );
+    let prev = global.authority;
+    global.authority = ctx.accounts.new_authority.key();
+    global.pending_authority = Pubkey::default();
+    msg!("Protocol authority transferred: {} -> {}", prev, global.authority);
+    Ok(())
+}
+
+/// Configure the emergency pause role. The zero address disables the role.
+pub fn set_pauser(ctx: Context<UpdateGlobalAuthority>, pauser: Pubkey) -> Result<()> {
     let global = &mut ctx.accounts.global_state.load_mut()?;
     require!(
         ctx.accounts.authority.key() == global.authority,
         WrapSynthError::OnlyDeployer
     );
+    global.pauser = pauser;
+    msg!("Protocol pauser set to {}", pauser);
+    Ok(())
+}
+
+/// Emergency kill-switch for new mint initiation. Burns, reveals, finalizations,
+/// co-LP unwinds, collateral withdrawals, and liquidations remain live so users can exit.
+/// The dedicated pauser role can only pause; unpausing requires the authority.
+pub fn set_mint_paused(ctx: Context<UpdateGlobalAuthority>, paused: bool) -> Result<()> {
+    let global = &mut ctx.accounts.global_state.load_mut()?;
+    let signer = ctx.accounts.authority.key();
+    let is_authority = signer == global.authority;
+    let is_pauser = global.pauser != Pubkey::default() && signer == global.pauser;
+    require!(
+        is_authority || (is_pauser && paused),
+        WrapSynthError::OnlyDeployer
+    );
     global.mint_paused = u8::from(paused);
     msg!("Protocol mint_paused set to {}", paused);
+    Ok(())
+}
+
+/// Enable or disable the capped-beta vault creator allowlist.
+pub fn set_vault_allowlist_enabled(
+    ctx: Context<UpdateGlobalAuthority>,
+    enabled: bool,
+) -> Result<()> {
+    let global = &mut ctx.accounts.global_state.load_mut()?;
+    require!(
+        ctx.accounts.authority.key() == global.authority,
+        WrapSynthError::OnlyDeployer
+    );
+    global.vault_allowlist_enabled = u8::from(enabled);
+    msg!("Vault allowlist enabled set to {}", enabled);
+    Ok(())
+}
+
+/// Add or revoke permission for one LP key to create its vault.
+pub fn set_vault_allowlist(
+    ctx: Context<SetVaultAllowlist>,
+    lp: Pubkey,
+    allowed: bool,
+) -> Result<()> {
+    require!(lp != Pubkey::default(), WrapSynthError::ZeroAddress);
+    let global = ctx.accounts.global_state.load()?;
+    require!(
+        ctx.accounts.authority.key() == global.authority,
+        WrapSynthError::OnlyDeployer
+    );
+    drop(global);
+    let entry = &mut ctx.accounts.vault_allowlist_entry;
+    entry.lp = lp;
+    entry.allowed = allowed;
+    entry.bump = ctx.bumps.vault_allowlist_entry;
+    msg!("Vault allowlist entry {} set to {}", lp, allowed);
     Ok(())
 }
 
@@ -269,7 +332,7 @@ pub struct Initialize<'info> {
 }
 
 #[derive(Accounts)]
-pub struct SetLiquidityRouter<'info> {
+pub struct UpdateGlobalAuthority<'info> {
     pub authority: Signer<'info>,
     #[account(
         mut,
@@ -280,12 +343,34 @@ pub struct SetLiquidityRouter<'info> {
 }
 
 #[derive(Accounts)]
-pub struct UpdateGlobalAuthority<'info> {
-    pub authority: Signer<'info>,
+pub struct AcceptAuthority<'info> {
+    #[account(mut)]
+    pub new_authority: Signer<'info>,
     #[account(
         mut,
         seeds = [GLOBAL_STATE_SEED],
         bump,
     )]
     pub global_state: AccountLoader<'info, GlobalState>,
+}
+
+#[derive(Accounts)]
+#[instruction(lp: Pubkey)]
+pub struct SetVaultAllowlist<'info> {
+    #[account(mut)]
+    pub authority: Signer<'info>,
+    #[account(
+        seeds = [GLOBAL_STATE_SEED],
+        bump,
+    )]
+    pub global_state: AccountLoader<'info, GlobalState>,
+    #[account(
+        init_if_needed,
+        payer = authority,
+        space = VaultAllowlistEntry::LEN,
+        seeds = [VAULT_ALLOWLIST_SEED, lp.as_ref()],
+        bump,
+    )]
+    pub vault_allowlist_entry: Account<'info, VaultAllowlistEntry>,
+    pub system_program: Program<'info, System>,
 }

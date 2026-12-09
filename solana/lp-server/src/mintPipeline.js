@@ -25,6 +25,7 @@ import { secrets, accounts } from '../../client/client.js';
 import * as moneroCrypto from '../moneroCrypto.js';
 import * as moneroWallet from '../moneroWallet.js';
 import { cfg } from './config.js';
+import { sendAndConfirm } from '../../client/connection.js';
 
 const ACTIVE = new Set(['pending', 'keyProvided', 'ready', 'secretRevealed']);
 // Terminal mints are scanned too: completed does not imply swept. The user can
@@ -122,9 +123,28 @@ export class MintPipeline {
     );
   }
 
+  async minterAllowed(req) {
+    if (cfg.keyUnwhitelistedMints) return true;
+    const initiator = req.initiator.toBase58();
+    if (cfg.minterAllowlist.length) return cfg.minterAllowlist.includes(initiator);
+    const vaultState = await this.client.fetchRetry(() =>
+      this.client.program.account.vault.fetch(this.vault)
+    );
+    const count = Number(vaultState.whitelistedMinterCount?.toString?.() ?? vaultState.whitelistedMinterCount ?? 0);
+    return (vaultState.whitelistedMinters || [])
+      .slice(0, count)
+      .some((k) => k.toBase58() === initiator);
+  }
+
   // ── Stage 1: provide_lp_key ────────────────────────────────────────────
   async provideKeys(id, pda, req, meta) {
     const lp = this.client.payer;
+
+    if (!(await this.minterAllowed(req).catch(() => false))) {
+      meta.autoProcessError = 'minter-not-whitelisted';
+      this.log(`[mint ${id.slice(0, 8)}] REFUSED: initiator is not in the LP beta minter whitelist`);
+      return;
+    }
 
     // Binding check: on Solana, claim_commitment = keccak256(user_public_key)
     // (commitment = keccak(compress(secret·G)) and user_public_key IS the
@@ -303,7 +323,7 @@ export class MintPipeline {
             this.client.wsxmrMint, TOKEN_2022_PROGRAM_ID
           )
         );
-        await this.client.conn.sendTransaction(tx, [lp]).then((s) => this.client.confirm(s));
+        await sendAndConfirm(this.client.conn, tx, [lp]);
         this.log(`[mint ${id.slice(0, 8)}] created ${tag}`);
       }
     }

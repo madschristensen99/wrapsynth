@@ -107,6 +107,7 @@ const SEED = {
   marketCollateralVault: Buffer.from("market_collateral_vault"),
   marketWsxmrVault: Buffer.from("market_wsxmr_vault"),
   coLpRequestEscrow: Buffer.from("co_lp_request_escrow"),
+  vaultAllowlist: Buffer.from("vault_allowlist"),
 };
 
 async function confirm(sig, timeoutMs = 90_000) {
@@ -121,6 +122,10 @@ async function confirm(sig, timeoutMs = 90_000) {
   throw new Error("confirmation timeout: " + sig);
 }
 async function sendAndConfirm(tx, signers) {
+  const microLamports = Number(process.env.PRIORITY_FEE_MICROLAMPORTS || 1000);
+  if (microLamports > 0 && !tx.instructions.some((ix) =>
+    ix.programId.equals(ComputeBudgetProgram.programId) && ix.data?.[0] === 3
+  )) tx.instructions.unshift(ComputeBudgetProgram.setComputeUnitPrice({ microLamports }));
   const sig = await conn.sendTransaction(tx, signers);
   await confirm(sig);
   return sig;
@@ -266,7 +271,36 @@ async function main() {
     console.log("bootstrap debt caps already configured");
   }
 
-  // ── 5. Deployment config ─────────────────────────────────────────────────
+  // ── 5. Beta governance roles and vault creator allowlist ────────────────
+  // PAUSER is optional but strongly recommended: it can pause new mints without
+  // holding any unpause/cap/governance power. BETA_VAULT_LPS is a comma-separated
+  // list of LP pubkeys permitted to create the capped-beta vault set.
+  const governanceTxs = {};
+  if (process.env.PAUSER) {
+    const pauser = new PublicKey(process.env.PAUSER);
+    const tx = await program.methods.setPauser(pauser)
+      .accounts({ authority: admin.publicKey, globalState })
+      .transaction();
+    governanceTxs.setPauser = await sendAndConfirm(tx, [admin]);
+    console.log("configured pauser:", pauser.toBase58(), governanceTxs.setPauser);
+  }
+  governanceTxs.vaultAllowlist = {};
+  for (const raw of (process.env.BETA_VAULT_LPS || "").split(",").map((x) => x.trim()).filter(Boolean)) {
+    const lp = new PublicKey(raw);
+    const entry = findPda([SEED.vaultAllowlist, lp.toBuffer()]);
+    const tx = await program.methods.setVaultAllowlist(lp, true)
+      .accounts({
+        authority: admin.publicKey,
+        globalState,
+        vaultAllowlistEntry: entry,
+        systemProgram: SystemProgram.programId,
+      })
+      .transaction();
+    governanceTxs.vaultAllowlist[lp.toBase58()] = await sendAndConfirm(tx, [admin]);
+    console.log("allowlisted vault LP:", lp.toBase58());
+  }
+
+  // ── 6. Deployment config ─────────────────────────────────────────────────
   const config = {
     cluster: "mainnet-beta",
     rpc: MAINNET_URL,
@@ -296,6 +330,7 @@ async function main() {
       initialize: initializeTx,
       initializeMarket: initializeMarketTx,
       bootstrapCaps: bootstrapCapsTx,
+      governance: governanceTxs,
     },
     generatedAt: new Date().toISOString(),
   };
@@ -310,7 +345,7 @@ NEXT STEPS (docs/MAINNET_BETA_RUNBOOK.md §3):
   2. Smoke-verify initialize + market state above, then SAME DAY:
      - solana program set-upgrade-authority ${PROGRAM_ID.toBase58()} \\
          --new-upgrade-authority <SQUADS_MULTISIG> -u ${MAINNET_URL}
-     - transfer_authority(GlobalState) → same multisig (multisig tx).
+     - transfer_authority(GlobalState) → multisig, then accept_authority from the multisig.
   3. Fund + start the peg keeper (PEG_DRY_RUN=0) with both-side inventory
      BEFORE seeding pool liquidity — it is the oracle security model.
   4. Seed pool liquidity incl. ≥10% non-LP user-requested co-LP shares; hold

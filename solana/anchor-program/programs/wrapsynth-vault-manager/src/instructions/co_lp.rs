@@ -84,6 +84,13 @@ pub fn initialize_market(
     pool.collateral_fees_unclaimed = 0;
     pool.wsxmr_fees_unclaimed = 0;
     pool.last_swap_slot = 0;
+    // Oracle activation is governance-gated even after all market floors are
+    // objectively satisfied. Beta deployments keep this disabled so caps and
+    // static terms cannot be switched off by Sybil liquidity.
+    pool.oracle_enabled = 0;
+    pool.pending_bootstrap_debt_cap = 0;
+    pool.pending_bootstrap_vault_debt_cap = 0;
+    pool.bootstrap_cap_update_after = 0;
     pool.created_at = now;
     pool.last_update = now;
     pool.twap_windows = [short_window, medium_window, long_window];
@@ -108,15 +115,92 @@ pub fn initialize_market(
 }
 
 // ─── bootstrap debt cap governance ───────────────────────────────────────────
-/// Configure the hard cap on total wsXMR exposure while the endogenous oracle
-/// is inactive. This is a deployment/security parameter, not a market price:
-/// zero disables static-fallback minting. Once the external-participation oracle
-/// is active, endogenous terms govern and this cap is not consulted.
+/// Configure hard caps on total wsXMR exposure. Caps bind in both static and
+/// oracle-active modes; oracle activation is a pricing change, never a stealthy
+/// removal of the beta exposure limit. Zero disables minting. Increases are
+/// two-step and timelocked: the first call records a matching pending proposal,
+/// and the same call after the delay activates it. Decreases apply immediately
+/// and cancel any pending increase.
 pub fn set_bootstrap_debt_caps(
     ctx: Context<SetBootstrapDebtCaps>,
     global_cap: u64,
     vault_cap: u64,
 ) -> Result<()> {
+    let no_existing_exposure = {
+        let global = ctx.accounts.global_state.load()?;
+        require!(
+            ctx.accounts.authority.key() == global.authority,
+            WrapSynthError::OnlyDeployer
+        );
+        require!(
+            global.market_pool == ctx.accounts.market_pool.key(),
+            WrapSynthError::InvalidMarketPool
+        );
+        global.global_total_debt == 0
+    };
+
+    let pool = &mut ctx.accounts.market_pool;
+    let now = Clock::get()?.unix_timestamp;
+    let is_increase = global_cap > pool.bootstrap_debt_cap
+        || vault_cap > pool.bootstrap_vault_debt_cap;
+    // Initial deployment configuration is safe to apply immediately while the
+    // caps are still their zero disabled defaults and no debt exists: there are
+    // no holders whose exposure limit is being changed. Later increases remain
+    // timelocked even if the exposure is temporarily small.
+    let initial_safe_configuration = no_existing_exposure
+        && pool.pending_mint_debt == 0
+        && pool.bootstrap_debt_cap == 0
+        && pool.bootstrap_vault_debt_cap == 0;
+    if !is_increase || initial_safe_configuration {
+        pool.bootstrap_debt_cap = global_cap;
+        pool.bootstrap_vault_debt_cap = vault_cap;
+        pool.pending_bootstrap_debt_cap = 0;
+        pool.pending_bootstrap_vault_debt_cap = 0;
+        pool.bootstrap_cap_update_after = 0;
+        msg!(
+            "Bootstrap debt caps lowered immediately: global {} wsXMR units, per-vault {} wsXMR units",
+            global_cap,
+            vault_cap
+        );
+        return Ok(());
+    }
+
+    let matching_pending = pool.pending_bootstrap_debt_cap == global_cap
+        && pool.pending_bootstrap_vault_debt_cap == vault_cap
+        && pool.bootstrap_cap_update_after > 0;
+    if matching_pending {
+        require!(
+            now >= pool.bootstrap_cap_update_after,
+            WrapSynthError::CapIncreaseTimelocked
+        );
+        pool.bootstrap_debt_cap = global_cap;
+        pool.bootstrap_vault_debt_cap = vault_cap;
+        pool.pending_bootstrap_debt_cap = 0;
+        pool.pending_bootstrap_vault_debt_cap = 0;
+        pool.bootstrap_cap_update_after = 0;
+        msg!(
+            "Timelocked bootstrap debt caps activated: global {} wsXMR units, per-vault {} wsXMR units",
+            global_cap,
+            vault_cap
+        );
+    } else {
+        pool.pending_bootstrap_debt_cap = global_cap;
+        pool.pending_bootstrap_vault_debt_cap = vault_cap;
+        pool.bootstrap_cap_update_after = now + BOOTSTRAP_CAP_TIMELOCK_SECONDS;
+        msg!(
+            "Bootstrap debt-cap increase proposed: global {} wsXMR units, per-vault {} wsXMR units, activates after {}",
+            global_cap,
+            vault_cap,
+            pool.bootstrap_cap_update_after
+        );
+    }
+    Ok(())
+}
+
+/// Governance gate for endogenous oracle activation. Market floors still have
+/// to be satisfied; this flag only prevents unilateral Sybil activation while
+/// the capped beta is intended to use static terms.
+pub fn set_oracle_enabled(ctx: Context<SetOracleEnabled>, enabled: bool) -> Result<()> {
     let global = ctx.accounts.global_state.load()?;
     require!(
         ctx.accounts.authority.key() == global.authority,
@@ -126,13 +210,9 @@ pub fn set_bootstrap_debt_caps(
         global.market_pool == ctx.accounts.market_pool.key(),
         WrapSynthError::InvalidMarketPool
     );
-    ctx.accounts.market_pool.bootstrap_debt_cap = global_cap;
-    ctx.accounts.market_pool.bootstrap_vault_debt_cap = vault_cap;
-    msg!(
-        "Bootstrap debt caps set: global {} wsXMR units, per-vault {} wsXMR units",
-        global_cap,
-        vault_cap
-    );
+    drop(global);
+    ctx.accounts.market_pool.oracle_enabled = u8::from(enabled);
+    msg!("Endogenous oracle enabled set to {}", enabled);
     Ok(())
 }
 
@@ -431,8 +511,9 @@ pub fn user_open_co_lp(
     let vault_lp_address = vault.lp_address;
     let vault_bump = vault.bump;
 
-    let nonce_expected = ctx.accounts.global_state.load()?.request_nonce + 1;
-    require!(nonce == nonce_expected, WrapSynthError::InvalidValue);
+    // Direct position nonces are LP-chosen and only scope that LP's own PDAs;
+    // there is no global ordering requirement or shared nonce to jam (M4).
+    require!(nonce != 0, WrapSynthError::InvalidValue);
     {
         let global = ctx.accounts.global_state.load()?;
         validate_market_accounts(
@@ -507,7 +588,6 @@ pub fn user_open_co_lp(
     pos.oracle_credit = oracle_credit;
     pos.collateral_fee_index_checkpoint = ctx.accounts.market_pool.collateral_fee_index;
     pos.wsxmr_fee_index_checkpoint = ctx.accounts.market_pool.wsxmr_fee_index;
-    ctx.accounts.global_state.load_mut()?.request_nonce = nonce;
 
     msg!(
         "Co-LP direct open: {} collateral + {} wsXMR, {} shares",
@@ -551,19 +631,12 @@ pub fn request_co_lp(
         )?;
     }
 
-    let nonce = ctx.accounts.global_state.load()?.request_nonce + 1;
-    let expected_id = anchor_lang::solana_program::keccak::hashv(&[
-        ctx.accounts.user.key().as_ref(),
-        ctx.accounts.vault.key().as_ref(),
-        &wsxmr_amount.to_le_bytes(),
-        &min_collateral_amount.to_le_bytes(),
-        &deadline.to_le_bytes(),
-        &nonce.to_le_bytes(),
-    ]);
-    require!(
-        request_id == expected_id.0,
-        WrapSynthError::InvalidCoLPRequest
-    );
+    // Client-chosen request id; PDA init enforces uniqueness. The position nonce is
+    // derived from that id rather than a shared global sequence, so unrelated
+    // users cannot collide in the same slot (M4). A user who deliberately grinds
+    // a u64 prefix collision can only make their own later fulfillment fail.
+    require!(request_id != [0u8; 32], WrapSynthError::InvalidCoLPRequest);
+    let nonce = u64::from_le_bytes(request_id[0..8].try_into().unwrap());
 
     // Escrow the user's exact wsXMR leg before the request becomes fulfillable.
     transfer_checked_2022(
@@ -590,7 +663,6 @@ pub fn request_co_lp(
     req.position_nonce = nonce;
     req.status = CoLPRequestStatus::Requested;
     req.bump = ctx.bumps.co_lp_request;
-    ctx.accounts.global_state.load_mut()?.request_nonce = nonce;
 
     msg!(
         "Co-LP requested: {} wsXMR, min collateral {}",
@@ -1186,6 +1258,15 @@ pub struct InitializeMarket<'info> {
 
 #[derive(Accounts)]
 pub struct SetBootstrapDebtCaps<'info> {
+    pub authority: Signer<'info>,
+    #[account(seeds = [GLOBAL_STATE_SEED], bump)]
+    pub global_state: AccountLoader<'info, GlobalState>,
+    #[account(mut, seeds = [MARKET_POOL_SEED], bump = market_pool.bump)]
+    pub market_pool: Box<Account<'info, MarketPool>>,
+}
+
+#[derive(Accounts)]
+pub struct SetOracleEnabled<'info> {
     pub authority: Signer<'info>,
     #[account(seeds = [GLOBAL_STATE_SEED], bump)]
     pub global_state: AccountLoader<'info, GlobalState>,

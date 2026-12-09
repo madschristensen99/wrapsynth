@@ -8,6 +8,7 @@ pub mod market_pool;
 pub mod mint_request;
 pub mod pending_returns;
 pub mod vault;
+pub mod vault_allowlist;
 
 pub use auction::*;
 pub use burn_request::*;
@@ -19,3 +20,4 @@ pub use market_pool::*;
 pub use mint_request::*;
 pub use pending_returns::*;
 pub use vault::*;
+pub use vault_allowlist::*;

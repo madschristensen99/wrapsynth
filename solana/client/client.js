@@ -41,6 +41,7 @@ export class WrapSynthClient {
 
   // ── PDAs ────────────────────────────────────────────────────────────────
   vaultPda = (lp) => pdas.vaultPda(lp, this.programId);
+  vaultAllowlistPda = (lp) => pdas.vaultAllowlistPda(lp, this.programId);
   vaultCollateralEscrow = (vault) => pdas.vaultCollateralEscrowPda(vault, this.programId);
   solEscrow = () => pdas.solEscrowPda(this.programId);
   // Legacy alias — same PDA, pre-SOL naming

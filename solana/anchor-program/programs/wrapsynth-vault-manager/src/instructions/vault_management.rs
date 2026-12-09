@@ -7,7 +7,7 @@ use anchor_spl::token_interface::{Mint, TokenAccount};
 
 use crate::constants::*;
 use crate::errors::WrapSynthError;
-use crate::state::{Auction, GlobalState, KickPhase, PendingReturns, Vault};
+use crate::state::{Auction, GlobalState, KickPhase, PendingReturns, Vault, VaultAllowlistEntry};
 use crate::utils::market::coverage_threshold;
 use crate::utils::math::{
     deployed_collateral_backing, free_collateral, get_actual_debt, required_collateral,
@@ -17,10 +17,32 @@ use crate::utils::math::{
 // ─── create_vault ────────────────────────────────────────────────────────────
 
 pub fn create_vault(ctx: Context<CreateVault>) -> Result<()> {
-    require!(
-        ctx.accounts.collateral_mint.key() == ctx.accounts.global_state.load()?.collateral_mint,
-        WrapSynthError::InvalidCollateralAccount
-    );
+    let allowlist_enabled = {
+        let global = ctx.accounts.global_state.load()?;
+        require!(
+            ctx.accounts.collateral_mint.key() == global.collateral_mint,
+            WrapSynthError::InvalidCollateralAccount
+        );
+        global.vault_allowlist_enabled != 0
+    };
+    if allowlist_enabled {
+        let entry = ctx
+            .accounts
+            .vault_allowlist_entry
+            .as_ref()
+            .ok_or(WrapSynthError::VaultNotAllowlisted)?;
+        let (expected_entry, expected_bump) = Pubkey::find_program_address(
+            &[VAULT_ALLOWLIST_SEED, ctx.accounts.lp.key().as_ref()],
+            &crate::ID,
+        );
+        require!(
+            entry.key() == expected_entry
+                && entry.lp == ctx.accounts.lp.key()
+                && entry.bump == expected_bump
+                && entry.allowed,
+            WrapSynthError::VaultNotAllowlisted
+        );
+    }
     let vault = &mut ctx.accounts.vault;
     require!(!vault.active, WrapSynthError::VaultAlreadyExists);
     {
@@ -168,11 +190,12 @@ pub fn deposit_collateral(ctx: Context<DepositCollateral>, amount: u64) -> Resul
         if let Some(auction) = ctx.accounts.auction.as_mut() {
             if auction.active && kick_phase(auction) == KickPhase::Grace {
                 let threshold = coverage_threshold(&mut ctx.accounts.market_pool, vault)?;
+                // Match kick coverage accounting (M1): pending mint debt is
+                // backed by excluded key bonds, so neither side enters the cure check.
                 let obligations = get_actual_debt(
                     vault.normalized_debt,
                     ctx.accounts.global_state.load()?.global_debt_index,
-                )
-                .saturating_add(vault.pending_debt);
+                );
                 if total_backing_with_market(&ctx.accounts.market_pool, vault)
                     >= required_collateral(obligations, threshold)
                 {
@@ -453,7 +476,9 @@ pub fn repay_debt(ctx: Context<RepayDebt>, wsxmr_amount: u64) -> Result<()> {
     if had_active_kick {
         let threshold = coverage_threshold(&mut ctx.accounts.market_pool, vault)?;
         let post_debt = get_actual_debt(vault.normalized_debt, global_debt_index);
-        let obligations = post_debt.saturating_add(vault.pending_debt);
+        // Match kick coverage accounting (M1): pending mint debt is backed by
+        // excluded key bonds, so neither side enters the cure check.
+        let obligations = post_debt;
         if total_backing_with_market(&ctx.accounts.market_pool, vault)
             >= required_collateral(obligations, threshold)
         {
@@ -552,6 +577,12 @@ pub fn set_vault_market_metrics(
 }
 
 pub fn set_min_burn_amount(ctx: Context<UpdateVaultConfig>, min_amount: u64) -> Result<()> {
+    // The LP may size operational minimums but must not be able to close the
+    // holder exit altogether (M5). Zero retains the protocol-wide default.
+    require!(
+        min_amount <= MAX_MIN_BURN_AMOUNT,
+        WrapSynthError::InvalidConfig
+    );
     ctx.accounts.vault.min_burn_amount = min_amount;
     Ok(())
 }
@@ -655,6 +686,9 @@ pub struct CreateVault<'info> {
     pub vault: Box<Account<'info, Vault>>,
     #[account(mut, seeds = [GLOBAL_STATE_SEED], bump)]
     pub global_state: AccountLoader<'info, GlobalState>,
+    /// Governance allowlist entry for this LP. Pass null only when the global
+    /// allowlist is disabled; the handler performs full PDA/owner validation.
+    pub vault_allowlist_entry: Option<Box<Account<'info, VaultAllowlistEntry>>>,
     pub collateral_mint: Box<Account<'info, CollateralMint>>,
     #[account(
         init,

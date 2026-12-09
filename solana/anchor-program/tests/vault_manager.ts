@@ -59,6 +59,7 @@ const MARKET_WSXMR_VAULT_SEED = Buffer.from("market_wsxmr_vault");
 const CO_LP_REQUEST_ESCROW_SEED = Buffer.from("co_lp_request_escrow");
 const CO_LP_POSITION_SEED = Buffer.from("co_lp_position");
 const CO_LP_REQUEST_SEED = Buffer.from("co_lp_request");
+const VAULT_ALLOWLIST_SEED = Buffer.from("vault_allowlist");
 
 const WSXMR_UNIT = 100_000_000n;
 const COLLATERAL_UNIT = 1_000_000_000n;
@@ -70,6 +71,8 @@ const BPS_DENOMINATOR = 10_000n;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const findPda = (seeds: Buffer[], pid: PublicKey) =>
   PublicKey.findProgramAddressSync(seeds, pid);
+const newRequestNonce = () =>
+  BigInt("0x" + crypto.randomBytes(8).toString("hex"));
 
 async function chainNow(conn: anchor.web3.Connection): Promise<number> {
   const slot = await conn.getSlot("confirmed");
@@ -228,6 +231,8 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
 
   const vaultOf = (owner: PublicKey) =>
     findPda([VAULT_SEED, owner.toBuffer()], programId)[0];
+  const vaultAllowlistOf = (owner: PublicKey) =>
+    findPda([VAULT_ALLOWLIST_SEED, owner.toBuffer()], programId)[0];
   const vaultEscrowOf = (vault: PublicKey) =>
     findPda([VAULT_COLLATERAL_SEED, vault.toBuffer()], programId)[0];
   const pendingOf = (owner: PublicKey) =>
@@ -345,6 +350,22 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
     const tx = await method.transaction();
     tx.instructions.unshift(cu());
     return provider.sendAndConfirm(tx, signers);
+  }
+  async function setCaps(globalCap: bigint, vaultCap: bigint) {
+    const call = () =>
+      program.methods
+        .setBootstrapDebtCaps(new BN(globalCap.toString()), new BN(vaultCap.toString()))
+        .accounts({ authority: admin.publicKey, globalState, marketPool })
+        .signers([admin])
+        .rpc();
+    await call();
+    const pool = await program.account.marketPool.fetch(marketPool);
+    if (
+      BigInt(pool.bootstrapDebtCap.toString()) === globalCap &&
+      BigInt(pool.bootstrapVaultDebtCap.toString()) === vaultCap
+    ) return;
+    await waitChainTime(conn, Number(pool.bootstrapCapUpdateAfter.toString()));
+    await call();
   }
 
   before(
@@ -496,11 +517,19 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
         [admin]
       );
 
-      await program.methods
-        .setBootstrapDebtCaps(new BN((1_000n * WSXMR_UNIT).toString()), new BN((100n * WSXMR_UNIT).toString()))
-        .accounts({ authority: admin.publicKey, globalState, marketPool })
-        .signers([admin])
-        .rpc();
+      await setCaps(1_000n * WSXMR_UNIT, 100n * WSXMR_UNIT);
+      for (const kp of [lp, lp2, lp3, lp4]) {
+        await program.methods
+          .setVaultAllowlist(kp.publicKey, true)
+          .accounts({
+            authority: admin.publicKey,
+            globalState,
+            vaultAllowlistEntry: vaultAllowlistOf(kp.publicKey),
+            systemProgram: SystemProgram.programId,
+          })
+          .signers([admin])
+          .rpc();
+      }
 
       lpWsxmrAta = await createWsxmrAta(lp.publicKey);
       lp2WsxmrAta = await createWsxmrAta(lp2.publicKey);
@@ -524,6 +553,26 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
   );
 
   it("creates a vault, rejects wrong mint, and deposits SPL collateral", async () => {
+    const userVault = vaultOf(user.publicKey);
+    const userVaultEscrow = vaultEscrowOf(userVault);
+    await expectReject(
+      program.methods
+        .createVault()
+        .accounts({
+          lp: user.publicKey,
+          vault: userVault,
+          globalState,
+          vaultAllowlistEntry: null,
+          collateralMint,
+          vaultCollateralEscrow: userVaultEscrow,
+          collateralTokenProgram: TOKEN_PROGRAM_ID,
+          systemProgram: SystemProgram.programId,
+        })
+        .signers([user])
+        .rpc(),
+      "VaultNotAllowlisted"
+    );
+
     await expectReject(
       program.methods
         .createVault()
@@ -531,6 +580,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
           lp: lp.publicKey,
           vault,
           globalState,
+          vaultAllowlistEntry: vaultAllowlistOf(lp.publicKey),
           collateralMint: wrongCollateralMint,
           vaultCollateralEscrow: vaultEscrow,
           collateralTokenProgram: TOKEN_PROGRAM_ID,
@@ -547,6 +597,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
         lp: lp.publicKey,
         vault,
         globalState,
+        vaultAllowlistEntry: vaultAllowlistOf(lp.publicKey),
         collateralMint,
         vaultCollateralEscrow: vaultEscrow,
         collateralTokenProgram: TOKEN_PROGRAM_ID,
@@ -785,42 +836,10 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
     return { id, req, secret, lpSec };
   }
 
-  it("runs the full mint lifecycle and rejects a replay/incorrect request id", async function () {
+  it("runs the full mint lifecycle with a unique client-chosen request id", async function () {
     this.timeout(90000);
     const nonce =
-      BigInt(
-        (
-          await program.account.globalState.fetch(globalState)
-        ).requestNonce.toString()
-      ) + 1n;
-    const badSecret = makeSecret();
-    const xmrAmount = 10n * WSXMR_UNIT * XMR_TO_WSXMR_DIVISOR;
-    const badId = crypto.randomBytes(32);
-    const [badReq] = findPda([MINT_REQUEST_SEED, badId], programId);
-    await expectReject(
-      program.methods
-        .initiateMint(
-          new BN(xmrAmount.toString()),
-          Array.from(badSecret.commitment),
-          Array.from(badSecret.pubKey),
-          Array.from(badId)
-        , 1000, new BN("18446744073709551615"))
-        .accounts({
-          initiator: user.publicKey,
-          recipient: user.publicKey,
-          vault,
-          globalState,
-          marketPool,
-          mintRequest: badReq,
-          griefingEscrow: solEscrow,
-          initiatorPendingReturns: pendingOf(user.publicKey),
-          systemProgram: SystemProgram.programId,
-        })
-        .signers([user])
-        .rpc(),
-      "InvalidMintRequest"
-    );
-
+      newRequestNonce();
     const lpWsxmrBefore = (
       await getAccount(conn, lpWsxmrAta, undefined, TOKEN_2022_PROGRAM_ID)
     ).amount;
@@ -866,11 +885,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
   it("regression H1/M2: rejects unbound LP keys and enforces user slippage bounds", async function () {
     this.timeout(90000);
     const nonce =
-      BigInt(
-        (
-          await program.account.globalState.fetch(globalState)
-        ).requestNonce.toString()
-      ) + 1n;
+      newRequestNonce();
     const sec = makeSecret();
     const lpSec = makeSecret();
     const wsxmrAmount = WSXMR_UNIT / 10n;
@@ -1050,11 +1065,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
     const mintAmount = WSXMR_UNIT;
     const xmrAmount = mintAmount * XMR_TO_WSXMR_DIVISOR;
     const nonce =
-      BigInt(
-        (
-          await program.account.globalState.fetch(globalState)
-        ).requestNonce.toString()
-      ) + 1n;
+      newRequestNonce();
     const id = mintRequestId(
       user.publicKey,
       vault,
@@ -1091,10 +1102,30 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
       .accounts({ authority: admin.publicKey, globalState })
       .rpc();
 
+    // Two-step authority transfer: a proposal alone changes nothing, only the
+    // proposed key can accept, and the old authority loses power at acceptance.
     await program.methods
       .transferAuthority(keeper.publicKey)
       .accounts({ authority: admin.publicKey, globalState })
       .rpc();
+    let gs = await program.account.globalState.fetch(globalState);
+    assert.equal(gs.authority.toString(), admin.publicKey.toString());
+    assert.equal(gs.pendingAuthority.toString(), keeper.publicKey.toString());
+    await expectReject(
+      program.methods
+        .setMintPaused(true)
+        .accounts({ authority: keeper.publicKey, globalState })
+        .signers([keeper])
+        .rpc(),
+      "OnlyDeployer"
+    );
+    await program.methods
+      .acceptAuthority()
+      .accounts({ newAuthority: keeper.publicKey, globalState })
+      .signers([keeper])
+      .rpc();
+    gs = await program.account.globalState.fetch(globalState);
+    assert.equal(gs.authority.toString(), keeper.publicKey.toString());
     await expectReject(
       program.methods
         .setMintPaused(true)
@@ -1107,8 +1138,14 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
       .accounts({ authority: keeper.publicKey, globalState })
       .signers([keeper])
       .rpc();
-    const gs = await program.account.globalState.fetch(globalState);
+    await program.methods
+      .acceptAuthority()
+      .accounts({ newAuthority: admin.publicKey, globalState })
+      .signers([admin])
+      .rpc();
+    gs = await program.account.globalState.fetch(globalState);
     assert.equal(gs.authority.toString(), admin.publicKey.toString());
+    assert.equal(gs.pendingAuthority.toString(), PublicKey.default.toString());
     assert.equal(gs.mintPaused, 0);
   });
 
@@ -1118,16 +1155,12 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
     const exposure = BigInt(globalBefore.totalDebt?.toString?.() ?? globalBefore.globalTotalDebt.toString())
       + BigInt(poolBefore.pendingMintDebt.toString());
     const tightCap = exposure + WSXMR_UNIT;
-    await program.methods
-      .setBootstrapDebtCaps(new BN(tightCap.toString()), new BN((100n * WSXMR_UNIT).toString()))
-      .accounts({ authority: admin.publicKey, globalState, marketPool })
-      .signers([admin])
-      .rpc();
+    await setCaps(tightCap, 100n * WSXMR_UNIT);
 
     const secret = makeSecret();
     const mintAmount = 2n * WSXMR_UNIT;
     const xmrAmount = mintAmount * XMR_TO_WSXMR_DIVISOR;
-    const nonce = BigInt(globalBefore.requestNonce.toString()) + 1n;
+    const nonce = newRequestNonce();
     const id = mintRequestId(user.publicKey, vault, xmrAmount, secret.commitment, nonce);
     const [req] = findPda([MINT_REQUEST_SEED, id], programId);
     await expectReject(
@@ -1154,11 +1187,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
       "BootstrapDebtCapExceeded"
     );
 
-    await program.methods
-      .setBootstrapDebtCaps(new BN((1_000n * WSXMR_UNIT).toString()), new BN(WSXMR_UNIT.toString()))
-      .accounts({ authority: admin.publicKey, globalState, marketPool })
-      .signers([admin])
-      .rpc();
+    await setCaps(1_000n * WSXMR_UNIT, WSXMR_UNIT);
     await expectReject(
       program.methods
         .initiateMint(
@@ -1183,11 +1212,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
       "BootstrapDebtCapExceeded"
     );
 
-    await program.methods
-      .setBootstrapDebtCaps(new BN((1_000n * WSXMR_UNIT).toString()), new BN((100n * WSXMR_UNIT).toString()))
-      .accounts({ authority: admin.publicKey, globalState, marketPool })
-      .signers([admin])
-      .rpc();
+    await setCaps(1_000n * WSXMR_UNIT, 100n * WSXMR_UNIT);
   });
 
   it("bootstraps LP co-LP, fulfills an on-chain user request, swaps, and keeps external liquidity active", async function () {
@@ -1229,6 +1254,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
           lp: kp.publicKey,
           vault: v,
           globalState,
+          vaultAllowlistEntry: vaultAllowlistOf(kp.publicKey),
           collateralMint,
           vaultCollateralEscrow: escrow,
           collateralTokenProgram: TOKEN_PROGRAM_ID,
@@ -1265,11 +1291,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
       c: bigint
     ) => {
       const n =
-        BigInt(
-          (
-            await program.account.globalState.fetch(globalState)
-          ).requestNonce.toString()
-        ) + 1n;
+        newRequestNonce();
       await rpcWithCu(
         program.methods
           .userOpenCoLp(
@@ -1336,11 +1358,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
 
     // Third-party request escrows wsXMR on-chain; LP fulfills at exact current proportion.
     let nonce =
-      BigInt(
-        (
-          await program.account.globalState.fetch(globalState)
-        ).requestNonce.toString()
-      ) + 1n;
+      newRequestNonce();
     const reqWsxmr = 2_500_000n; // half-size, matching the main vault bootstrap
     const deadline = BigInt(Math.floor(Date.now() / 1000) + 120);
     const minColl = 1n;
@@ -1497,11 +1515,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
     );
 
     let nonce =
-      BigInt(
-        (
-          await program.account.globalState.fetch(globalState)
-        ).requestNonce.toString()
-      ) + 1n;
+      newRequestNonce();
     const burnAmount = WSXMR_UNIT / 10n;
     const burnId = burnRequestId(user.publicKey, vault, burnAmount, nonce);
     const [fakeBurnReq] = findPda([BURN_REQUEST_SEED, burnId], programId);
@@ -1559,11 +1573,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
     // Prepare a real mint through secret revelation, then prove permissionless
     // finalization/cancellation cannot substitute token accounts or vault PDAs.
     nonce =
-      BigInt(
-        (
-          await program.account.globalState.fetch(globalState)
-        ).requestNonce.toString()
-      ) + 1n;
+      newRequestNonce();
     const prepared = await prepareMintThroughReveal(
       vault,
       lp,
@@ -1757,11 +1767,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
     this.timeout(100000);
     // Burn 0.5 wsXMR. Deadline defaults to 30s in test-lifecycle vault config.
     let nonce =
-      BigInt(
-        (
-          await program.account.globalState.fetch(globalState)
-        ).requestNonce.toString()
-      ) + 1n;
+      newRequestNonce();
     const amount = 50_000_000n;
     const pendingCollateralBeforeBurn = BigInt(
       (
@@ -1851,11 +1857,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
 
     // Second burn is never proposed; after the 30s request deadline abort re-mints wsXMR.
     nonce =
-      BigInt(
-        (
-          await program.account.globalState.fetch(globalState)
-        ).requestNonce.toString()
-      ) + 1n;
+      newRequestNonce();
     const id2 = burnRequestId(user.publicKey, vault, amount, nonce);
     const [burnReq2] = findPda([BURN_REQUEST_SEED, id2], programId);
     await program.methods
@@ -1911,11 +1913,11 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
 
     // Ensure the user holds enough wsXMR and the vault enough debt: fresh mint.
     const preNonce =
-      BigInt((await program.account.globalState.fetch(globalState)).requestNonce.toString()) + 1n;
+      newRequestNonce();
     await runMint(vault, lp, user, user, 2n * WSXMR_UNIT, preNonce);
 
     const nextNonce = async () =>
-      BigInt((await program.account.globalState.fetch(globalState)).requestNonce.toString()) + 1n;
+      newRequestNonce();
     const requestBurn = async () => {
       const sec = makeSecret();
       const nonce = await nextNonce();
@@ -2223,11 +2225,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
     const sec = makeSecret();
     const lpSec = makeSecret();
     const nonce =
-      BigInt(
-        (
-          await program.account.globalState.fetch(globalState)
-        ).requestNonce.toString()
-      ) + 1n;
+      newRequestNonce();
     const id = burnRequestId(burner2.publicKey, vault, amount, nonce);
     const [burnReq] = findPda([BURN_REQUEST_SEED, id], programId);
     await program.methods
@@ -2356,7 +2354,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
       const sec = makeSecret();
       const amount = 1_000_000n;
       const nonce =
-        BigInt((await program.account.globalState.fetch(globalState)).requestNonce.toString()) + 1n;
+        newRequestNonce();
       const id = burnRequestId(user.publicKey, vault, amount, nonce);
       const [burnReq] = findPda([BURN_REQUEST_SEED, id], programId);
       await expectReject(
@@ -2412,6 +2410,18 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
     const collAfter = (await getAccount(conn, userCollAta)).amount;
     const payout = collAfter - collBefore;
     assert.isTrue(payout > 0n, "redemption must pay collateral atomically");
+    // C1/H1 regression: even when the LP self-kicks by inflating the declared
+    // threshold, redemption is only the lesser of par and pro-rata backing.
+    const gsBefore = await program.account.globalState.fetch(globalState);
+    const actualDebt =
+      (BigInt(vBefore.normalizedDebt.toString()) * BigInt(gsBefore.globalDebtIndex.toString())) /
+      1_000_000_000_000_000_000n;
+    const freeBefore =
+      BigInt(vBefore.collateralAmount.toString()) - BigInt(vBefore.lockedCollateral.toString());
+    const proRata = (amount * freeBefore) / actualDebt;
+    const nominalPar = (amount * t1) / 100_000_000n;
+    const expectedPayout = proRata < nominalPar ? proRata : nominalPar;
+    assert.equal(payout.toString(), expectedPayout.toString(), "redemption must obey the pro-rata backing cap");
     assert.isTrue(
       BigInt(vBefore.normalizedDebt.toString()) > BigInt(vAfter.normalizedDebt.toString()),
       "redemption must reduce debt atomically"
@@ -2500,6 +2510,21 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
 
   it("activates endogenous risk, rejects undercollateralized mint and healthy kick", async function () {
     this.timeout(90000);
+    // H3 regression: oracle use is an explicit authority decision. Without this
+    // call the same liquidity can never activate endogenous pricing by itself.
+    await expectReject(
+      program.methods
+        .setOracleEnabled(true)
+        .accounts({ authority: keeper.publicKey, globalState, marketPool })
+        .signers([keeper])
+        .rpc(),
+      "OnlyDeployer"
+    );
+    await program.methods
+      .setOracleEnabled(true)
+      .accounts({ authority: admin.publicKey, globalState, marketPool })
+      .signers([admin])
+      .rpc();
     // Positive admission control: vault3 is funded above the active 750
     // collateral/wsXMR endogenous mint threshold and can complete a 1 wsXMR mint.
     // Minting directly to the bidder also creates supply not owed by vault1, which
@@ -2524,11 +2549,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
       .signers([lp3])
       .rpc();
     const positiveNonce =
-      BigInt(
-        (
-          await program.account.globalState.fetch(globalState)
-        ).requestNonce.toString()
-      ) + 1n;
+      newRequestNonce();
     await runMint(vault3, lp3, user, bidder, WSXMR_UNIT, positiveNonce);
 
     // Create second vault funding tightly. It is mintable at the static floor but not at the active market threshold.
@@ -2551,11 +2572,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
       .signers([lp2])
       .rpc();
     const nonce =
-      BigInt(
-        (
-          await program.account.globalState.fetch(globalState)
-        ).requestNonce.toString()
-      ) + 1n;
+      newRequestNonce();
     const sec = makeSecret();
     const xmr = WSXMR_UNIT * XMR_TO_WSXMR_DIVISOR;
     const id = mintRequestId(
@@ -2666,9 +2683,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
       const sec = makeSecret();
       const amount = 1_000_000n;
       const nonce =
-        BigInt(
-          (await program.account.globalState.fetch(globalState)).requestNonce.toString()
-        ) + 1n;
+        newRequestNonce();
       const id = burnRequestId(user.publicKey, vault, amount, nonce);
       const [burnReq] = findPda([BURN_REQUEST_SEED, id], programId);
       await expectReject(

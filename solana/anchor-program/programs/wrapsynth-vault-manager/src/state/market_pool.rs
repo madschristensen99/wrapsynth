@@ -97,6 +97,14 @@ pub struct MarketPool {
     /// Last slot containing a swap. Unwinds use TWAP/entry-price value splitting;
     /// this slot is retained as defense-in-depth evidence for keepers and future guards.
     pub last_swap_slot: u64,
+    /// Authority-controlled oracle gate. Zero means the endogenous risk engine
+    /// always fails closed to static terms even if every market floor is met.
+    pub oracle_enabled: u8,
+    /// Timelocked bootstrap-cap proposal. Values become active only through a
+    /// matching set_bootstrap_debt_caps call after bootstrap_cap_update_after.
+    pub pending_bootstrap_debt_cap: u64,
+    pub pending_bootstrap_vault_debt_cap: u64,
+    pub bootstrap_cap_update_after: i64,
 }
 
 impl MarketPool {
@@ -114,5 +122,8 @@ impl MarketPool {
         + 1            // bump
         + 8 * 3        // bootstrap caps + pending mint debt
         + 16 * 2       // collateral/wsXMR cumulative fee indices
-        + 8 * 3; // unclaimed input-fee backing ledgers + last swap slot
+        + 8 * 3        // unclaimed input-fee backing ledgers + last swap slot
+        + 1            // oracle_enabled
+        + 8 * 2        // pending bootstrap caps
+        + 8; // bootstrap cap timelock timestamp
 }

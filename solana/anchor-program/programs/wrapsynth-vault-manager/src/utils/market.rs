@@ -159,6 +159,12 @@ pub fn sample_window(pool: &MarketPool, window: u32) -> (u128, u128) {
 pub fn endogenous_risk(pool: &mut MarketPool) -> Result<EndogenousRisk> {
     accrue_market(pool)?;
     let mut r = EndogenousRisk::default();
+    // Governance must explicitly opt the deployment into endogenous pricing.
+    // Otherwise even a perfectly formed market remains an input of record only;
+    // Sybil vaults cannot activate it and switch off static-beta protections.
+    if pool.oracle_enabled == 0 {
+        return Ok(r);
+    }
 
     let (short_price, short_liq) = sample_window(pool, pool.twap_windows[0]);
     let (medium_price, medium_liq) = sample_window(pool, pool.twap_windows[1]);
@@ -243,20 +249,19 @@ pub fn coverage_threshold(pool: &mut MarketPool, vault: &Vault) -> Result<u128> 
     Ok(coverage_threshold_with_risk(pool, vault)?.0)
 }
 
-/// Enforce the deployment-governed bootstrap debt cap whenever the endogenous
-/// oracle is inactive. The cap is a total-exposure cap: actual debt plus all
-/// unresolved mint reservations plus the new request. A zero cap disables
-/// static-fallback minting entirely, matching the hardened EVM deployment rule.
+/// Enforce the deployment-governed bootstrap debt cap. The cap is a
+/// total-exposure cap: actual debt plus all unresolved mint reservations plus
+/// the new request. It binds in both static and oracle-active modes; enabling
+/// the oracle changes pricing/liquidation inputs but must never silently remove
+/// the capped-beta exposure limit. Zero disables minting entirely until the
+/// authority completes the timelocked cap increase.
 pub fn enforce_bootstrap_debt_caps(
-    risk: &EndogenousRisk,
+    _risk: &EndogenousRisk,
     pool: &MarketPool,
     global_total_debt: u64,
     vault_total_debt: u64,
     additional_debt: u64,
 ) -> Result<()> {
-    if risk.active {
-        return Ok(());
-    }
     require!(
         pool.bootstrap_debt_cap > 0 && pool.bootstrap_vault_debt_cap > 0,
         WrapSynthError::BootstrapDebtCapExceeded

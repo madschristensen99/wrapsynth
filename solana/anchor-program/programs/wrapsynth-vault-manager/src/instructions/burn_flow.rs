@@ -16,7 +16,10 @@ use crate::state::{
 };
 use crate::utils::{
     market::coverage_threshold,
-    math::{free_collateral, get_actual_debt, normalize_debt, par_lamports, required_lamports},
+    math::{
+        free_collateral, get_actual_debt, normalize_debt, par_lamports,
+        pro_rata_redemption_payout, required_lamports,
+    },
     mul_verify, verify_public_key,
 };
 
@@ -30,53 +33,6 @@ pub fn request_burn(
     user_view_key: [u8; 32],
     request_id: [u8; 32],
     min_burn_reward_bps: u16,
-) -> Result<()> {
-    _request_burn(
-        ctx,
-        wsxmr_amount,
-        claim_commitment,
-        user_public_key,
-        user_view_key,
-        request_id,
-        min_burn_reward_bps,
-        false,
-    )
-}
-
-pub fn request_burn_from_router(
-    ctx: Context<RequestBurn>,
-    wsxmr_amount: u64,
-    claim_commitment: [u8; 32],
-    user_public_key: [u8; 32],
-    user_view_key: [u8; 32],
-    request_id: [u8; 32],
-    min_burn_reward_bps: u16,
-) -> Result<()> {
-    require!(
-        ctx.accounts.global_state.load()?.liquidity_router == ctx.accounts.user.key(),
-        WrapSynthError::OnlyRouter
-    );
-    _request_burn(
-        ctx,
-        wsxmr_amount,
-        claim_commitment,
-        user_public_key,
-        user_view_key,
-        request_id,
-        min_burn_reward_bps,
-        true,
-    )
-}
-
-fn _request_burn(
-    ctx: Context<RequestBurn>,
-    wsxmr_amount: u64,
-    claim_commitment: [u8; 32],
-    user_public_key: [u8; 32],
-    user_view_key: [u8; 32],
-    request_id: [u8; 32],
-    min_burn_reward_bps: u16,
-    from_router: bool,
 ) -> Result<()> {
     require!(
         claim_commitment != [0u8; 32],
@@ -185,34 +141,23 @@ fn _request_burn(
         );
     }
 
-    // Increment nonce. Client pre-computed request_id = keccak(user, vault, amount, nonce+1).
-    let nonce = ctx.accounts.global_state.load_mut()?.request_nonce + 1;
-    ctx.accounts.global_state.load_mut()?.request_nonce = nonce;
-    // Bind the passed request_id to the canonical hash (seed uses request_id directly)
-    let expected_id = anchor_lang::solana_program::keccak::hashv(&[
-        ctx.accounts.user.key().as_ref(),
-        ctx.accounts.vault.key().as_ref(),
-        &wsxmr_amount.to_le_bytes(),
-        &nonce.to_le_bytes(),
-    ])
-    .0;
-    require!(
-        request_id == expected_id,
-        WrapSynthError::InvalidBurnRequest
-    );
+    // Request IDs are client-chosen unique identifiers. The PDA `init` constraint
+    // is the replay/collision check; there is no shared global nonce that another
+    // user can use to jam unrelated requests in the same slot (M4).
+    require!(request_id != [0u8; 32], WrapSynthError::InvalidBurnRequest);
 
-    // Burn wsXMR from user unless coming from router (router handles its own burn)
-    if !from_router {
-        let cpi_ctx = CpiContext::new(
-            ctx.accounts.token_program.to_account_info(),
-            BurnCpi {
-                mint: ctx.accounts.wsxmr_mint.to_account_info(),
-                from: ctx.accounts.user_wsxmr_ata.to_account_info(),
-                authority: ctx.accounts.user.to_account_info(),
-            },
-        );
-        burn_tokens(cpi_ctx, wsxmr_amount)?;
-    }
+    // Burn the user's wsXMR before any state or collateral is reserved. There is
+    // deliberately no router exemption: every burn request must be fully backed
+    // by destroyed wsXMR.
+    let cpi_ctx = CpiContext::new(
+        ctx.accounts.token_program.to_account_info(),
+        BurnCpi {
+            mint: ctx.accounts.wsxmr_mint.to_account_info(),
+            from: ctx.accounts.user_wsxmr_ata.to_account_info(),
+            authority: ctx.accounts.user.to_account_info(),
+        },
+    );
+    burn_tokens(cpi_ctx, wsxmr_amount)?;
 
     // B1: Total collateral model — never subtract from collateral_amount when locking
     let vault = &mut ctx.accounts.vault;
@@ -301,26 +246,47 @@ pub fn redeem_par(ctx: Context<RedeemPar>, wsxmr_amount: u64) -> Result<()> {
         WrapSynthError::BelowMinThreshold
     );
 
-    let payout = par_lamports(wsxmr_amount, threshold);
     let free = free_collateral(vault);
-    require!(free >= payout, WrapSynthError::InsufficientCollateral);
 
-    // N2: once the auction has opened, every redemption shrinks the bidder
-    // offering 1:1. The bid instruction always settles against the CURRENT
-    // offered collateral and CURRENT debt, so neither side is ever over-promised.
-    if vault.kick_active {
+    // C1/H1: liquidation exit is pro-rata, never a premium claim at the
+    // coverage threshold. A holder may receive at most their share of the
+    // vault's currently redeemable backing. This makes a self-inflicted kick
+    // economically useless: repeating redemptions cannot extract more than
+    // backing/debt, and the last base unit of debt is backed by the last pro-rata
+    // collateral instead of leaving bad debt behind.
+    let mut redeemable_collateral = free;
+    let auction_opened = if vault.kick_active {
         // The auction account is mandatory while a kick is live: omitting it
         // would let redemptions draw on collateral already offered to bidders.
         require!(ctx.accounts.auction.is_some(), WrapSynthError::InvalidValue);
-        let auction = ctx.accounts.auction.as_mut().unwrap();
+        let auction = ctx.accounts.auction.as_ref().unwrap();
         require!(auction.active, WrapSynthError::NoActiveKick);
         require!(
             auction.vault == vault_key_for(vault),
             WrapSynthError::InvalidValue
         );
         if auction.auction_opened {
-            auction.offered_collateral = auction.offered_collateral.saturating_sub(payout);
+            redeemable_collateral = redeemable_collateral.min(auction.offered_collateral);
         }
+        auction.auction_opened
+    } else {
+        false
+    };
+    let payout = pro_rata_redemption_payout(
+        wsxmr_amount,
+        actual_debt,
+        redeemable_collateral,
+        threshold,
+    );
+    require!(payout > 0, WrapSynthError::InsufficientCollateral);
+    require!(free >= payout, WrapSynthError::InsufficientCollateral);
+
+    // N2: once the auction has opened, every redemption shrinks the bidder
+    // offering 1:1. The bid instruction always settles against the CURRENT
+    // offered collateral and CURRENT debt, so neither side is ever over-promised.
+    if auction_opened {
+        let auction = ctx.accounts.auction.as_mut().unwrap();
+        auction.offered_collateral = auction.offered_collateral.saturating_sub(payout);
     }
 
     // Burn the holder's wsXMR.
