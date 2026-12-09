@@ -267,8 +267,19 @@ export class BurnPipeline {
       return;
     }
     const secret = Buffer.from(entry.lpSecret.replace(/^0x/, ''), 'hex');
+    // Use the split reveal/settle path. If settlement later reverts on vault
+    // state, the secret is already committed by a successful reveal transaction
+    // rather than appearing only in a failed combined transaction.
     await this.client.rpcIx(
-      this.client.program.methods.finalizeBurn(Array.from(secret))
+      this.client.program.methods.revealBurnSecret(Array.from(secret))
+        .accounts({
+          caller: this.client.payer.publicKey,
+          burnRequest: pda,
+        }),
+      []
+    );
+    await this.client.rpcIx(
+      this.client.program.methods.settleBurn()
         .preInstructions([CU(400_000)])
         .accounts({
           caller: this.client.payer.publicKey,
@@ -283,7 +294,7 @@ export class BurnPipeline {
         }),
       []
     );
-    this.log(`[burn ${id.slice(0, 8)}] finalize_burn confirmed — user can sweep shared XMR`);
+    this.log(`[burn ${id.slice(0, 8)}] reveal_burn_secret+settle_burn confirmed — user can sweep shared XMR`);
     meta.status = 'completed';
     meta.finalStatus = 'completed';
   }
@@ -291,9 +302,12 @@ export class BurnPipeline {
   // ── Terminal: user revealed their secret (decline/slash) → LP sweeps back ─
   async sweepBack(id, req, meta) {
     const entry = this.store.get(id);
-    const userSecret = Buffer.from(req.revealedSecret);
-    if (userSecret.equals(ZERO32)) {
-      // Liquidation-path slash — no user secret on-chain; nothing to sweep.
+    const userSecret = Buffer.from(req.userSecret || []);
+    if (userSecret.length !== 32 || userSecret.equals(ZERO32)) {
+      if (!entry?.missingUserSecretLogged) {
+        this.log(`[burn ${id.slice(0, 8)}] terminal burn has no on-chain user_secret — sweep-back waiting for the user's claim/reveal`);
+        this.store.set(id, { missingUserSecretLogged: true });
+      }
       meta.finalStatus = accounts.statusName(req.status);
       return;
     }

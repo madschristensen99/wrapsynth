@@ -54,6 +54,9 @@ if (client.cfg.cluster === 'mainnet-beta' || client.cfg.cluster === 'mainnet') {
   if (process.env.SKIP_DEPOSIT_VERIFICATION) {
     fatal.push('SKIP_DEPOSIT_VERIFICATION is set — XMR deposits would go unverified');
   }
+  if (process.env.SKIP_BURN_XMR_SEND) {
+    fatal.push('SKIP_BURN_XMR_SEND is set — burn secrets could be revealed without a real payout');
+  }
   if (process.env.MONERO_NETWORK && process.env.MONERO_NETWORK !== 'mainnet') {
     fatal.push(`MONERO_NETWORK=${process.env.MONERO_NETWORK} — must be mainnet`);
   }

@@ -15,6 +15,10 @@ pub struct Vault {
     pub normalized_debt: u64,
     /// Reserved capacity for pending mints (not liquidatable)
     pub pending_debt: u64,
+    /// wsXMR debt reserved by non-terminal burn requests. Debt is reduced only
+    /// at settlement, so this separate cumulative reservation prevents parallel
+    /// burns from exceeding the vault's actual debt.
+    pub pending_burn_debt: u64,
     /// LP-declared par rate: lamports of collateral per 1e8 wsXMR. Defines mint
     /// capacity, coverage, and par settlement — the oracle-free replacement for
     /// price-derived collateral ratios (EVM thresholdSharesPerWsxmr parity).

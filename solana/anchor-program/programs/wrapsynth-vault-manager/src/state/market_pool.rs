@@ -14,10 +14,13 @@ pub struct RiskBucket {
     pub price_integral: u128,
     /// Σ elapsed_seconds×2^64 / total_shares inside this bucket. Saturated when empty.
     pub inverse_liquidity_integral_q64: u128,
+    /// Seconds actually accrued into this bucket. The live bucket is usually
+    /// partial; scaling by the full width would bias every TWAP low.
+    pub filled_seconds: u32,
 }
 
 impl RiskBucket {
-    pub const LEN: usize = 8 + 16 + 16;
+    pub const LEN: usize = 8 + 16 + 16 + 4;
 }
 
 pub const RISK_BUCKET_COUNT: usize = 32;
@@ -91,6 +94,9 @@ pub struct MarketPool {
     pub collateral_fees_unclaimed: u64,
     /// Exact wsXMR-input fees not yet removed by a co-LP unwind.
     pub wsxmr_fees_unclaimed: u64,
+    /// Last slot containing a swap. Unwinds use TWAP/entry-price value splitting;
+    /// this slot is retained as defense-in-depth evidence for keepers and future guards.
+    pub last_swap_slot: u64,
 }
 
 impl MarketPool {
@@ -108,5 +114,5 @@ impl MarketPool {
         + 1            // bump
         + 8 * 3        // bootstrap caps + pending mint debt
         + 16 * 2       // collateral/wsXMR cumulative fee indices
-        + 8 * 2; // unclaimed input-fee backing ledgers
+        + 8 * 3; // unclaimed input-fee backing ledgers + last swap slot
 }

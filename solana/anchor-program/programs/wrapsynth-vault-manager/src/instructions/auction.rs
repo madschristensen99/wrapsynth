@@ -228,10 +228,14 @@ pub fn resolve_burn_for_auction(ctx: Context<ResolveBurnForAuction>) -> Result<(
     );
     let total_locked = request.locked_collateral + request.reward_collateral;
 
+    let now = Clock::get()?.unix_timestamp;
     match request.status {
-        BurnStatus::Requested | BurnStatus::Proposed => {
+        BurnStatus::Requested => {
+            // No LP proposal means the LP server never had a shared address to
+            // pay, so the user can be made whole immediately.
             vault.locked_collateral = vault.locked_collateral.saturating_sub(total_locked);
             vault.active_burn_count = vault.active_burn_count.saturating_sub(1);
+            vault.pending_burn_debt = vault.pending_burn_debt.saturating_sub(request.wsxmr_amount);
             let bump = {
                 let global = &mut ctx.accounts.global_state.load_mut()?;
                 global.global_pending_burn_debt = global
@@ -254,20 +258,51 @@ pub fn resolve_burn_for_auction(ctx: Context<ResolveBurnForAuction>) -> Result<(
             )?;
             request.status = BurnStatus::Cancelled;
         }
-        BurnStatus::Committed => {
-            let global = &mut ctx.accounts.global_state.load_mut()?;
+        BurnStatus::Proposed => {
+            // The LP may already have paid XMR into the shared address. Do not
+            // restore the user's wsXMR for free: mirror abandon_proposed_burn and
+            // require the user secret reveal before the refund can be claimed.
             vault.locked_collateral = vault.locked_collateral.saturating_sub(total_locked);
-            let payout = if request.revealed_secret != [0u8; 32] {
+            vault.active_burn_count = vault.active_burn_count.saturating_sub(1);
+            vault.pending_burn_debt = vault.pending_burn_debt.saturating_sub(request.wsxmr_amount);
+            let global = &mut ctx.accounts.global_state.load_mut()?;
+            global.global_pending_burn_debt = global
+                .global_pending_burn_debt
+                .saturating_sub(request.wsxmr_amount);
+            request.abandoned = true;
+            request.deadline = now;
+            request.status = BurnStatus::Cancelled;
+        }
+        BurnStatus::Committed => {
+            let lp_revealed = request.revealed_secret != [0u8; 32];
+            let payout = if lp_revealed {
                 request.reward_collateral.min(vault.collateral_amount)
             } else {
                 let par_collateral =
                     par_lamports(request.wsxmr_amount, request.threshold_at_request);
                 par_collateral
                     .min(request.locked_collateral)
-                    .saturating_add(request.reward_collateral)
                     .min(vault.collateral_amount)
             };
-            vault.collateral_amount = vault.collateral_amount.saturating_sub(payout);
+
+            if lp_revealed {
+                // The user can already spend the shared XMR from the public LP
+                // secret, so settle the reward immediately like a normal burn.
+                vault.locked_collateral = vault.locked_collateral.saturating_sub(total_locked);
+                vault.collateral_amount = vault.collateral_amount.saturating_sub(payout);
+            } else {
+                // Keep exactly the par claim locked inside the vault and release
+                // the excess/reward. The claim is paid only when the user reveals
+                // user_secret through claim_slashed_collateral, giving the LP the
+                // key half needed to sweep its XMR back.
+                vault.locked_collateral = vault
+                    .locked_collateral
+                    .saturating_sub(total_locked)
+                    .saturating_add(payout);
+                request.auction_slash_claim = payout;
+            }
+
+            let global = &mut ctx.accounts.global_state.load_mut()?;
             let normalized_burn = normalize_debt(request.wsxmr_amount, global.global_debt_index)
                 .min(vault.normalized_debt);
             vault.normalized_debt -= normalized_burn;
@@ -277,7 +312,7 @@ pub fn resolve_burn_for_auction(ctx: Context<ResolveBurnForAuction>) -> Result<(
             global.global_pending_burn_debt = global
                 .global_pending_burn_debt
                 .saturating_sub(request.wsxmr_amount);
-            if payout > 0 {
+            if lp_revealed && payout > 0 {
                 ctx.accounts.user_pending_returns.collateral_amount = ctx
                     .accounts
                     .user_pending_returns
@@ -300,7 +335,8 @@ pub fn resolve_burn_for_auction(ctx: Context<ResolveBurnForAuction>) -> Result<(
                 )?;
             }
             vault.active_burn_count = vault.active_burn_count.saturating_sub(1);
-            request.status = if request.revealed_secret != [0u8; 32] {
+            vault.pending_burn_debt = vault.pending_burn_debt.saturating_sub(request.wsxmr_amount);
+            request.status = if lp_revealed {
                 BurnStatus::Completed
             } else {
                 BurnStatus::Slashed

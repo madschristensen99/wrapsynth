@@ -120,32 +120,31 @@ fn _request_burn(
     // This eliminates the class of index-shift debt inflation bugs that would
     // occur if debt were reduced and then restored on cancel/abort.
     let actual_debt = get_actual_debt(vault.normalized_debt, global_debt_index);
+    let cumulative_burn_debt = vault
+        .pending_burn_debt
+        .checked_add(wsxmr_amount)
+        .ok_or(WrapSynthError::MathOverflow)?;
     require!(
-        wsxmr_amount <= actual_debt,
+        cumulative_burn_debt <= actual_debt,
         WrapSynthError::BurnExceedsVaultDebt
     );
 
-    // PROPORTIONAL LOCK (EVM calculateBurnCollateral parity): the collateral
-    // seized on slash equals the burn's fair share of the vault's free
-    // collateral times BURN_LOCK_MULTIPLIER (1.3×):
-    //     baseLock = freeCollateral × (wsxmr/debt) × 1.3
-    // Reward = par × burnRewardBps where par = wsxmr × threshold / 1e8 (the
-    // declared rate — no oracle). This protects slash payouts when the vault
-    // sits below its own threshold: the user gets a proportional share of what
-    // actually backs their debt slice.
+    // Par-sized lock: slash/force-settle must be able to pay full par even when
+    // most backing is deployed in co-LP. The request is rejected unless enough
+    // IDLE collateral covers 1.3× the burn's par value plus reward; the LP must
+    // recall co-LP liquidity first instead of shifting the shortfall to burners.
     let free = free_collateral(vault);
-    let collateral_to_lock = ((free as u128)
-        .checked_mul(wsxmr_amount as u128)
-        .unwrap_or(0)
-        .checked_mul(BURN_LOCK_MULTIPLIER_BPS as u128)
-        .unwrap_or(0)
-        / actual_debt as u128
-        / BPS_DENOMINATOR as u128) as u64;
+    let par_collateral = par_lamports(wsxmr_amount, threshold);
+    let collateral_to_lock = ((par_collateral as u128)
+        .saturating_mul(BURN_LOCK_MULTIPLIER_BPS as u128)
+        / BPS_DENOMINATOR as u128)
+        .min(u64::MAX as u128) as u64;
 
-    let reward_collateral = ((par_lamports(wsxmr_amount, threshold) as u128)
+    let reward_collateral = ((par_collateral as u128)
         .checked_mul(vault.burn_reward_bps as u128)
-        .unwrap_or(0)
-        / BPS_DENOMINATOR as u128) as u64;
+        .unwrap_or(u128::MAX)
+        / BPS_DENOMINATOR as u128)
+        .min(u64::MAX as u128) as u64;
     let total_lock = collateral_to_lock
         .checked_add(reward_collateral)
         .ok_or(WrapSynthError::MathOverflow)?;
@@ -207,6 +206,7 @@ fn _request_burn(
         .active_burn_count
         .checked_add(1)
         .ok_or(WrapSynthError::MathOverflow)?;
+    vault.pending_burn_debt = cumulative_burn_debt;
 
     let global = &mut ctx.accounts.global_state.load_mut()?;
     global.global_pending_burn_debt = global
@@ -231,6 +231,8 @@ fn _request_burn(
     burn_req.lp_public_spend_key = [0u8; 32];
     burn_req.lp_public_view_key = [0u8; 32];
     burn_req.revealed_secret = [0u8; 32];
+    burn_req.user_secret = [0u8; 32];
+    burn_req.auction_slash_claim = 0;
     burn_req.deadline = clock.unix_timestamp + ctx.accounts.vault.burn_timeout_seconds;
     burn_req.vault_liquidation_nonce = ctx.accounts.vault.liquidation_nonce;
     burn_req.normalized_debt_amount = 0;
@@ -262,6 +264,10 @@ pub fn propose_hash(
     );
     require!(
         lp_public_view_key != [0u8; 32],
+        WrapSynthError::InvalidCommitment
+    );
+    require!(
+        anchor_lang::solana_program::keccak::hash(&lp_public_spend_key).0 == secret_hash,
         WrapSynthError::InvalidCommitment
     );
     let request = &mut ctx.accounts.burn_request;
@@ -494,6 +500,7 @@ fn settle_burn_internal<'a>(
     }
 
     vault.active_burn_count = vault.active_burn_count.saturating_sub(1);
+    vault.pending_burn_debt = vault.pending_burn_debt.saturating_sub(request.wsxmr_amount);
     request.status = BurnStatus::Completed;
     emit_burn_lifecycle(request, BURN_EVENT_COMPLETED);
     msg!(
@@ -513,8 +520,9 @@ pub fn claim_slashed_collateral(
     require!(user_secret != [0u8; 32], WrapSynthError::InvalidUserSecret);
 
     let request = &mut ctx.accounts.burn_request;
+    let auction_claim = request.status == BurnStatus::Slashed && request.auction_slash_claim > 0;
     require!(
-        request.status == BurnStatus::Committed,
+        auction_claim || request.status == BurnStatus::Committed,
         WrapSynthError::InvalidStatus
     );
     // If the LP already revealed, the burn is settleable — slashing would
@@ -529,10 +537,12 @@ pub fn claim_slashed_collateral(
     );
 
     let clock = Clock::get()?;
-    require!(
-        clock.unix_timestamp >= request.deadline + BURN_FINALIZE_GRACE,
-        WrapSynthError::DeadlineNotExpired
-    );
+    if !auction_claim {
+        require!(
+            clock.unix_timestamp >= request.deadline + BURN_FINALIZE_GRACE,
+            WrapSynthError::DeadlineNotExpired
+        );
+    }
 
     // Verify userSecret corresponds to the stored userPublicKey (compressed
     // Ed25519 point) — the user must reveal their Monero spend key half so the
@@ -541,10 +551,53 @@ pub fn claim_slashed_collateral(
         verify_public_key(&user_secret, &request.user_public_key),
         WrapSynthError::InvalidUserSecret
     );
+    request.user_secret = user_secret;
 
     let vault_account_info = ctx.accounts.vault.to_account_info();
     let vault = &mut ctx.accounts.vault;
     let global = &mut ctx.accounts.global_state.load_mut()?;
+
+    if auction_claim {
+        // Auction-time resolution already reduced debt and released all other
+        // lock components. Exactly auction_slash_claim stayed locked so the
+        // secret-gated claim remains backed and is excluded from auction proceeds.
+        let user_payout = request.auction_slash_claim;
+        request.auction_slash_claim = 0;
+        require!(
+            vault.locked_collateral >= user_payout && vault.collateral_amount >= user_payout,
+            WrapSynthError::InsufficientCollateral
+        );
+        vault.locked_collateral -= user_payout;
+        vault.collateral_amount -= user_payout;
+        if user_payout > 0 {
+            ctx.accounts.user_pending_returns.collateral_amount = ctx
+                .accounts
+                .user_pending_returns
+                .collateral_amount
+                .checked_add(user_payout)
+                .ok_or(WrapSynthError::MathOverflow)?;
+            global.global_pending_collateral = global
+                .global_pending_collateral
+                .checked_add(user_payout)
+                .ok_or(WrapSynthError::MathOverflow)?;
+            slash_to_pool(
+                vault,
+                &vault_account_info,
+                &ctx.accounts.vault_collateral_escrow.to_account_info(),
+                &ctx.accounts.collateral_mint.to_account_info(),
+                &ctx.accounts.collateral_escrow.to_account_info(),
+                &ctx.accounts.collateral_token_program,
+                user_payout,
+                COLLATERAL_TOKEN_DECIMALS,
+            )?;
+        }
+        msg!(
+            "Auction burn slash claimed for {:?}: {} collateral",
+            request.request_id,
+            user_payout
+        );
+        return Ok(());
+    }
 
     // Par-capped slash: user receives min(par, locked) — NO reward, since the LP
     // never completed the burn. Par is fixed at request time via the vault's
@@ -610,6 +663,7 @@ pub fn claim_slashed_collateral(
     }
 
     vault.active_burn_count = vault.active_burn_count.saturating_sub(1);
+    vault.pending_burn_debt = vault.pending_burn_debt.saturating_sub(request.wsxmr_amount);
     request.status = BurnStatus::Slashed;
     emit_burn_lifecycle(request, BURN_EVENT_SLASHED);
     msg!(
@@ -663,6 +717,7 @@ pub fn abort_burn(ctx: Context<AbortBurn>) -> Result<()> {
     };
 
     vault.active_burn_count = vault.active_burn_count.saturating_sub(1);
+    vault.pending_burn_debt = vault.pending_burn_debt.saturating_sub(request.wsxmr_amount);
 
     // Restore wsXMR to holder
     let gs_info = ctx.accounts.global_state.to_account_info();
@@ -766,6 +821,7 @@ pub fn force_settle_burn(ctx: Context<ForceSettleBurn>) -> Result<()> {
     }
 
     vault.active_burn_count = vault.active_burn_count.saturating_sub(1);
+    vault.pending_burn_debt = vault.pending_burn_debt.saturating_sub(request.wsxmr_amount);
     request.status = BurnStatus::Slashed;
     emit_burn_lifecycle(request, BURN_EVENT_FORCE_SETTLED);
     msg!(
@@ -812,6 +868,7 @@ pub fn resolve_declined_proposal(
         verify_public_key(&user_secret, &request.user_public_key),
         WrapSynthError::InvalidUserSecret
     );
+    request.user_secret = user_secret;
 
     if !late_claim {
         let vault = &mut ctx.accounts.vault;
@@ -831,6 +888,7 @@ pub fn resolve_declined_proposal(
         }
 
         vault.active_burn_count = vault.active_burn_count.saturating_sub(1);
+    vault.pending_burn_debt = vault.pending_burn_debt.saturating_sub(request.wsxmr_amount);
         request.status = BurnStatus::Cancelled;
         emit_burn_lifecycle(request, BURN_EVENT_PROPOSAL_DECLINED);
     } else {
@@ -894,6 +952,7 @@ pub fn abandon_proposed_burn(ctx: Context<AbandonProposedBurn>) -> Result<()> {
     }
 
     vault.active_burn_count = vault.active_burn_count.saturating_sub(1);
+    vault.pending_burn_debt = vault.pending_burn_debt.saturating_sub(request.wsxmr_amount);
 
     // Do NOT restore wsXMR — the user must reveal userSecret via
     // resolve_declined_proposal to reclaim it, which also gives the LP the key

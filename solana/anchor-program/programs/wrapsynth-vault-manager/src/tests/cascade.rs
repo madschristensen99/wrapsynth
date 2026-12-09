@@ -9,7 +9,7 @@ use crate::state::{
     BurnRequest, BurnStatus, CoLPPosition, GlobalState, MarketPool, RiskBucket, Vault,
     RISK_BUCKET_COUNT,
 };
-use crate::utils::market::{increment_fee_index, input_fee_amount, position_fee_entitlement};
+use crate::utils::market::{increment_fee_index, input_fee_amount, position_fee_entitlement, sample_window};
 use crate::utils::math::*;
 
 /// Simulate the core state mutations of `bid` on a single vault — whole-debt
@@ -92,6 +92,7 @@ fn make_vault(collateral: u64, debt: u64, debt_index: u64) -> Vault {
         deployed_collateral: 0,
         deployed_wsxmr: 0,
         co_lp_shares: 0,
+        pending_burn_debt: 0,
         max_co_lp_range_bps: DEFAULT_CO_LP_RANGE_BPS,
         kick_active: false,
         frozen: false,
@@ -128,6 +129,7 @@ fn empty_market_pool() -> MarketPool {
         collateral_fee_index: 0,
         wsxmr_fee_index: 0,
         collateral_fees_unclaimed: 0,
+        last_swap_slot: 0,
         wsxmr_fees_unclaimed: 0,
     }
 }
@@ -182,27 +184,100 @@ fn fee_index_allocates_input_fees_pro_rata_and_checkpointed() {
     );
 }
 
-#[test]
-fn asset_leg_backing_uses_current_collateral_principal_net_of_fees() {
+fn pool_with_constant_twap(price: u128, window: i64) -> MarketPool {
+    // Hand-build a bucket ring equivalent to uninterrupted accrual at a constant
+    // price: every bucket overlapping [now-window, now) is full of price×time.
     let mut pool = empty_market_pool();
-    let mut vault = make_vault(0, 0, INITIAL_DEBT_INDEX);
-    pool.collateral_reserve = 1_000_000;
-    pool.collateral_fees_unclaimed = 100_000;
+    pool.created_at = 0;
+    pool.last_update = window * 2;
+    pool.bucket_width = (window / 31).max(1);
+    pool.twap_windows = [window as u32; 3];
     pool.total_shares = 1_000_000;
+    pool.collateral_reserve = 1_000_000;
+    pool.wsxmr_reserve = 1_000_000;
+    let width = pool.bucket_width;
+    let target = pool.last_update - window;
+    for idx in (target.div_euclid(width))..=(pool.last_update.div_euclid(width)) {
+        let slot = (idx as usize) % RISK_BUCKET_COUNT;
+        let start = idx * width;
+        let end = start + width;
+        let filled = (end.min(pool.last_update) - start.max(target)).max(0);
+        // accrue fills buckets contiguously; emulate fully elapsed buckets and a
+        // partial newest bucket by filling each bucket's complete elapsed span.
+        let bucket_start_fill = (end.min(pool.last_update) - start).max(0);
+        let _ = filled;
+        pool.buckets[slot] = RiskBucket {
+            index: idx,
+            price_integral: price.saturating_mul(bucket_start_fill as u128),
+            inverse_liquidity_integral_q64: (bucket_start_fill as u128)
+                .saturating_mul(1u128 << 64)
+                / pool.total_shares,
+            filled_seconds: bucket_start_fill as u32,
+        };
+    }
+    pool
+}
+
+#[test]
+fn asset_leg_backing_is_twap_anchored_and_manipulation_resistant() {
+    // H1 regression: backing must come from TWAP-anchored invariant composition,
+    // never live spot reserves, and must fail closed before the oracle windows exist.
+    let price = 100_000_000u128; // 1 collateral unit per 1e8 wsXMR parity scaling
+    let window = 3_100i64;
+    let mut pool = pool_with_constant_twap(price, window);
+    let mut vault = make_vault(0, 0, INITIAL_DEBT_INDEX);
     vault.co_lp_shares = 500_000;
     vault.deployed_collateral = 600_000;
 
-    // Principal reserve is 900k; the vault owns half = 450k, then beta haircut = 315k.
-    assert_eq!(deployed_collateral_backing(&pool, &vault), 315_000);
+    // sqrt(1e8)=10000 → leg value == shares at price parity; haircut 70% of 500k.
+    let baseline = deployed_collateral_backing(&pool, &vault);
+    assert_eq!(baseline, 350_000);
 
-    // If trading shrinks the collateral leg, backing falls immediately instead of
-    // relying on original face or user-owned wsXMR inventory.
-    pool.collateral_reserve = 400_000;
-    assert_eq!(deployed_collateral_backing(&pool, &vault), 105_000);
+    // Same-transaction swap manipulation of spot reserves does not move backing
+    // in either direction: neither the inflation (over-withdraw) nor the
+    // deflation (wrongful-kick) vector remains.
+    pool.collateral_reserve = 100_000_000;
+    assert_eq!(deployed_collateral_backing(&pool, &vault), baseline);
+    pool.collateral_reserve = 1;
+    assert_eq!(deployed_collateral_backing(&pool, &vault), baseline);
 
-    // Collateral appreciation above original face is not relied upon.
-    pool.collateral_reserve = 2_000_000;
-    assert_eq!(deployed_collateral_backing(&pool, &vault), 420_000);
+    // Leg appreciation above original deployed face is never relied upon.
+    let rich = pool_with_constant_twap(price * 4, window);
+    assert_eq!(deployed_collateral_backing(&rich, &vault), 420_000); // capped at face 600k x 70%
+
+    // Fail closed while the oracle windows have not elapsed.
+    let mut young = pool_with_constant_twap(price, window);
+    young.last_update = window / 2;
+    young.created_at = 0;
+    assert_eq!(deployed_collateral_backing(&young, &vault), 0);
+}
+
+#[test]
+fn twap_sampler_is_unbiased_at_constant_price() {
+    // M2 regression: a constant price must read back exactly, including the
+    // partial newest bucket which the old width-proration double-discounted.
+    let price = 700_000_000u128;
+    let window = 3_100i64;
+    let pool = pool_with_constant_twap(price, window);
+    let (sampled, liquidity) = sample_window(&pool, window as u32);
+    assert_eq!(sampled, price, "constant-price TWAP must be exact");
+    assert!(
+        liquidity >= pool.total_shares,
+        "constant-liquidity harmonic sample must not exceed actual shares"
+    );
+}
+
+#[test]
+fn threshold_overflow_math_fails_closed() {
+    // C1 regression: overflowing thresholds saturate instead of collapsing to 0,
+    // so zero-collateral minting/withdrawal is impossible at any threshold value.
+    assert_eq!(par_collateral(WSXMR_DECIMALS, u128::MAX), u64::MAX);
+    assert_eq!(par_collateral(1_000_000, u128::MAX), u64::MAX);
+    assert_eq!(par_lock_for(WSXMR_DECIMALS, u128::MAX), u64::MAX);
+    assert_eq!(required_collateral(1, u128::MAX), u64::MAX);
+    // And the cap constant itself is bounded tightly enough that capped
+    // thresholds can never overflow u128 in par math.
+    assert!(MAX_THRESHOLD_COLLATERAL < u128::MAX / (u64::MAX as u128));
 }
 
 #[test]
@@ -352,6 +427,8 @@ fn burn_request_nonce_invalidation() {
         lp_public_spend_key: [0u8; 32],
         lp_public_view_key: [0u8; 32],
         revealed_secret: [0u8; 32],
+        user_secret: [0u8; 32],
+        auction_slash_claim: 0,
         deadline: 0,
         vault_liquidation_nonce: 0, // created before the auction opened
         normalized_debt_amount: 100,

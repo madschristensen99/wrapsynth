@@ -80,6 +80,8 @@ async function main() {
   const marketCollateralVault = L.findPda([L.MARKET_COLLATERAL_VAULT_SEED]);
   const marketWsxmrVault = L.findPda([L.MARKET_WSXMR_VAULT_SEED]);
   const colpRequestEscrow = L.findPda([L.CO_LP_REQUEST_ESCROW_SEED]);
+  const BPF_UPGRADEABLE_LOADER = new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111");
+  const [programData] = PublicKey.findProgramAddressSync([program.programId.toBuffer()], BPF_UPGRADEABLE_LOADER);
 
   // ── 2. Protocol initialize ───────────────────────────────────────────────
   let initializeTx = null;
@@ -94,6 +96,7 @@ async function main() {
         solEscrow: L.findPda([L.SOL_ESCROW_SEED]),
         tokenProgram: TOKEN_2022_PROGRAM_ID,
         collateralTokenProgram: TOKEN_PROGRAM_ID,
+        programData,
         systemProgram: SystemProgram.programId,
         rent: SYSVAR_RENT_PUBKEY,
       }),

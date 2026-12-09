@@ -66,6 +66,8 @@ pub enum WrapSynthError {
     NoReauctionAvailable,
     #[msg("Threshold below protocol minimum")]
     BelowMinThreshold,
+    #[msg("Threshold above protocol maximum")]
+    AboveMaxThreshold,
     #[msg("Insufficient deposit")]
     InsufficientDeposit,
     #[msg("Arithmetic overflow")]

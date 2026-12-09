@@ -47,6 +47,15 @@ pub fn accrue_market(pool: &mut MarketPool) -> Result<()> {
     let width = pool.bucket_width;
     let mut ts = pool.last_update;
 
+    // Only the newest ring contents can ever be sampled. After a long gap,
+    // skip directly to the newest 31 bucket-widths instead of walking every
+    // historical bucket; older buckets would be overwritten anyway and walking
+    // them can exhaust the BPF compute budget.
+    let useful_span = width.saturating_mul((crate::state::RISK_BUCKET_COUNT as i64) - 1);
+    if now.saturating_sub(ts) > useful_span {
+        ts = now.saturating_sub(useful_span);
+    }
+
     while ts < now {
         let idx = ts.div_euclid(width);
         let bucket_end = idx.saturating_add(1).saturating_mul(width);
@@ -61,6 +70,7 @@ pub fn accrue_market(pool: &mut MarketPool) -> Result<()> {
             bucket.index = idx;
             bucket.price_integral = 0;
             bucket.inverse_liquidity_integral_q64 = 0;
+            bucket.filled_seconds = 0;
         }
 
         if !empty_or_one_sided && price > 0 {
@@ -79,6 +89,7 @@ pub fn accrue_market(pool: &mut MarketPool) -> Result<()> {
                 .saturating_add((step as u128).saturating_mul(u64::MAX as u128));
         }
 
+        bucket.filled_seconds = bucket.filled_seconds.saturating_add(step as u32);
         ts = ts.saturating_add(step);
     }
 
@@ -116,14 +127,20 @@ pub fn sample_window(pool: &MarketPool, window: u32) -> (u128, u128) {
             continue;
         }
         let overlap = (overlap_end - overlap_start) as u128;
-        let width_u = width as u128;
+        let filled = bucket.filled_seconds as u128;
+        if filled == 0 {
+            continue;
+        }
+        // Prorate against the time actually accrued in the bucket, not the
+        // nominal bucket width. In particular the newest bucket is normally
+        // partial; using width here double-discounts it and biases TWAPs low.
         price_integral =
-            price_integral.saturating_add(bucket.price_integral.saturating_mul(overlap) / width_u);
+            price_integral.saturating_add(bucket.price_integral.saturating_mul(overlap) / filled);
         inv_integral = inv_integral.saturating_add(
             bucket
                 .inverse_liquidity_integral_q64
                 .saturating_mul(overlap)
-                / width_u,
+                / filled,
         );
     }
 

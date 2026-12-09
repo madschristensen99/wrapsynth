@@ -1,4 +1,5 @@
 use anchor_lang::prelude::*;
+use anchor_lang::solana_program::bpf_loader_upgradeable::{self, UpgradeableLoaderState};
 use anchor_lang::system_program::{create_account, CreateAccount};
 use anchor_spl::token::{Mint as CollateralMint, Token, TokenAccount as CollateralTokenAccount};
 use anchor_spl::token_2022::{self, InitializeMint2, Token2022};
@@ -16,6 +17,42 @@ pub fn handler(ctx: Context<Initialize>) -> Result<()> {
         ctx.accounts.collateral_mint.decimals == COLLATERAL_TOKEN_DECIMALS,
         WrapSynthError::InvalidCollateralAccount
     );
+
+    // Initialization is one-time but the transaction itself is permissionless to
+    // submit. Bind it to the upgrade authority recorded in the program's
+    // ProgramData account so a third party cannot front-run deployment and
+    // capture GlobalState.authority or choose hostile collateral terms.
+    let (expected_program_data, _) = Pubkey::find_program_address(
+        &[crate::ID.as_ref()],
+        &bpf_loader_upgradeable::ID,
+    );
+    let programdata_valid = ctx.accounts.program_data.key() == expected_program_data
+        && ctx.accounts.program_data.owner == &bpf_loader_upgradeable::ID;
+    if programdata_valid {
+        let loader_state: UpgradeableLoaderState = bincode::deserialize(
+            &ctx.accounts.program_data.try_borrow_data()?,
+        )
+        .map_err(|_| WrapSynthError::Unauthorized)?;
+        let upgrade_authority = match loader_state {
+            UpgradeableLoaderState::ProgramData {
+                upgrade_authority_address,
+                ..
+            } => upgrade_authority_address,
+            _ => None,
+        };
+        require!(
+            upgrade_authority == Some(ctx.accounts.authority.key()),
+            WrapSynthError::OnlyDeployer
+        );
+    } else {
+        // Genesis-loaded localnet programs (solana-test-validator --bpf-program)
+        // have no ProgramData account at all. The lifecycle test build permits
+        // initialization in that environment only; production binaries refuse.
+        require!(
+            cfg!(feature = "test-lifecycle"),
+            WrapSynthError::Unauthorized
+        );
+    }
 
     let global = &mut ctx.accounts.global_state.load_init()?;
     global.authority = ctx.accounts.authority.key();
@@ -190,6 +227,11 @@ pub struct Initialize<'info> {
 
     pub token_program: Program<'info, Token2022>,
     pub collateral_token_program: Program<'info, Token>,
+
+    /// CHECK: canonical ProgramData account for this executable. The handler
+    /// validates its PDA, owner, and upgrade-authority record before accepting
+    /// initialize, which is what prevents deployment front-running.
+    pub program_data: AccountInfo<'info>,
     pub system_program: Program<'info, System>,
     pub rent: Sysvar<'info, Rent>,
 }

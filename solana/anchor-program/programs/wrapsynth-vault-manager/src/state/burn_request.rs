@@ -53,6 +53,12 @@ pub struct BurnRequest {
     pub lp_public_view_key: [u8; 32],
     /// LP's revealed Ed25519 secret (set by reveal_burn_secret / finalize_burn)
     pub revealed_secret: [u8; 32],
+    /// User's revealed Ed25519 spend secret. This is distinct from the LP secret:
+    /// slash/decline claims must persist it on-chain so the LP can sweep back XMR.
+    pub user_secret: [u8; 32],
+    /// Collateral claim deferred by auction-time resolution until the user reveals
+    /// user_secret. Zero once claimed or when no auction claim exists.
+    pub auction_slash_claim: u64,
     /// Deadline unix timestamp
     pub deadline: i64,
     /// Snapshot of vault liquidation nonce at creation
@@ -68,7 +74,7 @@ pub struct BurnRequest {
 }
 
 impl BurnRequest {
-    /// 8 disc + 3*32 (ids) + 4*8 (amounts) + 8*32 (commitments/keys/secrets)
+    /// 8 disc + 3*32 (ids) + 4*8 (amounts) + 9*32 (commitments/keys/secrets)
     /// + 8 (deadline) + 8 (nonce) + 8 (normalized) + 1 (abandoned) + 1 (status)
     /// + 1 (bump) + padding = ~440 → 512 for safety
     pub const LEN: usize = 512;

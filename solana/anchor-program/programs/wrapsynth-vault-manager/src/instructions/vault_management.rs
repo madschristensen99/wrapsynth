@@ -29,6 +29,7 @@ pub fn create_vault(ctx: Context<CreateVault>) -> Result<()> {
     vault.locked_collateral = 0;
     vault.normalized_debt = 0;
     vault.pending_debt = 0;
+    vault.pending_burn_debt = 0;
     vault.threshold_lamports_per_wsxmr = MIN_THRESHOLD_COLLATERAL;
     vault.max_mint_wsxmr = 0;
     vault.mint_griefing_deposit = 0;
@@ -431,6 +432,10 @@ pub fn set_threshold(ctx: Context<UpdateVaultConfig>, threshold: u128) -> Result
     require!(
         threshold >= MIN_THRESHOLD_COLLATERAL,
         WrapSynthError::BelowMinThreshold
+    );
+    require!(
+        threshold <= MAX_THRESHOLD_COLLATERAL,
+        WrapSynthError::AboveMaxThreshold
     );
     vault.threshold_lamports_per_wsxmr = threshold;
     Ok(())

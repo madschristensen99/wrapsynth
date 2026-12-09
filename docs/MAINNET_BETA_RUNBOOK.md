@@ -71,7 +71,17 @@ defense = arb-imposed hold cost ≈ 5–20× pool depth at 2–10min arb latency
    bootstrap caps, and the ratchet-only `set_market_floors` oracle floor
    governance — floors can only be raised, never lowered).
 6. Seed initial pool liquidity. LP bootstrap co-LP alone is **not sufficient**:
-   LP self-opened positions receive zero external-oracle credit. Seed enough
+   LP self-opened positions receive zero external-oracle credit. NOTE (M5,
+   single-vault decision): `commit_liquidity` caps one vault at 50% of
+   min_liquidity shares, so with ONE beta vault the endogenous oracle can never
+   activate — activation arithmetically requires either multiple independent
+   vaults or user-requested external co-LP positions large enough that a single
+   vault's capped contribution plus external shares cross the floor. The beta
+   therefore runs ORACLE-INACTIVE BY DESIGN until genuine external co-LP
+   liquidity exists: minting is bounded by the bootstrap debt caps and declared
+   vault thresholds only, kicks are judged against declared terms, and step 6's
+   "hold above floors" goal applies to the post-beta multi-vault phase. Do not
+   treat oracle activation as a beta launch gate. Seed enough
    user-requested/external co-LP liquidity that risk-weighted external credit is
    at least 5% of shares (in practice user-requested positions must represent at
    least 10% of current shares), then keep the pool continuously above the
@@ -103,6 +113,11 @@ are always exactly the user-credited amounts.
   before deployment since transfer happens same-day.
 - Document upgrade policy: no upgrade without 48h public notice unless active
   exploit; users can exit within notice window (burn is always available).
+- `reconcile_global_debt` accepts any subset of vaults and can therefore LOWER
+  global_total_debt, loosening the bootstrap caps. It must only ever be called
+  with the complete current vault set; the multisig policy is to treat partial
+  reconciliation calls as a red-flag governance event requiring public
+  justification (L5).
 
 ## 5. Operations (always-on)
 

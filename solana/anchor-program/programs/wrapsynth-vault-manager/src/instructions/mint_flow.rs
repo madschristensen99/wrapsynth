@@ -46,6 +46,10 @@ pub fn initiate_mint(
         WrapSynthError::InvalidCommitment
     );
     require!(
+        anchor_lang::solana_program::keccak::hash(&user_public_key).0 == claim_commitment,
+        WrapSynthError::InvalidCommitment
+    );
+    require!(
         ctx.accounts.recipient.key() != Pubkey::default(),
         WrapSynthError::ZeroAddress
     );
@@ -153,15 +157,6 @@ pub fn initiate_mint(
         backing_after_bond >= required_lamports(other_obligations, threshold),
         WrapSynthError::InsufficientCollateral
     );
-
-    // Reserve global bootstrap exposure immediately. Without this reservation,
-    // parallel pending requests could each pass a debt-only check and race the cap.
-    ctx.accounts.market_pool.pending_mint_debt = ctx
-        .accounts
-        .market_pool
-        .pending_mint_debt
-        .checked_add(wsxmr_amount)
-        .ok_or(WrapSynthError::MathOverflow)?;
 
     // Increment nonce. Client pre-computed request_id = keccak(initiator, vault, amount, commitment, nonce+1).
     let gs = &mut ctx.accounts.global_state.load_mut()?;
@@ -275,6 +270,15 @@ pub fn provide_lp_key(
     let vault = &mut ctx.accounts.vault;
     vault.pending_debt = vault
         .pending_debt
+        .checked_add(request.wsxmr_amount)
+        .ok_or(WrapSynthError::MathOverflow)?;
+    // Reserve global bootstrap exposure only when the LP engages. Unengaged
+    // user requests must not be able to occupy the global cap; committing the
+    // LP key and bond is the first economically meaningful reservation.
+    ctx.accounts.market_pool.pending_mint_debt = ctx
+        .accounts
+        .market_pool
+        .pending_mint_debt
         .checked_add(request.wsxmr_amount)
         .ok_or(WrapSynthError::MathOverflow)?;
 
@@ -690,12 +694,12 @@ pub fn cancel_mint(ctx: Context<CancelMint>) -> Result<()> {
 
     // Release reserved debt for mints that engaged the LP (KEY_PROVIDED/READY).
     // SECRET_REVEALED is excluded — execute_finalize handles its own debt
-    // accounting. Unconditional: liquidation never touches pending_debt, so the
-    // reservation is still held even when the nonce no longer matches.
+    // accounting. Unconditional for engaged mints: liquidation never touches
+    // pending_debt, so the reservation is still held even when the nonce no longer matches.
     if original_status != MintStatus::Pending && original_status != MintStatus::SecretRevealed {
         vault.pending_debt = vault.pending_debt.saturating_sub(request.wsxmr_amount);
     }
-    if original_status != MintStatus::SecretRevealed {
+    if original_status == MintStatus::KeyProvided || original_status == MintStatus::Ready {
         ctx.accounts.market_pool.pending_mint_debt = ctx
             .accounts
             .market_pool

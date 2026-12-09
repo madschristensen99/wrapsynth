@@ -12,7 +12,7 @@ use crate::errors::WrapSynthError;
 use crate::state::{CoLPPosition, CoLPRequest, CoLPRequestStatus, GlobalState, MarketPool, Vault};
 use crate::utils::market::{
     accrue_market, coverage_threshold, endogenous_risk, increment_fee_index, input_fee_amount,
-    position_fee_entitlement, proportional_collateral, shares_for_deposit, spot_price, swap_quote,
+    position_fee_entitlement, proportional_collateral, sample_window, shares_for_deposit, spot_price, swap_quote,
 };
 use crate::utils::math::{
     free_collateral, get_actual_debt, required_collateral, total_backing_with_market,
@@ -81,12 +81,13 @@ pub fn initialize_market(
     pool.wsxmr_fee_index = 0;
     pool.collateral_fees_unclaimed = 0;
     pool.wsxmr_fees_unclaimed = 0;
+    pool.last_swap_slot = 0;
     pool.created_at = now;
     pool.last_update = now;
     pool.twap_windows = [short_window, medium_window, long_window];
-    // 32 fixed-width buckets per long window. This is the Solana BPF stack/account
-    // tradeoff; boundary proration error is bounded to one bucket on each side.
-    pool.bucket_width = ((long_window as i64) + 31).max(32) / 32;
+    // 32 fixed-width buckets must cover strictly more than the long window:
+    // floor(long/31) leaves one extra bucket of ring slack for boundary overlap.
+    pool.bucket_width = ((long_window as i64) / 31).max(1);
     pool.min_liquidity = min_liquidity;
     pool.min_depth_value = min_depth_value;
     pool.buckets = [crate::state::RiskBucket::default(); crate::state::RISK_BUCKET_COUNT];
@@ -827,16 +828,59 @@ pub fn unwind_co_lp(ctx: Context<UnwindCoLP>) -> Result<()> {
         .checked_sub(wsxmr_fees)
         .ok_or(WrapSynthError::MathOverflow)?;
 
+    // Split the withdrawn principal basket by VALUE at a manipulation-resistant
+    // price, not by whichever asset composition the pool happens to have after
+    // the last swap. Each co-LP party supplied half the position's value at
+    // entry and receives half at exit; accrued input fees are still split in
+    // kind. Cross-asset dust amounts may be paid to either party when the pool
+    // is imbalanced — that is exactly what prevents a swap→unwind→swap sandwich
+    // from moving value between the vault and the user.
+    let (twap_price, _) = sample_window(pool, pool.twap_windows[0]);
+    let entry_price = (pos.collateral_original as u128)
+        .saturating_mul(WSXMR_DECIMALS as u128)
+        / pos.wsxmr_original.max(1) as u128;
+    let fair_price = if twap_price > 0 { twap_price } else { entry_price };
+    require!(fair_price > 0, WrapSynthError::MarketNotActive);
+
+    let wsxmr_value = (wsxmr_principal as u128)
+        .saturating_mul(fair_price)
+        / WSXMR_DECIMALS as u128;
+    let total_value = (collateral_principal as u128).saturating_add(wsxmr_value);
+    let vault_value_target = total_value / 2;
+
+    let (vault_collateral_principal, vault_wsxmr_principal) = if vault_value_target <= collateral_principal as u128 {
+        (vault_value_target, 0u128)
+    } else {
+        let remaining_value = vault_value_target - collateral_principal as u128;
+        let wsxmr_needed = remaining_value
+            .saturating_mul(WSXMR_DECIMALS as u128)
+            / fair_price;
+        (
+            collateral_principal as u128,
+            wsxmr_needed.min(wsxmr_principal as u128),
+        )
+    };
+
     // Odd fee units favor the user by construction (vault receives floor half).
     let vault_collateral_fee = collateral_fees / 2;
     let user_collateral_fee = collateral_fees - vault_collateral_fee;
     let vault_wsxmr_fee = wsxmr_fees / 2;
     let user_wsxmr_fee = wsxmr_fees - vault_wsxmr_fee;
 
-    let vault_collateral_total = collateral_principal
+    let vault_collateral_total = (vault_collateral_principal as u64)
         .checked_add(vault_collateral_fee)
         .ok_or(WrapSynthError::MathOverflow)?;
+    let user_collateral_total = collateral_principal
+        .checked_sub(vault_collateral_principal as u64)
+        .ok_or(WrapSynthError::MathOverflow)?
+        .checked_add(user_collateral_fee)
+        .ok_or(WrapSynthError::MathOverflow)?;
+    let vault_wsxmr_total = (vault_wsxmr_principal as u64)
+        .checked_add(vault_wsxmr_fee)
+        .ok_or(WrapSynthError::MathOverflow)?;
     let user_wsxmr_total = wsxmr_principal
+        .checked_sub(vault_wsxmr_principal as u64)
+        .ok_or(WrapSynthError::MathOverflow)?
         .checked_add(user_wsxmr_fee)
         .ok_or(WrapSynthError::MathOverflow)?;
 
@@ -857,7 +901,7 @@ pub fn unwind_co_lp(ctx: Context<UnwindCoLP>) -> Result<()> {
         &ctx.accounts.user_collateral_ata.to_account_info(),
         &market_authority_info,
         market_bump,
-        user_collateral_fee,
+        user_collateral_total,
         ctx.accounts.collateral_mint.decimals,
     )?;
     transfer_wsxmr_from_market(
@@ -867,7 +911,7 @@ pub fn unwind_co_lp(ctx: Context<UnwindCoLP>) -> Result<()> {
         &ctx.accounts.lp_wsxmr_ata.to_account_info(),
         &market_authority_info,
         market_bump,
-        vault_wsxmr_fee,
+        vault_wsxmr_total,
     )?;
     transfer_wsxmr_from_market(
         &ctx.accounts.token_program,
@@ -888,6 +932,14 @@ pub fn unwind_co_lp(ctx: Context<UnwindCoLP>) -> Result<()> {
         .collateral_amount
         .checked_add(vault_collateral_total)
         .ok_or(WrapSynthError::MathOverflow)?;
+
+    // Outside liquidation, an unwind must not be used as a back-door collateral
+    // withdrawal that leaves the vault undercovered. During a kick the
+    // permissionless liquidation path is allowed to proceed even into bad debt.
+    if !vault.kick_active {
+        let global_debt_index = ctx.accounts.global_state.load()?.global_debt_index;
+        require_post_colp_health(pool, vault, global_debt_index)?;
+    }
 
     pos.active = false;
     msg!(
@@ -1007,6 +1059,8 @@ pub fn swap(ctx: Context<Swap>, collateral_in: bool, amount_in: u64, min_out: u6
             .checked_sub(out)
             .ok_or(WrapSynthError::MathOverflow)?;
     }
+
+    pool.last_swap_slot = Clock::get()?.slot;
 
     msg!(
         "Swap: {} in {} → {} out",

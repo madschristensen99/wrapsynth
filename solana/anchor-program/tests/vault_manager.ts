@@ -217,6 +217,10 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
   );
   const [marketWsxmrVault] = findPda([MARKET_WSXMR_VAULT_SEED], programId);
   const [colpRequestEscrow] = findPda([CO_LP_REQUEST_ESCROW_SEED], programId);
+  const [programData] = PublicKey.findProgramAddressSync(
+    [programId.toBuffer()],
+    new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111")
+  );
   const [programCollateralVault] = findPda(
     [PROGRAM_COLLATERAL_SEED],
     programId
@@ -467,6 +471,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
           solEscrow,
           tokenProgram: TOKEN_2022_PROGRAM_ID,
           collateralTokenProgram: TOKEN_PROGRAM_ID,
+          programData,
           systemProgram: SystemProgram.programId,
           rent: SYSVAR_RENT_PUBKEY,
         })

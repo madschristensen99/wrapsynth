@@ -173,6 +173,8 @@ async function main() {
   const marketCollateralVault = findPda([SEED.marketCollateralVault]);
   const marketWsxmrVault = findPda([SEED.marketWsxmrVault]);
   const colpRequestEscrow = findPda([SEED.coLpRequestEscrow]);
+  const BPF_UPGRADEABLE_LOADER = new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111");
+  const [programData] = PublicKey.findProgramAddressSync([PROGRAM_ID.toBuffer()], BPF_UPGRADEABLE_LOADER);
 
   // ── 2. Protocol initialize (also pre-funds sol_escrow rent floor) ───────
   let initializeTx = null;
@@ -186,13 +188,30 @@ async function main() {
       solEscrow,
       tokenProgram: TOKEN_2022_PROGRAM_ID,
       collateralTokenProgram: TOKEN_PROGRAM_ID,
+      programData,
       systemProgram: SystemProgram.programId,
       rent: SYSVAR_RENT_PUBKEY,
     });
     initializeTx = await sendAndConfirm(await builder.transaction(), [admin]);
     console.log("initialized protocol:", initializeTx);
   } else {
-    console.log("protocol already initialized:", globalState.toBase58());
+    // M1: never blindly accept pre-existing state — a front-run initialize
+    // would capture authority and/or substitute a hostile collateral mint.
+    const existing = await program.account.globalState.fetch(globalState);
+    if (!existing.authority.equals(admin.publicKey)) {
+      throw new Error(
+        `REFUSING to continue: existing GlobalState authority ${existing.authority.toBase58()} ` +
+        `!= admin ${admin.publicKey.toBase58()} — possible front-run. Do NOT reuse this deployment.`
+      );
+    }
+    if (!existing.collateralMint.equals(collateralMint)) {
+      throw new Error(
+        `REFUSING to continue: existing collateral mint ${existing.collateralMint.toBase58()} ` +
+        `!= expected ${collateralMint.toBase58()} — possible front-run. Do NOT reuse this deployment.`
+      );
+    }
+    console.log("protocol already initialized:", globalState.toBase58(),
+      "(authority + collateral mint verified)");
   }
 
   // Verify the sol_escrow rent floor landed.

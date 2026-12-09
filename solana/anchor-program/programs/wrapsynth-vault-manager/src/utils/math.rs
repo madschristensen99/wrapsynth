@@ -9,8 +9,9 @@ use crate::state::{MarketPool, Vault};
 pub fn get_actual_debt(normalized_debt: u64, global_debt_index: u64) -> u64 {
     ((normalized_debt as u128)
         .checked_mul(global_debt_index as u128)
-        .unwrap_or(0)
-        / DEBT_INDEX_PRECISION as u128) as u64
+        .unwrap_or(u128::MAX)
+        / DEBT_INDEX_PRECISION as u128)
+        .min(u64::MAX as u128) as u64
 }
 
 /// Ceiling division: normalized = ceil(actual * 1e18 / index)
@@ -25,7 +26,9 @@ pub fn normalize_debt(actual_amount: u64, global_debt_index: u64) -> u64 {
 
 /// Par settlement amount in collateral base units.
 pub fn par_collateral(wsxmr_amount: u64, threshold: u128) -> u64 {
-    ((wsxmr_amount as u128).checked_mul(threshold).unwrap_or(0) / WSXMR_DECIMALS as u128)
+    // Fail closed on overflow: an unrepresentably large collateral requirement
+    // must saturate, never collapse to zero and bypass coverage or lock checks.
+    ((wsxmr_amount as u128).saturating_mul(threshold) / WSXMR_DECIMALS as u128)
         .min(u64::MAX as u128) as u64
 }
 
@@ -46,11 +49,11 @@ pub fn required_lamports(wsxmr_debt: u64, threshold: u128) -> u64 {
 
 /// Par-value lock for mint key bonds and set_mint_ready: par × 110%.
 pub fn par_lock_for(wsxmr_amount: u64, threshold: u128) -> u64 {
+    // Saturating is deliberate fail-closed behavior: keys for economically
+    // impossible mints require an impossible amount of collateral instead of no bond.
     (((wsxmr_amount as u128)
-        .checked_mul(threshold)
-        .unwrap_or(0)
-        .checked_mul(MINT_LOCK_RATIO as u128)
-        .unwrap_or(0))
+        .saturating_mul(threshold))
+        .saturating_mul(MINT_LOCK_RATIO as u128)
         / WSXMR_DECIMALS as u128
         / RATIO_PRECISION as u128)
         .min(u64::MAX as u128) as u64
@@ -68,23 +71,44 @@ pub fn total_backing_nominal(v: &Vault) -> u64 {
     free_collateral(v).saturating_add(v.deployed_collateral)
 }
 
+/// Collateral amount represented by `shares` in a constant-product pool whose
+/// price is `price` collateral base units per 1e8 wsXMR. Pool shares are sqrt
+/// liquidity units, so the equilibrium collateral leg is shares×sqrt(price/1e8).
+/// The rearranged denominator (sqrt(1e8)=10_000) avoids squaring large share values.
+pub fn collateral_leg_value_at_price(shares: u128, price: u128) -> u64 {
+    if shares == 0 || price == 0 {
+        return 0;
+    }
+    shares
+        .saturating_mul(integer_sqrt(price))
+        .saturating_div(10_000)
+        .min(u64::MAX as u128) as u64
+}
+
 /// Conservative backing value of the vault-owned collateral leg currently in
-/// the market. User-owned wsXMR never counts. The calculation starts from
-/// principal-only reserves (gross reserves less unclaimed input fees), takes
-/// the vault's current pro-rata collateral leg, caps that at original deployed
-/// face so collateral appreciation is not relied upon, and then applies the
-/// beta haircut for market/rounding risk.
+/// the market. User-owned wsXMR never counts. The composition is reconstructed
+/// from invariant shares at the weakest fully-elapsed TWAP window rather than
+/// from live reserves, so a same-transaction swap cannot inflate or shrink the
+/// backing read used by withdrawal, kick, and mint-engagement gates. The value
+/// remains capped at original deployed face and beta-haircut; accrued fees are
+/// deliberately ignored as additional safety margin.
 pub fn deployed_collateral_backing(pool: &MarketPool, v: &Vault) -> u64 {
     if pool.total_shares == 0 || v.co_lp_shares == 0 {
         return 0;
     }
-    let principal_reserve = pool
-        .collateral_reserve
-        .saturating_sub(pool.collateral_fees_unclaimed);
-    let current_leg = ((principal_reserve as u128).saturating_mul(v.co_lp_shares)
-        / pool.total_shares)
-        .min(u64::MAX as u128) as u64;
-    let conservative_leg = current_leg.min(v.deployed_collateral);
+    let mut price = u128::MAX;
+    for window in pool.twap_windows {
+        let (window_price, _) = crate::utils::market::sample_window(pool, window);
+        if window_price == 0 {
+            return 0;
+        }
+        price = price.min(window_price);
+    }
+    if price == u128::MAX {
+        return 0;
+    }
+    let conservative_leg = collateral_leg_value_at_price(v.co_lp_shares, price)
+        .min(v.deployed_collateral);
     ((conservative_leg as u128).saturating_mul(DEPLOYED_COLP_COLLATERAL_HAIRCUT_BPS as u128)
         / BPS_DENOMINATOR as u128) as u64
 }
@@ -112,7 +136,7 @@ pub fn coverage_ratio(backing: u64, debt: u64, threshold: u128) -> u64 {
     }
     ((backing as u128)
         .checked_mul(RATIO_PRECISION as u128)
-        .unwrap_or(0)
+        .unwrap_or(u128::MAX)
         / required as u128) as u64
 }
 

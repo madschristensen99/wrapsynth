@@ -25,6 +25,12 @@ pub const BURN_LOCK_MULTIPLIER_BPS: u64 = 13_000; // 1.3× proportional burn loc
 /// impose a higher market-priced threshold, never a lower one.
 pub const MIN_THRESHOLD_COLLATERAL: u128 = 12_000_000_000;
 
+/// Absolute ceiling for LP-declared thresholds: 1e15 lamports (1,000,000 SOL)
+/// per wsXMR. This is far above any plausible par quote but keeps the u128
+/// par-math domain finite; above it multiplication overflow must never be
+/// allowed to collapse a collateral requirement to zero.
+pub const MAX_THRESHOLD_COLLATERAL: u128 = 1_000_000_000_000_000;
+
 // ─── Kick auction timing (EVM parity in production; shortened in tests) ────
 #[cfg(feature = "test-lifecycle")]
 pub const KICK_GRACE_SECONDS: i64 = 15;
@@ -95,7 +101,7 @@ pub const ENDOGENOUS_MINT_RATIO: u64 = 150;
 pub const ENDOGENOUS_LIQUIDATION_RATIO: u64 = 120;
 pub const MIN_TWAP_WINDOW_SECONDS: u32 = 15;
 pub const MAX_TWAP_WINDOW_SECONDS: u32 = 7 * 86_400;
-pub const COLP_VAULT_SHARE_CAP_BPS: u64 = 5_000; // one vault ≤50% of activation floor
+pub const COLP_VAULT_SHARE_CAP_BPS: u64 = 9_000; // one vault ≤90% of activation floor; activation still requires ≥5% external credit
 pub const MIN_IDLE_REDEMPTION_BPS: u64 = 2_000; // 20% backing stays idle when co-LP is open
 pub const DEPLOYED_COLP_COLLATERAL_HAIRCUT_BPS: u64 = 7_000; // conservative beta haircut: count deployed collateral at 70%
 pub const ORACLE_MIN_EXTERNAL_CREDIT_BPS: u64 = 500; // oracle inactive below 5% risk-weighted external liquidity credit

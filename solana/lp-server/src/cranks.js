@@ -93,6 +93,8 @@ export class Cranks {
             []
           );
           this.log(`[crank] reclaimed parked deposit for expired key-cancelled mint ${id}`);
+        } else if (status === 'expiredReady' && now < timeout) {
+          await this.claimExpiredReady(id, pubkey, req);
         } else if (status === 'expiredReady' && now >= timeout) {
           await this.client.rpcIx(
             this.client.program.methods.sweepUnclaimedExpiredMint().accounts({
@@ -293,6 +295,44 @@ export class Cranks {
     if (accounts.statusName(req.status) === 'keyProvided') {
       await this.abandonKeyed(id, pda);
     }
+  }
+
+
+  async claimExpiredReady(id, pda, req) {
+    const requestIdHex = req ? hex(req.requestId) : null;
+    const full = (requestIdHex && this.mintStore.get(requestIdHex) && requestIdHex)
+      || Object.keys(this.mintStore.data).find((k) => k.startsWith(id));
+    const entry = full && this.mintStore.get(full);
+    if (!entry?.lpSecret) {
+      const key = full || requestIdHex || id;
+      const prior = this.mintStore.get(key) || {};
+      if (!prior.manualRecoveryRequired) {
+        this.mintStore.set(key, {
+          requestId: key,
+          lastKnownStatus: 'expiredReady',
+          manualRecoveryRequired: true,
+          manualRecoveryReason: 'expiredReady mint has no persisted LP secret; par lock will be swept to user',
+        });
+      }
+      if (!this.missingSecretWarned.has(id)) {
+        this.log(`[crank] CRITICAL: mint ${id} expiredReady but no lpSecret persisted — cannot claim griefing deposit/par lock`);
+        this.missingSecretWarned.add(id);
+      }
+      return;
+    }
+    const lpSecret = Buffer.from(entry.lpSecret.replace(/^0x/, ''), 'hex');
+    await this.client.rpcIx(
+      this.client.program.methods.claimGriefingDeposit(Array.from(lpSecret)).accounts({
+        lp: this.client.payer.publicKey,
+        vault: this.vault,
+        globalState: this.client.globalState,
+        mintRequest: pda,
+        lpReturns: this.client.pendingReturns(this.client.payer.publicKey),
+        systemProgram: SystemProgram.programId,
+      }),
+      []
+    );
+    this.log(`[crank] claimed expired-ready mint ${id} — lpSecret published, user can recover XMR`);
   }
 
   async abandonKeyed(id, pda, req = null) {
