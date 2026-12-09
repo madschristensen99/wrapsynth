@@ -770,6 +770,76 @@ export type WrapsynthVaultManager = {
           "writable": true
         },
         {
+          "name": "kickerPendingReturns",
+          "docs": [
+            "Kicker's PendingReturns PDA — created at kick time, so always present.",
+            "Receives the bond refund when the kick cancels because debt hit zero",
+            "(e.g. holders redeemed the vault down at par): a cured or wrongful kick",
+            "must never cost the kicker (M5)."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  101,
+                  110,
+                  100,
+                  105,
+                  110,
+                  103,
+                  95,
+                  114,
+                  101,
+                  116,
+                  117,
+                  114,
+                  110,
+                  115
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "auction.kicker",
+                "account": "auction"
+              }
+            ]
+          }
+        },
+        {
+          "name": "programCollateralPool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  103,
+                  114,
+                  97,
+                  109,
+                  95,
+                  99,
+                  111,
+                  108,
+                  108,
+                  97,
+                  116,
+                  101,
+                  114,
+                  97,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
           "name": "bondEscrow",
           "writable": true,
           "pda": {
@@ -1736,6 +1806,7 @@ export type WrapsynthVaultManager = {
         },
         {
           "name": "globalState",
+          "writable": true,
           "pda": {
             "seeds": [
               {
@@ -1914,6 +1985,7 @@ export type WrapsynthVaultManager = {
         },
         {
           "name": "globalState",
+          "writable": true,
           "pda": {
             "seeds": [
               {
@@ -2056,6 +2128,47 @@ export type WrapsynthVaultManager = {
           }
         },
         {
+          "name": "kickerPendingReturns",
+          "docs": [
+            "Kicker's PendingReturns PDA — mandatory on a grace cure (M5): the bond",
+            "refund is unconditional and cannot be starved by omitting the account."
+          ],
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "programCollateralPool",
+          "writable": true,
+          "optional": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  103,
+                  114,
+                  97,
+                  109,
+                  95,
+                  99,
+                  111,
+                  108,
+                  108,
+                  97,
+                  116,
+                  101,
+                  114,
+                  97,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
           "name": "collateralTokenProgram",
           "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
         }
@@ -2168,7 +2281,8 @@ export type WrapsynthVaultManager = {
         {
           "name": "userPendingReturns",
           "docs": [
-            "Pre-existing PendingReturns for burn user. Created via initialize_pending_returns."
+            "Burn user's PendingReturns. init_if_needed plus in-handler owner/bump",
+            "validation keeps legacy in-flight burns settleable and repairs ownerless shells."
           ],
           "writable": true,
           "pda": {
@@ -2642,7 +2756,8 @@ export type WrapsynthVaultManager = {
         {
           "name": "userPendingReturns",
           "docs": [
-            "Pre-existing PendingReturns for burn user."
+            "Burn user's PendingReturns. init_if_needed plus in-handler owner/bump",
+            "validation keeps legacy in-flight burns settleable and repairs ownerless shells."
           ],
           "writable": true,
           "pda": {
@@ -3643,6 +3758,14 @@ export type WrapsynthVaultManager = {
               32
             ]
           }
+        },
+        {
+          "name": "maxFeeBps",
+          "type": "u16"
+        },
+        {
+          "name": "maxGriefingDeposit",
+          "type": "u64"
         }
       ]
     },
@@ -3747,6 +3870,42 @@ export type WrapsynthVaultManager = {
               {
                 "kind": "account",
                 "path": "vault"
+              }
+            ]
+          }
+        },
+        {
+          "name": "kickerPendingReturns",
+          "docs": [
+            "Kicker's PendingReturns PDA, created at kick time so the grace-cure bond",
+            "refund (M5) is always payable — it can never be missing or closed."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  101,
+                  110,
+                  100,
+                  105,
+                  110,
+                  103,
+                  95,
+                  114,
+                  101,
+                  116,
+                  117,
+                  114,
+                  110,
+                  115
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "kicker"
               }
             ]
           }
@@ -4236,6 +4395,42 @@ export type WrapsynthVaultManager = {
           }
         },
         {
+          "name": "kickerPendingReturns",
+          "docs": [
+            "Kicker's PendingReturns PDA, created at kick time so the grace-cure bond",
+            "refund (M5) is always payable — it can never be missing or closed."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  101,
+                  110,
+                  100,
+                  105,
+                  110,
+                  103,
+                  95,
+                  114,
+                  101,
+                  116,
+                  117,
+                  114,
+                  110,
+                  115
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "kicker"
+              }
+            ]
+          }
+        },
+        {
           "name": "globalState",
           "pda": {
             "seeds": [
@@ -4530,6 +4725,189 @@ export type WrapsynthVaultManager = {
       "args": []
     },
     {
+      "name": "redeemPar",
+      "discriminator": [
+        182,
+        35,
+        82,
+        84,
+        151,
+        247,
+        174,
+        63
+      ],
+      "accounts": [
+        {
+          "name": "user",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vault.lp_address",
+                "account": "vault"
+              }
+            ]
+          }
+        },
+        {
+          "name": "globalState",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108,
+                  95,
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "marketPool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116,
+                  95,
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "auction",
+          "docs": [
+            "Auction PDA — required whenever the vault has an active kick so the",
+            "offering can be shrunk 1:1 with every post-open redemption (N2)."
+          ],
+          "writable": true,
+          "optional": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  97,
+                  117,
+                  99,
+                  116,
+                  105,
+                  111,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vault"
+              }
+            ]
+          }
+        },
+        {
+          "name": "wsxmrMint",
+          "writable": true
+        },
+        {
+          "name": "userWsxmrAta",
+          "writable": true
+        },
+        {
+          "name": "collateralMint"
+        },
+        {
+          "name": "vaultCollateralEscrow",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116,
+                  95,
+                  99,
+                  111,
+                  108,
+                  108,
+                  97,
+                  116,
+                  101,
+                  114,
+                  97,
+                  108
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vault"
+              }
+            ]
+          }
+        },
+        {
+          "name": "userCollateralAta",
+          "writable": true
+        },
+        {
+          "name": "collateralTokenProgram",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "tokenProgram",
+          "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+        }
+      ],
+      "args": [
+        {
+          "name": "wsxmrAmount",
+          "type": "u64"
+        }
+      ]
+    },
+    {
       "name": "repayDebt",
       "docs": [
         "Burn wsXMR to reduce vault debt. In the kick grace window any amount",
@@ -4682,6 +5060,47 @@ export type WrapsynthVaultManager = {
               {
                 "kind": "account",
                 "path": "vault"
+              }
+            ]
+          }
+        },
+        {
+          "name": "kickerPendingReturns",
+          "docs": [
+            "Kicker's PendingReturns PDA — mandatory on a grace cure (M5): the bond",
+            "refund is unconditional and cannot be starved by omitting the account."
+          ],
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "programCollateralPool",
+          "writable": true,
+          "optional": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  103,
+                  114,
+                  97,
+                  109,
+                  95,
+                  99,
+                  111,
+                  108,
+                  108,
+                  97,
+                  116,
+                  101,
+                  114,
+                  97,
+                  108
+                ]
               }
             ]
           }
@@ -4861,6 +5280,42 @@ export type WrapsynthVaultManager = {
           }
         },
         {
+          "name": "userPendingReturns",
+          "docs": [
+            "Burner's PendingReturns PDA. It is created/repaired in the same transaction",
+            "so no burn can later strand settlement proceeds behind a missing account."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  101,
+                  110,
+                  100,
+                  105,
+                  110,
+                  103,
+                  95,
+                  114,
+                  101,
+                  116,
+                  117,
+                  114,
+                  110,
+                  115
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "user"
+              }
+            ]
+          }
+        },
+        {
           "name": "wsxmrMint",
           "writable": true
         },
@@ -4917,6 +5372,10 @@ export type WrapsynthVaultManager = {
               32
             ]
           }
+        },
+        {
+          "name": "minBurnRewardBps",
+          "type": "u16"
         }
       ]
     },
@@ -5040,6 +5499,42 @@ export type WrapsynthVaultManager = {
           }
         },
         {
+          "name": "userPendingReturns",
+          "docs": [
+            "Burner's PendingReturns PDA. It is created/repaired in the same transaction",
+            "so no burn can later strand settlement proceeds behind a missing account."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  101,
+                  110,
+                  100,
+                  105,
+                  110,
+                  103,
+                  95,
+                  114,
+                  101,
+                  116,
+                  117,
+                  114,
+                  110,
+                  115
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "user"
+              }
+            ]
+          }
+        },
+        {
           "name": "wsxmrMint",
           "writable": true
         },
@@ -5096,6 +5591,10 @@ export type WrapsynthVaultManager = {
               32
             ]
           }
+        },
+        {
+          "name": "minBurnRewardBps",
+          "type": "u16"
         }
       ]
     },
@@ -5781,7 +6280,77 @@ export type WrapsynthVaultManager = {
           }
         },
         {
+          "name": "kickerPendingReturns",
+          "docs": [
+            "Kicker's PendingReturns PDA — created at kick time, so always present.",
+            "Receives the bond refund when the kick cancels because debt hit zero",
+            "before the auction concluded (M5). The freeze path still forfeits."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  101,
+                  110,
+                  100,
+                  105,
+                  110,
+                  103,
+                  95,
+                  114,
+                  101,
+                  116,
+                  117,
+                  114,
+                  110,
+                  115
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "auction.kicker",
+                "account": "auction"
+              }
+            ]
+          }
+        },
+        {
+          "name": "programCollateralPool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  103,
+                  114,
+                  97,
+                  109,
+                  95,
+                  99,
+                  111,
+                  108,
+                  108,
+                  97,
+                  116,
+                  101,
+                  114,
+                  97,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
           "name": "globalState",
+          "writable": true,
           "pda": {
             "seeds": [
               {
@@ -6854,7 +7423,8 @@ export type WrapsynthVaultManager = {
         {
           "name": "userPendingReturns",
           "docs": [
-            "Pre-existing PendingReturns for burn user. Created via initialize_pending_returns."
+            "Burn user's PendingReturns. init_if_needed plus in-handler owner/bump",
+            "validation keeps legacy in-flight burns settleable and repairs ownerless shells."
           ],
           "writable": true,
           "pda": {
@@ -7534,10 +8104,6 @@ export type WrapsynthVaultManager = {
         },
         {
           "name": "userCollateralAta",
-          "writable": true
-        },
-        {
-          "name": "lpWsxmrAta",
           "writable": true
         },
         {
@@ -9248,6 +9814,14 @@ export type WrapsynthVaultManager = {
             "name": "requestNonce",
             "docs": [
               "Global nonce for request ID generation"
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "vaultCount",
+            "docs": [
+              "Number of vault PDAs ever created. Debt reconciliation must include all",
+              "of them; otherwise a partial vault subset could artificially lower the cap."
             ],
             "type": "u64"
           },

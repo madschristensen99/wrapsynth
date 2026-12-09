@@ -223,6 +223,10 @@ pub mod wrapsynth_vault_manager {
         )
     }
 
+    pub fn redeem_par(ctx: Context<RedeemPar>, wsxmr_amount: u64) -> Result<()> {
+        burn_flow::redeem_par(ctx, wsxmr_amount)
+    }
+
     pub fn propose_hash(
         ctx: Context<ProposeHash>,
         secret_hash: [u8; 32],

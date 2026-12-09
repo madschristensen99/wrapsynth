@@ -14,7 +14,7 @@ import { getActiveChain, loadDeployment, MONERO_CONFIG } from '../config.js?v=3.
 import {
     web3, splToken, BN,
     cfg, conn, program, attachWallet, walletTx, sendWalletTransaction, confirm, fetchRetry,
-    vaultPda, pendingReturns, collateralAccounts, nextNonce,
+    vaultPda, pendingReturns, collateralAccounts, nextNonce, auctionPda, auctionBondEscrow, vaultCollateralAta,
     listVaults, pdas, accounts, secrets, wsol,
     accruePoolLocal, sampleWindowTwap, deployedBackingTwap,
 } from './sdk.js?v=12';
@@ -870,7 +870,7 @@ function setSolBurnLoading(status, detail = '') {
 
 async function generateQr(canvas, data) {
     try {
-        const QRCode = await import('https://cdn.jsdelivr.net/npm/qrcode@1.5.3/+esm');
+        const QRCode = await import('../vendor/qrcode.js');
         await QRCode.toCanvas(canvas, data, { width: 180, margin: 1, color: { dark: '#000', light: '#fff' } });
     } catch (e) { log('qr generation failed: ' + e.message); }
 }
@@ -2160,6 +2160,42 @@ async function doBurnInner() {
     if (wsxmrAmt > bal) { log(`insufficient wsXMR — balance ${fmtWsxmr(bal)}`); return; }
     const vpda = myVault.pda;
 
+    // Kicked/frozen vaults use the atomic par redemption path (N1/N2): the
+    // interactive burn flow is closed during liquidation, so wsXMR is burned
+    // and par collateral paid out in a single transaction with nothing left
+    // in flight.
+    if (myVault.account.kickActive || myVault.account.frozen) {
+        const userCollateralAta = getAssociatedTokenAddressSync(cfg.collateralMint, wallet.publicKey, true, TOKEN_PROGRAM_ID);
+        const pre = [wsol.ensureCollateralAtaInstruction(wallet.publicKey, wallet.publicKey, cfg.collateralMint)];
+        const post = wsol.unwrapSolInstructions(wallet.publicKey, cfg.collateralMint);
+        setStatus('redeeming…');
+        setSolBurnLoading('Redeeming at par…', 'The vault is in liquidation — burning wsXMR and paying par collateral atomically.');
+        try {
+            await walletTx(program.methods.redeemPar(new BN(wsxmrAmt.toString())).accounts({
+                user: wallet.publicKey,
+                vault: vpda,
+                globalState: cfg.globalState,
+                marketPool: cfg.marketPool,
+                auction: myVault.account.kickActive ? auctionPda(vpda) : null,
+                wsxmrMint: cfg.wsxmrMint,
+                userWsxmrAta: userAta,
+                collateralMint: cfg.collateralMint,
+                vaultCollateralEscrow: vaultCollateralAta(vpda),
+                userCollateralAta,
+                collateralTokenProgram: TOKEN_PROGRAM_ID,
+                tokenProgram: TOKEN_2022_PROGRAM_ID,
+            }).preInstructions(pre).postInstructions(post), wallet);
+            setStatus('redeemed');
+            hideStep('sol-burn');
+            log(`redeemed ${fmtWsxmr(wsxmrAmt)} wsXMR at par from the liquidating vault — collateral is in your wallet`);
+        } catch (e) {
+            setStatus('failed');
+            hideStep('sol-burn');
+            log('par redemption failed: ' + e.message);
+        }
+        return;
+    }
+
     const secret = secrets.makeSecret();
     const tryRequest = async (nonce) => {
         const id = pdas.burnRequestId(wallet.publicKey, vpda, wsxmrAmt, nonce);
@@ -3079,8 +3115,25 @@ $('sol-lp-deposit-btn')?.addEventListener('click', async () => {
         const pre = isWsolCollateral()
             ? wsol.wrapSolInstructions(wallet.publicKey, raw, cfg.collateralMint, existingWsol)
             : [wsol.ensureCollateralAtaInstruction(wallet.publicKey, wallet.publicKey, cfg.collateralMint)];
+        // When a kick is live, pass the auction accounts so a covering deposit
+        // actually executes the grace cure — including the kicker's unconditional
+        // bond refund into their PendingReturns (M5).
+        let auctionAcct = null, bondEscrowAcct = null, kickerPr = null, poolAcct = null;
+        if (own.account?.kickActive) {
+            const aucPda = auctionPda(own.publicKey);
+            try {
+                const auc = await program.account.auction.fetch(aucPda);
+                if (auc.active) {
+                    auctionAcct = aucPda;
+                    bondEscrowAcct = auctionBondEscrow(own.publicKey);
+                    kickerPr = pendingReturns(auc.kicker);
+                    poolAcct = cfg.programCollateralVault;
+                }
+            } catch {}
+        }
         await walletTx(program.methods.depositCollateral(new BN(raw.toString())).accounts({
-            kickerCollateralAta: null,
+            kickerPendingReturns: kickerPr,
+            programCollateralPool: poolAcct,
             lp: wallet.publicKey,
             vault: own.publicKey,
             globalState: cfg.globalState,
@@ -3088,8 +3141,8 @@ $('sol-lp-deposit-btn')?.addEventListener('click', async () => {
             collateralMint: cfg.collateralMint,
             lpCollateralAta,
             vaultCollateralEscrow: pdas.vaultCollateralAtaPda(own.publicKey, program.programId),
-            auction: null,
-            bondEscrow: null,
+            auction: auctionAcct,
+            bondEscrow: bondEscrowAcct,
             collateralTokenProgram: TOKEN_PROGRAM_ID,
         }).preInstructions(pre), wallet).then(() => log(`deposited ${amount} ${collSymbol()}`)).catch((e) => log('deposit failed: ' + e.message));
         await refreshVaults();

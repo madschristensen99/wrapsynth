@@ -14,7 +14,12 @@
 //
 // Env:
 //   KILL_SWITCH_SPOT_RAW   danger threshold in collateral base units per 1 wsXMR
-//                          (default 10e9 = 10 SOL per wsXMR, inside the 12 floor)
+//                          (default 10e9 = 10 SOL per wsXMR, inside the 12 floor).
+//                          Judged on the EXTERNAL XMR/SOL market reference
+//                          (Kraken/Yahoo/CoinGecko failover), not the protocol's
+//                          own pool — the pool is the price most likely to lag
+//                          in a depeg. Pool spot is still logged for comparison
+//                          and acts as a fallback when all external sources fail.
 //   KILL_SWITCH_HYSTERESIS_BPS  resume warning threshold below danger (default 500)
 //   WATCH_ONLY=1           report only, never pause (default for dry runs: act)
 //
@@ -23,6 +28,7 @@
 // multisig-owned pause pipeline or keep a hot authority until then — see runbook §6.
 import { WrapSynthClient } from '../../client/client.js';
 import { accruePoolLocal, spotPriceRaw } from '../../client/marketMath.js';
+import { referenceXmrSol } from '../../client/referencePrice.js';
 
 const DANGER_SPOT_RAW = BigInt(process.env.KILL_SWITCH_SPOT_RAW || '10000000000');
 const WATCH_ONLY = process.env.WATCH_ONLY === '1';
@@ -40,13 +46,19 @@ async function checkOnce() {
   ]);
   const now = Math.floor(Date.now() / 1000);
   const accrued = accruePoolLocal(poolRaw, now);
-  const spot = spotPriceRaw(accrued);
+  const poolSpot = spotPriceRaw(accrued);
   const paused = Number(global.mintPaused) !== 0;
+  // External XMR/SOL reference is the primary trigger (1 wsXMR is backed 1:1
+  // against 1 XMR, so the ratio is directly comparable to collateral/wsXMR).
+  const ext = await referenceXmrSol().catch(() => null);
+  const extRaw = ext ? BigInt(Math.round(ext.ratio * 1e9)) : null;
+  const spot = extRaw ?? poolSpot;
+  const spotKind = extRaw != null ? `external(${ext.src})` : 'pool-fallback';
   const danger = spot >= DANGER_SPOT_RAW;
-  const solPerWsxmr = (Number(spot) / 1e9).toFixed(3); // collateral base units (9dec) per 1 wsXMR (1e8 raw) → SOL/wsXMR
+  const solPerWsxmr = (Number(spot) / 1e9).toFixed(3);
   console.log(
-    `[kill-switch] spot=${solPerWsxmr} collateral/wsXMR danger>=${(Number(DANGER_SPOT_RAW) / 1e9).toFixed(3)} ` +
-    `paused=${paused} reserves=${accrued.wsxmrReserve.toString()}/${accrued.collateralReserve.toString()}`
+    `[kill-switch] ${spotKind}=${solPerWsxmr} collateral/wsXMR danger>=${(Number(DANGER_SPOT_RAW) / 1e9).toFixed(3)} ` +
+    `poolSpot=${(Number(poolSpot) / 1e9).toFixed(3)} paused=${paused} reserves=${accrued.wsxmrReserve.toString()}/${accrued.collateralReserve.toString()}`
   );
   if (!danger || paused || WATCH_ONLY) return;
   if (c.payer.publicKey.toBase58() !== global.authority.toBase58()) {

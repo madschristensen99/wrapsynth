@@ -31,6 +31,7 @@ import {
 import { ComputeBudgetProgram } from '@solana/web3.js';
 import BN from 'bn.js';
 import { WrapSynthClient, wsol } from '../../client/client.js';
+import { referenceXmrUsd, referenceSolUsd } from '../../client/referencePrice.js';
 
 const INTERVAL_MS = Number(process.env.PEG_INTERVAL_MS || 15_000);
 const DRIFT_BPS = BigInt(process.env.PEG_DRIFT_BPS || 30);
@@ -98,101 +99,9 @@ export function inputTowardTarget(collateralIn, maxIn, collateralReserve, wsxmrR
   return lo;
 }
 
-async function krakenXmrPrice() {
-  const res = await fetch('https://api.kraken.com/0/public/Ticker?pair=XMRUSD', {
-    signal: AbortSignal.timeout(8000),
-  });
-  const j = await res.json();
-  const k = Object.keys(j.result || {})[0];
-  const price = k ? Number(j.result[k].c[0]) : 0;
-  if (!price) throw new Error('no Kraken XMR-USD price');
-  return price;
-}
-
-async function yahooXmrPrice() {
-  const res = await fetch('https://query1.finance.yahoo.com/v8/finance/chart/XMR-USD?interval=1d&range=1d', {
-    signal: AbortSignal.timeout(8000),
-    headers: { 'User-Agent': 'Mozilla/5.0' },
-  });
-  const price = (await res.json())?.chart?.result?.[0]?.meta?.regularMarketPrice;
-  if (!price) throw new Error('no Yahoo XMR-USD price');
-  return Number(price);
-}
-
-async function coingeckoXmrPrice() {
-  const res = await fetch('https://api.coingecko.com/api/v3/simple/price?ids=monero&vs_currencies=usd', {
-    signal: AbortSignal.timeout(8000),
-  });
-  const price = (await res.json())?.monero?.usd;
-  if (!price) throw new Error('no CoinGecko monero price');
-  return Number(price);
-}
-
-let referenceCache = null;
-let referenceAt = 0;
-async function referenceXmrUsd() {
-  if (process.env.PEG_REFERENCE_XMR_USD) return { price: Number(process.env.PEG_REFERENCE_XMR_USD), src: 'env' };
-  if (referenceCache && Date.now() - referenceAt < 45_000) return referenceCache;
-  for (const [src, fn] of [['kraken', krakenXmrPrice], ['yahoo', yahooXmrPrice], ['coingecko', coingeckoXmrPrice]]) {
-    try {
-      const price = await fn();
-      if (price > 0) {
-        referenceCache = { price, src };
-        referenceAt = Date.now();
-        return referenceCache;
-      }
-    } catch {}
-  }
-  return null;
-}
-
-async function krakenSolPrice() {
-  const res = await fetch('https://api.kraken.com/0/public/Ticker?pair=SOLUSD', {
-    signal: AbortSignal.timeout(8000),
-  });
-  const j = await res.json();
-  const k = Object.keys(j.result || {})[0];
-  const price = k ? Number(j.result[k].c[0]) : 0;
-  if (!price) throw new Error('no Kraken SOL-USD price');
-  return price;
-}
-
-async function yahooSolPrice() {
-  const res = await fetch('https://query1.finance.yahoo.com/v8/finance/chart/SOL-USD?interval=1d&range=1d', {
-    signal: AbortSignal.timeout(8000),
-    headers: { 'User-Agent': 'Mozilla/5.0' },
-  });
-  const price = (await res.json())?.chart?.result?.[0]?.meta?.regularMarketPrice;
-  if (!price) throw new Error('no Yahoo SOL-USD price');
-  return Number(price);
-}
-
-async function coingeckoSolPrice() {
-  const res = await fetch('https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd', {
-    signal: AbortSignal.timeout(8000),
-  });
-  const price = (await res.json())?.solana?.usd;
-  if (!price) throw new Error('no CoinGecko solana price');
-  return Number(price);
-}
-
-let solRefCache = null;
-let solRefAt = 0;
 async function referenceCollateralUsd() {
-  if (process.env.PEG_COLLATERAL_USD) return { price: Number(process.env.PEG_COLLATERAL_USD), src: 'env' };
   if (!c.isNativeWsol) return { price: 1, src: 'fixed-1' };
-  if (solRefCache && Date.now() - solRefAt < 45_000) return solRefCache;
-  for (const [src, fn] of [['kraken', krakenSolPrice], ['yahoo', yahooSolPrice], ['coingecko', coingeckoSolPrice]]) {
-    try {
-      const price = await fn();
-      if (price > 0) {
-        solRefCache = { price, src };
-        solRefAt = Date.now();
-        return solRefCache;
-      }
-    } catch {}
-  }
-  return null;
+  return referenceSolUsd();
 }
 
 async function tokenBalance(ata, tokenProgram) {

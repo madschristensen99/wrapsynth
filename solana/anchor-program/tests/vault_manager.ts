@@ -568,7 +568,8 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
       program.methods
         .depositCollateral(new BN(1000))
         .accounts({
-          kickerCollateralAta: null,
+          kickerPendingReturns: null,
+    programCollateralPool: null,
           lp: lp.publicKey,
           vault,
           globalState,
@@ -588,7 +589,8 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
     await program.methods
       .depositCollateral(new BN((10_000n * COLLATERAL_UNIT).toString()))
       .accounts({
-        kickerCollateralAta: null,
+        kickerPendingReturns: null,
+    programCollateralPool: null,
         lp: lp.publicKey,
         vault,
         globalState,
@@ -1237,7 +1239,8 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
       await program.methods
         .depositCollateral(new BN((30n * COLLATERAL_UNIT).toString()))
         .accounts({
-          kickerCollateralAta: null,
+          kickerPendingReturns: null,
+    programCollateralPool: null,
           lp: kp.publicKey,
           vault: v,
           globalState,
@@ -1533,7 +1536,8 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
       program.methods
         .repayDebt(new BN(1))
         .accounts({
-          kickerCollateralAta: null,
+          kickerPendingReturns: null,
+    programCollateralPool: null,
           lp: lp.publicKey,
           vault,
           globalState,
@@ -2310,7 +2314,8 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
     await program.methods
       .depositCollateral(new BN((900n * COLLATERAL_UNIT).toString()))
       .accounts({
-        kickerCollateralAta: null,
+        kickerPendingReturns: null,
+    programCollateralPool: null,
         lp: lp3.publicKey,
         vault: vault3,
         globalState,
@@ -2336,7 +2341,8 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
     await program.methods
       .depositCollateral(new BN((700n * COLLATERAL_UNIT).toString()))
       .accounts({
-        kickerCollateralAta: null,
+        kickerPendingReturns: null,
+    programCollateralPool: null,
         lp: lp2.publicKey,
         vault: vault2,
         globalState,
@@ -2451,6 +2457,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
         auction: auctionOf(vault),
         collateralMint,
         kickerCollateralAta: kColl,
+        kickerPendingReturns: pendingOf(keeper.publicKey),
         bondEscrow: bondOf(vault),
         globalState,
         marketPool,
@@ -2459,6 +2466,84 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
       }),
       [keeper]
     );
+
+    // ── N1 regression: the interactive burn flow is closed during a kick ──
+    {
+      const sec = makeSecret();
+      const amount = 1_000_000n;
+      const nonce =
+        BigInt(
+          (await program.account.globalState.fetch(globalState)).requestNonce.toString()
+        ) + 1n;
+      const id = burnRequestId(user.publicKey, vault, amount, nonce);
+      const [burnReq] = findPda([BURN_REQUEST_SEED, id], programId);
+      await expectReject(
+        program.methods
+          .requestBurn(
+            new BN(amount.toString()),
+            Array.from(sec.commitment),
+            Array.from(sec.pubKey),
+            Array.from(sec.pubKey),
+            Array.from(id),
+            0
+          )
+          .accounts({
+            user: user.publicKey,
+            vault,
+            globalState,
+            marketPool,
+            burnRequest: burnReq,
+            userPendingReturns: pendingOf(user.publicKey),
+            wsxmrMint,
+            userWsxmrAta,
+            tokenProgram: TOKEN_2022_PROGRAM_ID,
+            systemProgram: SystemProgram.programId,
+          })
+          .signers([user])
+          .rpc(),
+        "KickActive"
+      );
+    }
+
+    // ── N1/N2 regression: atomic par redemption during the kick grace phase ──
+    // Burns wsXMR, pays par collateral and reduces debt in one transaction —
+    // nothing left in flight that could block open_auction.
+    const redeemPar = async (amount: bigint) => {
+      const vBefore = await program.account.vault.fetch(vault);
+      const collBefore = (await getAccount(conn, userCollAta)).amount;
+      await rpcWithCu(
+        program.methods.redeemPar(new BN(amount.toString())).accounts({
+          user: user.publicKey,
+          vault,
+          globalState,
+          marketPool,
+          auction: auctionOf(vault),
+          wsxmrMint,
+          userWsxmrAta,
+          collateralMint,
+          vaultCollateralEscrow: vaultEscrow,
+          userCollateralAta: userCollAta,
+          collateralTokenProgram: TOKEN_PROGRAM_ID,
+          tokenProgram: TOKEN_2022_PROGRAM_ID,
+        }),
+        [user]
+      );
+      const vAfter = await program.account.vault.fetch(vault);
+      const collAfter = (await getAccount(conn, userCollAta)).amount;
+      const payout = collAfter - collBefore;
+      assert.isTrue(payout > 0n, "redemption must pay collateral to the redeemer");
+      assert.isTrue(
+        BigInt(vBefore.normalizedDebt.toString()) > BigInt(vAfter.normalizedDebt.toString()),
+        "redemption must reduce vault debt atomically"
+      );
+      assert.equal(
+        (BigInt(vBefore.collateralAmount.toString()) - BigInt(vAfter.collateralAmount.toString())).toString(),
+        payout.toString(),
+        "vault collateral decrease must exactly match the redeemer payout"
+      );
+      return payout;
+    };
+    await redeemPar(1_000_000n); // 0.01 wsXMR during grace
 
     // No deployed collateral remains (co-LP user position was unwound, LP bootstrap still exists!)
     // Permissionless unwind of LP bootstrap is required before open_auction.
@@ -2599,6 +2684,18 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
       .accounts({ caller: keeper.publicKey, vault, auction: auctionOf(vault) })
       .signers([keeper])
       .rpc();
+    // ── N2 regression: post-open redemptions shrink the bidder offering 1:1 ──
+    {
+      const aucPre = await program.account.auction.fetch(auctionOf(vault));
+      const payout = await redeemPar(1_000_000n);
+      const aucPost = await program.account.auction.fetch(auctionOf(vault));
+      assert.equal(
+        (BigInt(aucPre.offeredCollateral.toString()) - BigInt(aucPost.offeredCollateral.toString())).toString(),
+        payout.toString(),
+        "offered collateral must shrink exactly by the redemption payout"
+      );
+    }
+
     const fakeBidMint = await createMint(
       conn,
       admin,
@@ -2622,6 +2719,8 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
           auction: auctionOf(vault),
           collateralMint,
           kickerCollateralAta: kColl,
+          kickerPendingReturns: pendingOf(keeper.publicKey),
+          programCollateralPool: programCollateralVault,
           bidderCollateralAta: bidderCollAta,
           bondEscrow: bondOf(vault),
           globalState,
@@ -2643,6 +2742,8 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
         auction: auctionOf(vault),
         collateralMint,
         kickerCollateralAta: kColl,
+        kickerPendingReturns: pendingOf(keeper.publicKey),
+        programCollateralPool: programCollateralVault,
         bidderCollateralAta: bidderCollAta,
         bondEscrow: bondOf(vault),
         globalState,

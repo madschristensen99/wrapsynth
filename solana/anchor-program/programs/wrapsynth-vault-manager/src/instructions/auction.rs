@@ -103,6 +103,11 @@ pub fn kick(ctx: Context<Kick>) -> Result<()> {
         ),
         WrapSynthError::VaultHealthyEndogenous
     );
+    ensure_pending_returns(
+        &mut ctx.accounts.kicker_pending_returns,
+        ctx.accounts.kicker.key(),
+        ctx.bumps.kicker_pending_returns,
+    )?;
     start_kick(
         vault,
         &mut ctx.accounts.auction,
@@ -132,6 +137,11 @@ pub fn reauction(ctx: Context<Reauction>) -> Result<()> {
     );
     vault.reauction_used = true;
     vault.frozen = false;
+    ensure_pending_returns(
+        &mut ctx.accounts.kicker_pending_returns,
+        ctx.accounts.kicker.key(),
+        ctx.bumps.kicker_pending_returns,
+    )?;
     start_kick(
         vault,
         &mut ctx.accounts.auction,
@@ -415,15 +425,26 @@ pub fn bid(ctx: Context<Bid>) -> Result<()> {
     let global_debt_index = ctx.accounts.global_state.load()?.global_debt_index;
     let debt = get_actual_debt(vault.normalized_debt, global_debt_index);
     if debt == 0 {
-        cancel_kick_bond_to_lp(
+        // Debt hit zero before a bid concluded the auction — e.g. holders
+        // redeemed the vault down at par. That is a cure outcome, so the kicker
+        // is refunded through PendingReturns exactly like a grace cure (M5).
+        let refunded = cancel_kick_bond_to_lp(
             vault,
             auction,
             Some(&ctx.accounts.bond_escrow.to_account_info()),
             &ctx.accounts.collateral_mint.to_account_info(),
             &ctx.accounts.vault_collateral_escrow.to_account_info(),
             &ctx.accounts.collateral_token_program,
-            None,
+            Some(&mut ctx.accounts.kicker_pending_returns),
+            Some(&ctx.accounts.program_collateral_pool.to_account_info()),
         )?;
+        if refunded > 0 {
+            let global = &mut ctx.accounts.global_state.load_mut()?;
+            global.global_pending_collateral = global
+                .global_pending_collateral
+                .checked_add(refunded)
+                .ok_or(WrapSynthError::MathOverflow)?;
+        }
         return Ok(());
     }
 
@@ -553,15 +574,25 @@ pub fn resolve_kick(ctx: Context<ResolveKick>) -> Result<()> {
     }
     let global_debt_index = ctx.accounts.global_state.load()?.global_debt_index;
     if get_actual_debt(vault.normalized_debt, global_debt_index) == 0 {
-        cancel_kick_bond_to_lp(
+        // Zero-debt resolution is a cure outcome: refund the kicker through
+        // PendingReturns rather than forfeiting the bond to the vault (M5).
+        let refunded = cancel_kick_bond_to_lp(
             vault,
             auction,
             Some(&ctx.accounts.bond_escrow.to_account_info()),
             &ctx.accounts.collateral_mint.to_account_info(),
             &ctx.accounts.vault_collateral_escrow.to_account_info(),
             &ctx.accounts.collateral_token_program,
-            None,
+            Some(&mut ctx.accounts.kicker_pending_returns),
+            Some(&ctx.accounts.program_collateral_pool.to_account_info()),
         )?;
+        if refunded > 0 {
+            let global = &mut ctx.accounts.global_state.load_mut()?;
+            global.global_pending_collateral = global
+                .global_pending_collateral
+                .checked_add(refunded)
+                .ok_or(WrapSynthError::MathOverflow)?;
+        }
         return Ok(());
     }
 
@@ -578,6 +609,7 @@ pub fn resolve_kick(ctx: Context<ResolveKick>) -> Result<()> {
         &ctx.accounts.collateral_mint.to_account_info(),
         &ctx.accounts.vault_collateral_escrow.to_account_info(),
         &ctx.accounts.collateral_token_program,
+        None,
         None,
     )?;
     auction.active = false;
@@ -775,6 +807,10 @@ pub struct Kick<'info> {
     pub kicker_collateral_ata: Box<Account<'info, CollateralTokenAccount>>,
     #[account(init_if_needed, payer = kicker, seeds = [AUCTION_BOND_SEED, vault.key().as_ref()], bump, token::mint = collateral_mint, token::authority = auction, token::token_program = collateral_token_program)]
     pub bond_escrow: Box<Account<'info, CollateralTokenAccount>>,
+    /// Kicker's PendingReturns PDA, created at kick time so the grace-cure bond
+    /// refund (M5) is always payable — it can never be missing or closed.
+    #[account(init_if_needed, payer = kicker, space = PendingReturns::LEN, seeds = [PENDING_RETURNS_SEED, kicker.key().as_ref()], bump)]
+    pub kicker_pending_returns: Box<Account<'info, PendingReturns>>,
     #[account(seeds = [GLOBAL_STATE_SEED], bump)]
     pub global_state: AccountLoader<'info, GlobalState>,
 
@@ -798,6 +834,10 @@ pub struct Reauction<'info> {
     pub kicker_collateral_ata: Box<Account<'info, CollateralTokenAccount>>,
     #[account(init_if_needed, payer = kicker, seeds = [AUCTION_BOND_SEED, vault.key().as_ref()], bump, token::mint = collateral_mint, token::authority = auction, token::token_program = collateral_token_program)]
     pub bond_escrow: Box<Account<'info, CollateralTokenAccount>>,
+    /// Kicker's PendingReturns PDA, created at kick time so the grace-cure bond
+    /// refund (M5) is always payable — it can never be missing or closed.
+    #[account(init_if_needed, payer = kicker, space = PendingReturns::LEN, seeds = [PENDING_RETURNS_SEED, kicker.key().as_ref()], bump)]
+    pub kicker_pending_returns: Box<Account<'info, PendingReturns>>,
     #[account(seeds = [GLOBAL_STATE_SEED], bump)]
     pub global_state: AccountLoader<'info, GlobalState>,
     pub collateral_token_program: Program<'info, Token>,
@@ -857,6 +897,14 @@ pub struct Bid<'info> {
     pub kicker_collateral_ata: Box<Account<'info, CollateralTokenAccount>>,
     #[account(mut, constraint = bidder_collateral_ata.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount, constraint = bidder_collateral_ata.owner == bidder.key() @ WrapSynthError::Unauthorized)]
     pub bidder_collateral_ata: Box<Account<'info, CollateralTokenAccount>>,
+    /// Kicker's PendingReturns PDA — created at kick time, so always present.
+    /// Receives the bond refund when the kick cancels because debt hit zero
+    /// (e.g. holders redeemed the vault down at par): a cured or wrongful kick
+    /// must never cost the kicker (M5).
+    #[account(mut, seeds = [PENDING_RETURNS_SEED, auction.kicker.as_ref()], bump = kicker_pending_returns.bump)]
+    pub kicker_pending_returns: Box<Account<'info, PendingReturns>>,
+    #[account(mut, seeds = [PROGRAM_COLLATERAL_SEED], bump, constraint = program_collateral_pool.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount)]
+    pub program_collateral_pool: Box<Account<'info, CollateralTokenAccount>>,
     #[account(mut, seeds = [AUCTION_BOND_SEED, vault.key().as_ref()], bump, constraint = bond_escrow.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount, constraint = bond_escrow.owner == auction.key() @ WrapSynthError::InvalidCollateralAccount)]
     pub bond_escrow: Box<Account<'info, CollateralTokenAccount>>,
     #[account(mut, seeds = [GLOBAL_STATE_SEED], bump)]
@@ -887,7 +935,14 @@ pub struct ResolveKick<'info> {
     pub bond_escrow: Box<Account<'info, CollateralTokenAccount>>,
     #[account(mut, seeds = [VAULT_COLLATERAL_SEED, vault.key().as_ref()], bump, constraint = vault_collateral_escrow.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount, constraint = vault_collateral_escrow.owner == vault.key() @ WrapSynthError::InvalidCollateralAccount)]
     pub vault_collateral_escrow: Box<Account<'info, CollateralTokenAccount>>,
-    #[account(seeds = [GLOBAL_STATE_SEED], bump)]
+    /// Kicker's PendingReturns PDA — created at kick time, so always present.
+    /// Receives the bond refund when the kick cancels because debt hit zero
+    /// before the auction concluded (M5). The freeze path still forfeits.
+    #[account(mut, seeds = [PENDING_RETURNS_SEED, auction.kicker.as_ref()], bump = kicker_pending_returns.bump)]
+    pub kicker_pending_returns: Box<Account<'info, PendingReturns>>,
+    #[account(mut, seeds = [PROGRAM_COLLATERAL_SEED], bump, constraint = program_collateral_pool.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount)]
+    pub program_collateral_pool: Box<Account<'info, CollateralTokenAccount>>,
+    #[account(mut, seeds = [GLOBAL_STATE_SEED], bump)]
     pub global_state: AccountLoader<'info, GlobalState>,
     pub collateral_token_program: Program<'info, Token>,
 }

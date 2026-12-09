@@ -194,6 +194,7 @@ async function main() {
         auction,
         collateralMint,
         kickerCollateralAta: collAta(kicker.publicKey),
+        kickerPendingReturns: L.findPda([L.PENDING_RETURNS_SEED || Buffer.from('pending_returns'), kicker.publicKey.toBuffer()]),
         bondEscrow,
         globalState,
         marketPool,
@@ -240,7 +241,8 @@ async function main() {
   await tx(
     "grace_deposit_cancels_kick",
     program.methods.depositCollateral(new BN(recoveryDeposit.toString())).accounts({
-      kickerCollateralAta: null,
+      kickerPendingReturns: null,
+    programCollateralPool: null,
       lp: lp.publicKey,
       vault,
       globalState,

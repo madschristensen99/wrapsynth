@@ -319,7 +319,8 @@ async function ensureVaultSeeded(lp, depositAmount, isSeedVault) {
     await rpc(
       `deposit_collateral_${lp.publicKey.toBase58().slice(0, 4)}`,
       program.methods.depositCollateral(new BN(need.toString())).accounts({
-        kickerCollateralAta: null,
+        kickerPendingReturns: null,
+    programCollateralPool: null,
         lp: lp.publicKey,
         vault,
         globalState,

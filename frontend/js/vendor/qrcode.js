@@ -19,7 +19,6 @@ var __copyProps = (to, from, except, desc) => {
   }
   return to;
 };
-var __reExport = (target, mod, secondTarget) => (__copyProps(target, mod, "default"), secondTarget && __copyProps(secondTarget, mod, "default"));
 var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__getProtoOf(mod)) : {}, __copyProps(
   // If the importer is in node compatibility mode or this is not an ESM
   // file that has been converted to a CommonJS file using a Babel-
@@ -964,7 +963,7 @@ var require_mode = __commonJS({
       else if (Regex.testKanji(dataStr)) return exports.KANJI;
       else return exports.BYTE;
     };
-    exports.toString = function toString(mode) {
+    exports.toString = function toString2(mode) {
       if (mode && mode.id) return mode.id;
       throw new Error("Invalid mode");
     };
@@ -1826,7 +1825,7 @@ var require_qrcode = __commonJS({
         segments
       };
     }
-    exports.create = function create(data, options) {
+    exports.create = function create2(data, options) {
       if (typeof data === "undefined" || data === "") {
         throw new Error("No input text");
       }
@@ -2108,5 +2107,16 @@ var require_browser = __commonJS({
 });
 
 // vendor-src/qrcode.js
-var qrcode_exports = {};
-__reExport(qrcode_exports, __toESM(require_browser(), 1));
+var import_qrcode = __toESM(require_browser(), 1);
+var create = import_qrcode.default.create;
+var toCanvas = import_qrcode.default.toCanvas;
+var toDataURL = import_qrcode.default.toDataURL;
+var toString = import_qrcode.default.toString;
+var qrcode_default = import_qrcode.default;
+export {
+  create,
+  qrcode_default as default,
+  toCanvas,
+  toDataURL,
+  toString
+};

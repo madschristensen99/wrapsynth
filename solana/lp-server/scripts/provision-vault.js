@@ -68,7 +68,8 @@ if (free < targetRaw) {
     ? wsol.wrapSolInstructions(lp.publicKey, need, c.collateralMint, existing)
     : [];
   const tx = await c.program.methods.depositCollateral(new BN(need.toString())).accounts({
-    kickerCollateralAta: null,
+    kickerPendingReturns: null,
+    programCollateralPool: null,
     lp: lp.publicKey, vault: vaultPda, globalState: c.globalState,
     marketPool: c.marketPool,
     collateralMint: c.collateralMint,

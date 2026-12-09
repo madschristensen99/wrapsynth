@@ -5,14 +5,14 @@ use anchor_spl::token_interface::{Mint, TokenAccount};
 
 use crate::constants::*;
 use crate::errors::WrapSynthError;
-use crate::instructions::vault_management::slash_to_pool;
+use crate::instructions::vault_management::{slash_to_pool, transfer_collateral_signed, vault_key_for};
 use crate::state::events::{
     emit_burn_lifecycle, BURN_EVENT_ABANDONED, BURN_EVENT_CANCELLED, BURN_EVENT_COMMITTED,
     BURN_EVENT_COMPLETED, BURN_EVENT_FORCE_SETTLED, BURN_EVENT_PROPOSAL_DECLINED,
     BURN_EVENT_PROPOSED, BURN_EVENT_REQUESTED, BURN_EVENT_SECRET_REVEALED, BURN_EVENT_SLASHED,
 };
 use crate::state::{
-    ensure_pending_returns, BurnRequest, BurnStatus, GlobalState, PendingReturns, Vault,
+    ensure_pending_returns, Auction, BurnRequest, BurnStatus, GlobalState, PendingReturns, Vault,
 };
 use crate::utils::{
     market::coverage_threshold,
@@ -102,10 +102,12 @@ fn _request_burn(
         vault.burn_reward_bps >= min_burn_reward_bps,
         WrapSynthError::SlippageExceeded
     );
-    // Burns are the holder's emergency exit. They remain available while a kick
-    // or freeze is in progress; their par-sized lock is excluded from auction
-    // proceeds and force-settlement can still pay the holder at the request-time
-    // threshold even if the LP never engages.
+    // N1: the interactive burn flow is closed while a liquidation is in progress
+    // or frozen — in-flight burns must be a finite set the keeper can clear so the
+    // auction can open. Holders of kicked/frozen vaults exit through `redeem_par`,
+    // an atomic same-transaction par redemption that leaves nothing in flight.
+    require!(!vault.kick_active, WrapSynthError::KickActive);
+    require!(!vault.frozen, WrapSynthError::VaultFrozen);
     ensure_pending_returns(
         &mut ctx.accounts.user_pending_returns,
         ctx.accounts.user.key(),
@@ -261,6 +263,116 @@ fn _request_burn(
         "Burn requested: {:?} for {} wsXMR",
         request_id,
         wsxmr_amount
+    );
+    Ok(())
+}
+
+// ─── redeem_par (atomic liquidation redemption, N1/N2) ───────────────────────
+
+/// Atomic par redemption for holders of a kicked or frozen vault. Unlike the
+/// interactive burn flow this leaves nothing in flight: the wsXMR burn, the par
+/// collateral payout and the debt reduction all happen in one transaction, so
+/// redemptions can never block open_auction/resolve_kick/backstop (N1). When the
+/// auction has already opened, the payout shrinks `offered_collateral` by the
+/// same amount so collateral is never promised to both a redeemer and a bidder
+/// (N2). Redemptions are first-come-first-served against the vault's free
+/// collateral; in-flight burn locks remain senior.
+pub fn redeem_par(ctx: Context<RedeemPar>, wsxmr_amount: u64) -> Result<()> {
+    require!(wsxmr_amount > 0, WrapSynthError::ZeroAmount);
+    let vault_account_info = ctx.accounts.vault.to_account_info();
+    let vault = &mut ctx.accounts.vault;
+    require!(vault.active, WrapSynthError::VaultNotActive);
+    require!(
+        vault.kick_active || vault.frozen,
+        WrapSynthError::InvalidStatus
+    );
+
+    let global_debt_index = ctx.accounts.global_state.load()?.global_debt_index;
+    let actual_debt = get_actual_debt(vault.normalized_debt, global_debt_index);
+    require!(actual_debt > 0, WrapSynthError::InsufficientDebt);
+    require!(
+        wsxmr_amount <= actual_debt,
+        WrapSynthError::BurnExceedsVaultDebt
+    );
+
+    let threshold = coverage_threshold(&mut ctx.accounts.market_pool, vault)?;
+    require!(
+        threshold >= MIN_THRESHOLD_COLLATERAL,
+        WrapSynthError::BelowMinThreshold
+    );
+
+    let payout = par_lamports(wsxmr_amount, threshold);
+    let free = free_collateral(vault);
+    require!(free >= payout, WrapSynthError::InsufficientCollateral);
+
+    // N2: once the auction has opened, every redemption shrinks the bidder
+    // offering 1:1. The bid instruction always settles against the CURRENT
+    // offered collateral and CURRENT debt, so neither side is ever over-promised.
+    if vault.kick_active {
+        // The auction account is mandatory while a kick is live: omitting it
+        // would let redemptions draw on collateral already offered to bidders.
+        require!(ctx.accounts.auction.is_some(), WrapSynthError::InvalidValue);
+        let auction = ctx.accounts.auction.as_mut().unwrap();
+        require!(auction.active, WrapSynthError::NoActiveKick);
+        require!(
+            auction.vault == vault_key_for(vault),
+            WrapSynthError::InvalidValue
+        );
+        if auction.auction_opened {
+            auction.offered_collateral = auction.offered_collateral.saturating_sub(payout);
+        }
+    }
+
+    // Burn the holder's wsXMR.
+    burn_tokens(
+        CpiContext::new(
+            ctx.accounts.token_program.to_account_info(),
+            BurnCpi {
+                mint: ctx.accounts.wsxmr_mint.to_account_info(),
+                from: ctx.accounts.user_wsxmr_ata.to_account_info(),
+                authority: ctx.accounts.user.to_account_info(),
+            },
+        ),
+        wsxmr_amount,
+    )?;
+
+    // Reduce debt immediately — there is no pending state to reconcile later.
+    let normalized_burn = normalize_debt(wsxmr_amount, global_debt_index).min(vault.normalized_debt);
+    vault.normalized_debt = vault.normalized_debt.saturating_sub(normalized_burn);
+    {
+        let global = &mut ctx.accounts.global_state.load_mut()?;
+        global.global_total_debt = global
+            .global_total_debt
+            .saturating_sub(get_actual_debt(normalized_burn, global_debt_index));
+    }
+
+    // Pay par collateral directly to the redeemer.
+    vault.collateral_amount = vault
+        .collateral_amount
+        .checked_sub(payout)
+        .ok_or(WrapSynthError::InsufficientCollateral)?;
+    let seeds: &[&[u8]] = &[VAULT_SEED, vault.lp_address.as_ref(), &[vault.bump]];
+    transfer_collateral_signed(
+        &ctx.accounts.collateral_token_program,
+        &ctx.accounts.vault_collateral_escrow.to_account_info(),
+        &ctx.accounts.collateral_mint.to_account_info(),
+        &ctx.accounts.user_collateral_ata.to_account_info(),
+        &vault_account_info,
+        seeds,
+        payout,
+        COLLATERAL_TOKEN_DECIMALS,
+    )?;
+
+    // A full redemption of a frozen vault's debt unfreezes it, mirroring repay_debt.
+    if vault.frozen && vault.normalized_debt == 0 {
+        vault.frozen = false;
+    }
+
+    msg!(
+        "Par redemption on vault {}: {} wsXMR burned, {} collateral paid",
+        vault.lp_address,
+        wsxmr_amount,
+        payout
     );
     Ok(())
 }
@@ -1061,6 +1173,66 @@ pub struct RequestBurn<'info> {
 
     pub token_program: Program<'info, Token2022>,
     pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct RedeemPar<'info> {
+    #[account(mut)]
+    pub user: Signer<'info>,
+
+    #[account(
+        mut,
+        seeds = [VAULT_SEED, vault.lp_address.as_ref()],
+        bump = vault.bump,
+        constraint = vault.active @ WrapSynthError::VaultNotActive,
+    )]
+    pub vault: Box<Account<'info, Vault>>,
+
+    #[account(mut, seeds = [GLOBAL_STATE_SEED], bump)]
+    pub global_state: AccountLoader<'info, GlobalState>,
+
+    #[account(mut, seeds = [MARKET_POOL_SEED], bump = market_pool.bump)]
+    pub market_pool: Box<Account<'info, crate::state::MarketPool>>,
+
+    /// Auction PDA — required whenever the vault has an active kick so the
+    /// offering can be shrunk 1:1 with every post-open redemption (N2).
+    #[account(mut, seeds = [AUCTION_SEED, vault.key().as_ref()], bump = auction.bump)]
+    pub auction: Option<Box<Account<'info, Auction>>>,
+
+    #[account(
+        mut,
+        constraint = wsxmr_mint.key() == global_state.load()?.wsxmr_mint @ WrapSynthError::InvalidWsxmrAccount,
+    )]
+    pub wsxmr_mint: Box<InterfaceAccount<'info, Mint>>,
+
+    #[account(
+        mut,
+        constraint = user_wsxmr_ata.mint == wsxmr_mint.key() @ WrapSynthError::InvalidWsxmrAccount,
+        constraint = user_wsxmr_ata.owner == user.key() @ WrapSynthError::Unauthorized,
+    )]
+    pub user_wsxmr_ata: Box<InterfaceAccount<'info, TokenAccount>>,
+
+    #[account(constraint = collateral_mint.key() == global_state.load()?.collateral_mint @ WrapSynthError::InvalidCollateralAccount)]
+    pub collateral_mint: Box<Account<'info, CollateralMint>>,
+
+    #[account(
+        mut,
+        seeds = [VAULT_COLLATERAL_SEED, vault.key().as_ref()],
+        bump,
+        constraint = vault_collateral_escrow.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount,
+        constraint = vault_collateral_escrow.owner == vault.key() @ WrapSynthError::InvalidCollateralAccount,
+    )]
+    pub vault_collateral_escrow: Box<Account<'info, CollateralTokenAccount>>,
+
+    #[account(
+        mut,
+        constraint = user_collateral_ata.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount,
+        constraint = user_collateral_ata.owner == user.key() @ WrapSynthError::Unauthorized,
+    )]
+    pub user_collateral_ata: Box<Account<'info, CollateralTokenAccount>>,
+
+    pub collateral_token_program: Program<'info, Token>,
+    pub token_program: Program<'info, Token2022>,
 }
 
 #[derive(Accounts)]

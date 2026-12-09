@@ -7,7 +7,7 @@ use anchor_spl::token_interface::{Mint, TokenAccount};
 
 use crate::constants::*;
 use crate::errors::WrapSynthError;
-use crate::state::{Auction, GlobalState, KickPhase, Vault};
+use crate::state::{Auction, GlobalState, KickPhase, PendingReturns, Vault};
 use crate::utils::market::coverage_threshold;
 use crate::utils::math::{
     deployed_collateral_backing, free_collateral, get_actual_debt, required_collateral,
@@ -176,15 +176,36 @@ pub fn deposit_collateral(ctx: Context<DepositCollateral>, amount: u64) -> Resul
                 if total_backing_with_market(&ctx.accounts.market_pool, vault)
                     >= required_collateral(obligations, threshold)
                 {
-                    cancel_kick_bond_to_lp(
+                    // M5: the refund accounts are mandatory — the LP cannot cure
+                    // while starving the kicker's bond refund.
+                    require!(
+                        ctx.accounts.kicker_pending_returns.is_some()
+                            && ctx.accounts.program_collateral_pool.is_some(),
+                        WrapSynthError::InvalidValue
+                    );
+                    let refunded = cancel_kick_bond_to_lp(
                         vault,
                         auction,
                         ctx.accounts.bond_escrow.as_ref(),
                         &ctx.accounts.collateral_mint.to_account_info(),
                         &ctx.accounts.vault_collateral_escrow.to_account_info(),
                         &ctx.accounts.collateral_token_program,
-                        ctx.accounts.kicker_collateral_ata.as_ref(),
+                        ctx.accounts
+                            .kicker_pending_returns
+                            .as_mut()
+                            .map(|b| &mut **b),
+                        ctx.accounts
+                            .program_collateral_pool
+                            .as_ref()
+                            .map(|b| b.as_ref()),
                     )?;
+                    if refunded > 0 {
+                        let global = &mut ctx.accounts.global_state.load_mut()?;
+                        global.global_pending_collateral = global
+                            .global_pending_collateral
+                            .checked_add(refunded)
+                            .ok_or(WrapSynthError::MathOverflow)?;
+                    }
                 }
             }
         }
@@ -206,48 +227,47 @@ pub fn cancel_kick_bond_to_lp<'info>(
     collateral_mint: &AccountInfo<'info>,
     vault_collateral_escrow: &AccountInfo<'info>,
     collateral_token_program: &Program<'info, Token>,
-    kicker_collateral_ata: Option<&AccountInfo<'info>>,
-) -> Result<()> {
+    kicker_pending_returns: Option<&mut Account<'info, PendingReturns>>,
+    program_collateral_pool: Option<&AccountInfo<'info>>,
+) -> Result<u64> {
     let bond_escrow = bond_escrow.ok_or(WrapSynthError::InvalidValue)?;
     let bond = auction.bond;
+    let mut refunded = 0u64;
     if bond > 0 {
         let vault_key = auction.vault;
         let seeds: &[&[u8]] = &[AUCTION_SEED, vault_key.as_ref(), &[auction.bump]];
         // M5: a kick can only open against a vault that objectively fails
         // coverage, so a cure during grace means the kicker did exactly what the
-        // system exists to incentivize. When the caller supplies the kicker's
-        // collateral ATA the bond is refunded instead of forfeited — correct
-        // kicks must not lose money, or liquidation degenerates to owner-keeper
-        // only. The freeze path passes None and still forfeits the bond to the
-        // vault as a griefing cost.
-        let refund = if let Some(kicker_ata) = kicker_collateral_ata {
-            let data = kicker_ata.try_borrow_data()?;
-            require!(data.len() >= 165, WrapSynthError::InvalidCollateralAccount);
-            require!(
-                kicker_ata.owner == &anchor_spl::token::ID,
-                WrapSynthError::InvalidCollateralAccount
+        // system exists to incentivize. The bond refund is UNCONDITIONAL on cure
+        // paths: callers must supply the kicker's PendingReturns PDA (created at
+        // kick time) and the program collateral pool, so the LP cannot keep the
+        // bond by omitting an account — omitting it fails the cure transaction.
+        // The refund is credited into the pending-returns system rather than a
+        // plain token transfer so it cannot be blocked by a closed kicker ATA.
+        // Freeze/forfeit paths pass None and still send the bond to the vault.
+        if let (Some(pr), Some(pool)) = (kicker_pending_returns, program_collateral_pool) {
+            let (expected_pda, expected_bump) = Pubkey::find_program_address(
+                &[PENDING_RETURNS_SEED, auction.kicker.as_ref()],
+                &crate::ID,
             );
-            let ata_mint = Pubkey::try_from(&data[0..32]).map_err(|_| WrapSynthError::InvalidCollateralAccount)?;
-            let ata_owner = Pubkey::try_from(&data[32..64]).map_err(|_| WrapSynthError::InvalidCollateralAccount)?;
-            require!(
-                ata_mint == collateral_mint.key() && ata_owner == auction.kicker,
-                WrapSynthError::InvalidCollateralAccount
-            );
-            true
-        } else {
-            false
-        };
-        if refund {
+            require!(pr.key() == expected_pda, WrapSynthError::InvalidValue);
+            require!(pr.owner == auction.kicker, WrapSynthError::Unauthorized);
+            require!(pr.bump == expected_bump, WrapSynthError::InvalidValue);
             transfer_collateral_signed(
                 collateral_token_program,
                 bond_escrow,
                 collateral_mint,
-                kicker_collateral_ata.unwrap(),
+                pool,
                 &auction.to_account_info(),
                 seeds,
                 bond,
                 COLLATERAL_TOKEN_DECIMALS,
             )?;
+            pr.collateral_amount = pr
+                .collateral_amount
+                .checked_add(bond)
+                .ok_or(WrapSynthError::MathOverflow)?;
+            refunded = bond;
         } else {
             transfer_collateral_signed(
                 collateral_token_program,
@@ -274,10 +294,11 @@ pub fn cancel_kick_bond_to_lp<'info>(
     vault.last_kick_resolved = Clock::get()?.unix_timestamp;
     vault.kick_active = false;
     msg!(
-        "Kick cancelled by LP action (bond -> LP): {}",
+        "Kick cancelled by LP action (bond refund {}): {}",
+        refunded,
         vault.lp_address
     );
-    Ok(())
+    Ok(refunded)
 }
 
 /// Current kick phase from wall-clock.
@@ -436,8 +457,15 @@ pub fn repay_debt(ctx: Context<RepayDebt>, wsxmr_amount: u64) -> Result<()> {
         if total_backing_with_market(&ctx.accounts.market_pool, vault)
             >= required_collateral(obligations, threshold)
         {
+            // M5: the refund accounts are mandatory — the LP cannot cure
+            // while starving the kicker's bond refund.
+            require!(
+                ctx.accounts.kicker_pending_returns.is_some()
+                    && ctx.accounts.program_collateral_pool.is_some(),
+                WrapSynthError::InvalidValue
+            );
             let auction = ctx.accounts.auction.as_mut().unwrap();
-            cancel_kick_bond_to_lp(
+            let refunded = cancel_kick_bond_to_lp(
                 vault,
                 auction,
                 ctx.accounts.bond_escrow.as_ref(),
@@ -452,8 +480,18 @@ pub fn repay_debt(ctx: Context<RepayDebt>, wsxmr_amount: u64) -> Result<()> {
                     .unwrap()
                     .to_account_info(),
                 &ctx.accounts.collateral_token_program.as_ref().unwrap(),
-                ctx.accounts.kicker_collateral_ata.as_ref(),
+                ctx.accounts
+                    .kicker_pending_returns
+                    .as_mut()
+                    .map(|b| &mut **b),
+                ctx.accounts.program_collateral_pool.as_ref(),
             )?;
+            if refunded > 0 {
+                global.global_pending_collateral = global
+                    .global_pending_collateral
+                    .checked_add(refunded)
+                    .ok_or(WrapSynthError::MathOverflow)?;
+            }
         }
     }
 
@@ -638,7 +676,7 @@ pub struct DepositCollateral<'info> {
     pub lp: Signer<'info>,
     #[account(mut, seeds = [VAULT_SEED, lp.key().as_ref()], bump = vault.bump, constraint = vault.lp_address == lp.key() @ WrapSynthError::Unauthorized)]
     pub vault: Box<Account<'info, Vault>>,
-    #[account(seeds = [GLOBAL_STATE_SEED], bump)]
+    #[account(mut, seeds = [GLOBAL_STATE_SEED], bump)]
     pub global_state: AccountLoader<'info, GlobalState>,
 
     #[account(mut, seeds = [MARKET_POOL_SEED], bump = market_pool.bump)]
@@ -654,10 +692,13 @@ pub struct DepositCollateral<'info> {
     /// CHECK: optional auction bond token account — validated by seeds and by token constraints when passed
     #[account(mut, seeds = [AUCTION_BOND_SEED, vault.key().as_ref()], bump)]
     pub bond_escrow: Option<AccountInfo<'info>>,
-    /// CHECK: optional kicker collateral ATA — owner/mint validated in-handler;
-    /// when passed on a grace cure the bond is refunded to the kicker (M5).
+    /// Kicker's PendingReturns PDA — mandatory on a grace cure (M5): the bond
+    /// refund is unconditional and cannot be starved by omitting the account.
     #[account(mut)]
-    pub kicker_collateral_ata: Option<AccountInfo<'info>>,
+    pub kicker_pending_returns: Option<Box<Account<'info, PendingReturns>>>,
+    /// CHECK: program collateral pool backing pending-returns credits — seeds-validated
+    #[account(mut, seeds = [PROGRAM_COLLATERAL_SEED], bump)]
+    pub program_collateral_pool: Option<AccountInfo<'info>>,
     pub collateral_token_program: Program<'info, Token>,
 }
 
@@ -701,10 +742,13 @@ pub struct RepayDebt<'info> {
     /// CHECK: optional bond token escrow validated by seeds when passed
     #[account(mut, seeds = [AUCTION_BOND_SEED, vault.key().as_ref()], bump)]
     pub bond_escrow: Option<AccountInfo<'info>>,
-    /// CHECK: optional kicker collateral ATA — owner/mint validated in-handler;
-    /// when passed on a grace cure the bond is refunded to the kicker (M5).
+    /// Kicker's PendingReturns PDA — mandatory on a grace cure (M5): the bond
+    /// refund is unconditional and cannot be starved by omitting the account.
     #[account(mut)]
-    pub kicker_collateral_ata: Option<AccountInfo<'info>>,
+    pub kicker_pending_returns: Option<Box<Account<'info, PendingReturns>>>,
+    /// CHECK: program collateral pool backing pending-returns credits — seeds-validated
+    #[account(mut, seeds = [PROGRAM_COLLATERAL_SEED], bump)]
+    pub program_collateral_pool: Option<AccountInfo<'info>>,
     /// CHECK: optional vault collateral token account validated by seeds when passed
     #[account(mut, seeds = [VAULT_COLLATERAL_SEED, vault.key().as_ref()], bump)]
     pub vault_collateral_escrow: Option<AccountInfo<'info>>,

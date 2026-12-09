@@ -86,6 +86,7 @@ const vaultEscrowOf = (v) => L.findPda([L.VAULT_COLLATERAL_SEED, v.toBuffer()]);
 const pendingOf = (o) => L.findPda([L.PENDING_RETURNS_SEED, o.toBuffer()]);
 const auctionOf = (v) => L.findPda([L.AUCTION_SEED, v.toBuffer()]);
 const bondEscrowOf = (v) => L.findPda([L.AUCTION_BOND_SEED, v.toBuffer()]);
+const pendingReturnsPdaOf = (owner) => L.findPda([Buffer.from("pending_returns"), owner.toBuffer()]);
 const send = L.sendAndConfirm;
 const le64 = (v) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(v); return b; };
 
@@ -185,7 +186,8 @@ async function phaseSetup() {
   const v0 = await program.account.vault.fetch(vault);
   if (BigInt(v0.collateralAmount.toString()) < 20n * COLLATERAL_UNIT) {
     await rpc("deposit_collateral", program.methods.depositCollateral(new BN((20n * COLLATERAL_UNIT).toString())).accounts({
-      kickerCollateralAta: null,
+      kickerPendingReturns: null,
+    programCollateralPool: null,
       lp: lp.publicKey, vault, globalState, marketPool, collateralMint,
       lpCollateralAta: collAta(lp.publicKey), vaultCollateralEscrow: vaultEscrowOf(vault),
       auction: null, bondEscrow: null, collateralTokenProgram: TOKEN_PROGRAM_ID,
@@ -343,7 +345,9 @@ async function phaseHold() {
   }
     await rpc("kick", program.methods.kick().accounts({
       kicker: admin.publicKey, vault, auction: auctionOf(vault), collateralMint,
-      kickerCollateralAta: collAta(admin.publicKey), bondEscrow: bondEscrowOf(vault),
+      kickerCollateralAta: collAta(admin.publicKey),
+      kickerPendingReturns: pendingReturnsPdaOf(admin.publicKey),
+      bondEscrow: bondEscrowOf(vault),
       globalState, marketPool, collateralTokenProgram: TOKEN_PROGRAM_ID,
       systemProgram: SystemProgram.programId,
     }), []);
@@ -392,6 +396,7 @@ async function phaseBid() {
   await rpc("bid", program.methods.bid().accounts({
     bidder: admin.publicKey, vault, auction: auctionOf(vault), collateralMint,
     kickerCollateralAta: collAta(admin.publicKey), bidderCollateralAta: collAta(admin.publicKey),
+    kickerPendingReturns: pendingOf(admin.publicKey), programCollateralPool: programCollateralVault,
     bondEscrow: bondEscrowOf(vault), globalState, wsxmrMint,
     bidderWsxmrAta: wsAta(admin.publicKey), vaultCollateralEscrow: vaultEscrowOf(vault),
     collateralTokenProgram: TOKEN_PROGRAM_ID, tokenProgram: TOKEN_2022_PROGRAM_ID,

@@ -478,7 +478,8 @@ async function main() {
       program.methods
         .depositCollateral(new BN((15n * COLLATERAL_UNIT).toString()))
         .accounts({
-          kickerCollateralAta: null,
+          kickerPendingReturns: null,
+    programCollateralPool: null,
           lp: lp.publicKey,
           vault,
           globalState,
@@ -499,7 +500,8 @@ async function main() {
     program.methods
       .depositCollateral(new BN(1))
       .accounts({
-        kickerCollateralAta: null,
+        kickerPendingReturns: null,
+    programCollateralPool: null,
         lp: user.publicKey,
         vault,
         globalState,
@@ -588,7 +590,8 @@ async function main() {
     await rpc(
       "deposit_colp_smoke_collateral",
       program.methods.depositCollateral(new BN(deposit.toString())).accounts({
-        kickerCollateralAta: null,
+        kickerPendingReturns: null,
+    programCollateralPool: null,
         lp: coLpLp.publicKey,
         vault: coLpVault,
         globalState,
@@ -1256,7 +1259,8 @@ async function main() {
     await rpcCu(
       "repay_debt_cleanup",
       program.methods.repayDebt(new BN(repayAmount.toString())).accounts({
-        kickerCollateralAta: null,
+        kickerPendingReturns: null,
+    programCollateralPool: null,
         lp: lp.publicKey,
         vault,
         globalState,

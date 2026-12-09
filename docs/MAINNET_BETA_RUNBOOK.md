@@ -125,7 +125,11 @@ are always exactly the user-credited amounts.
   or hot+cold split + a third trusted party or institution. Decision needed
   before deployment since transfer happens same-day.
 - Document upgrade policy: no upgrade without 48h public notice unless active
-  exploit; users can exit within notice window (burn is always available).
+  exploit; users can exit within notice window. Holder exit is always
+  available: healthy vaults use the interactive burn flow, while kicked or
+  frozen vaults use atomic `redeem_par` — a single transaction that burns
+  wsXMR, pays par collateral and reduces debt with nothing left in flight
+  (N1/N2).
 - `reconcile_global_debt` accepts any subset of vaults and can therefore LOWER
   global_total_debt, loosening the bootstrap caps. It must only ever be called
   with the complete current vault set; the multisig policy is to treat partial
@@ -147,11 +151,12 @@ are always exactly the user-credited amounts.
 
 The ratio criterion is AUTOMATED, not manual (M1): run
 `node scripts/killSwitch.js --loop 300` alongside the other keepers. It reads
-the protocol market's spot price each interval and submits `set_mint_paused`
-when spot crosses `KILL_SWITCH_SPOT_RAW` (default 10 SOL per wsXMR, inside the
-compiled 12 SOL floor). While the beta pool is thinly arbitraged the on-chain
-spot can lag the external XMR/SOL ratio, so the manual criteria below still
-apply as a backstop. Note the payer must be `GlobalState.authority` — once
+the EXTERNAL XMR/SOL market reference (Kraken/Yahoo/CoinGecko failover — the
+same sources as the peg keeper) each interval and submits `set_mint_paused`
+when the ratio crosses `KILL_SWITCH_SPOT_RAW` (default 10 SOL per wsXMR,
+inside the compiled 12 SOL floor). The protocol pool's own spot is logged for
+comparison and only used as a fallback when every external source is
+unreachable, since the pool is the price most likely to lag in a depeg. Note the payer must be `GlobalState.authority` — once
 authority moves to the Squads multisig, keep the kill-switch key as authority
 until a multisig pause pipeline is rehearsed, because a pause that depends on
 multisig latency is not a kill switch.
