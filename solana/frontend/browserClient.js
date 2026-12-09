@@ -91,6 +91,15 @@ function makeFailoverFetch(endpoints) {
 }
 
 export { pdas, accounts, secrets, events, conn_, wsol };
+export {
+  accruePoolLocal,
+  sampleWindowTwap,
+  deployedBackingTwap,
+  minWindowPrice,
+  collateralLegValueAtPrice,
+  bigintSqrt,
+  spotPriceRaw as spotPriceShared,
+} from '../client/marketMath.js';
 export const cfg = {
   raw: cfgJson,
   rpc: browserRpc,

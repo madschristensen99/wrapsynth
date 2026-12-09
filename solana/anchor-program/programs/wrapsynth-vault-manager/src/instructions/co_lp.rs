@@ -386,6 +386,23 @@ fn require_post_colp_health(
     Ok(())
 }
 
+/// Coverage deficit: required collateral minus backing, floored at zero.
+/// Used by unwind so positions can close whenever the unwind does not make an
+/// existing shortfall worse — an absolute health requirement would brick unwinds
+/// (and trap user capital) precisely in the undercollateralized vaults where
+/// collateral recall is most needed.
+fn coverage_shortfall(pool: &mut MarketPool, vault: &Vault, global_debt_index: u64) -> Result<u64> {
+    let threshold = coverage_threshold(pool, vault)?;
+    require!(
+        threshold >= MIN_THRESHOLD_COLLATERAL,
+        WrapSynthError::BelowMinThreshold
+    );
+    let obligations = get_actual_debt(vault.normalized_debt, global_debt_index)
+        .saturating_add(vault.pending_debt);
+    let required = required_collateral(obligations, threshold);
+    Ok(required.saturating_sub(total_backing_with_market(pool, vault)))
+}
+
 // ─── user_open_co_lp (LP direct/self open) ───────────────────────────────────
 /// Direct opens are LP-only, matching the EVM reference. Third-party users use
 /// request_co_lp so capital is escrowed on-chain and the LP fulfills from events.
@@ -772,6 +789,12 @@ pub fn unwind_co_lp(ctx: Context<UnwindCoLP>) -> Result<()> {
     let market_bump = ctx.accounts.market_pool.bump;
     let pool = &mut ctx.accounts.market_pool;
     accrue_market(pool)?;
+    let global_debt_index = ctx.accounts.global_state.load()?.global_debt_index;
+    // Snapshot the coverage deficit BEFORE any position/share/vault mutation.
+    // The post-unwind deficit may not exceed this value (R1): unwinds that
+    // improve or preserve coverage are always allowed, even in vaults already
+    // undercollateralized, so neither the LP nor users can be trapped.
+    let pre_unwind_shortfall = coverage_shortfall(pool, vault, global_debt_index)?;
     require!(
         pool.total_shares >= pos.liquidity,
         WrapSynthError::InvalidValue
@@ -933,12 +956,17 @@ pub fn unwind_co_lp(ctx: Context<UnwindCoLP>) -> Result<()> {
         .checked_add(vault_collateral_total)
         .ok_or(WrapSynthError::MathOverflow)?;
 
-    // Outside liquidation, an unwind must not be used as a back-door collateral
-    // withdrawal that leaves the vault undercovered. During a kick the
-    // permissionless liquidation path is allowed to proceed even into bad debt.
+    // Outside liquidation, an unwind must not deepen the vault's coverage
+    // deficit — but it never has to repair one either. A fully covered vault
+    // (deficit 0) still cannot unwind into deficit, while a short vault can
+    // always recall collateral as long as coverage does not get worse. During
+    // a kick the permissionless liquidation path proceeds regardless.
     if !vault.kick_active {
-        let global_debt_index = ctx.accounts.global_state.load()?.global_debt_index;
-        require_post_colp_health(pool, vault, global_debt_index)?;
+        let post_unwind_shortfall = coverage_shortfall(pool, vault, global_debt_index)?;
+        require!(
+            post_unwind_shortfall <= pre_unwind_shortfall,
+            WrapSynthError::InsufficientCollateral
+        );
     }
 
     pos.active = false;

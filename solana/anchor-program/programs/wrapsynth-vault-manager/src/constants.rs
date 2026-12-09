@@ -61,7 +61,13 @@ pub const KICK_SANE_BPS: u64 = 8_000;
 pub const LP_CLAIM_WINDOW: i64 = 20;
 #[cfg(not(feature = "test-lifecycle"))]
 pub const LP_CLAIM_WINDOW: i64 = 1_800;
+#[cfg(feature = "test-lifecycle")]
+pub const MINT_READY_EXTENSION: i64 = 90;
+#[cfg(not(feature = "test-lifecycle"))]
 pub const MINT_READY_EXTENSION: i64 = 7_200;
+#[cfg(feature = "test-lifecycle")]
+pub const BURN_COMMIT_TIMEOUT: i64 = 120;
+#[cfg(not(feature = "test-lifecycle"))]
 pub const BURN_COMMIT_TIMEOUT: i64 = 7_200;
 #[cfg(feature = "test-lifecycle")]
 pub const BURN_FINALIZE_GRACE: i64 = 10;
@@ -102,7 +108,14 @@ pub const ENDOGENOUS_LIQUIDATION_RATIO: u64 = 120;
 pub const MIN_TWAP_WINDOW_SECONDS: u32 = 15;
 pub const MAX_TWAP_WINDOW_SECONDS: u32 = 7 * 86_400;
 pub const COLP_VAULT_SHARE_CAP_BPS: u64 = 9_000; // one vault ≤90% of activation floor; activation still requires ≥5% external credit
-pub const MIN_IDLE_REDEMPTION_BPS: u64 = 2_000; // 20% backing stays idle when co-LP is open
+// 40% of required backing must stay idle while co-LP is open. This floor is the
+// worst-case CONCURRENT redemption guarantee: burn locks are sized at 1.3x par
+// and only idle collateral can back them, so a vault sitting exactly at the floor
+// can still service burns for ~30% of its debt at once (40/1.3). The alternative
+// — letting a burn force a co-LP unwind — was rejected for beta because positions
+// are user-shared and forced unwinds are a much larger design change; instead the
+// floor was raised from 20% (audit R3), accepting reduced LP capital efficiency.
+pub const MIN_IDLE_REDEMPTION_BPS: u64 = 4_000;
 pub const DEPLOYED_COLP_COLLATERAL_HAIRCUT_BPS: u64 = 7_000; // conservative beta haircut: count deployed collateral at 70%
 pub const ORACLE_MIN_EXTERNAL_CREDIT_BPS: u64 = 500; // oracle inactive below 5% risk-weighted external liquidity credit
 pub const USER_COLP_ORACLE_CREDIT_BPS: u64 = 5_000; // user co-LP wsXMR leg receives 50% external credit

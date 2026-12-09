@@ -223,7 +223,7 @@ The strategy is parallel collateral experiments across chains — deploy everywh
 | Base | Native USDC | Issuer-controlled USD stablecoin | 🔄 Redeploying (endogenous CDP) |
 | Robinhood Chain | SPY (Robinhood tokenized S&P 500) | Tokenized equity | 🧰 Contract/test tooling present; frontend/ops activation pending |
 | Ethereum | DAI (MakerDAO USD stablecoin) | Stablecoin | ✅ Fork tests passing; deployment pending |
-| Solana | USDC-compatible 6-decimal SPL collateral (devnet substitute now; mainnet USDC planned in the beta runbook) | Issuer-controlled USD stablecoin | 🧪 Experimental devnet only — hidden in the production UI |
+| Solana | Wrapped SOL (9-decimal WSOL) | Native asset wrapper | 🧪 Experimental devnet only — hidden in the production UI |
 | HyperEVM | sUSDe (HyperLend) | Yield-bearing stablecoin | ⛔ Deprecated — removed from repo |
 | Gnosis | sDAI | Yield-bearing stablecoin | ⛔ Beta (superseded) |
 

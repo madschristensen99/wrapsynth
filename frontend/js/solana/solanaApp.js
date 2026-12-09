@@ -16,6 +16,7 @@ import {
     cfg, conn, program, attachWallet, walletTx, sendWalletTransaction, confirm, fetchRetry,
     vaultPda, pendingReturns, collateralAccounts, nextNonce,
     listVaults, pdas, accounts, secrets, wsol,
+    accruePoolLocal, sampleWindowTwap, deployedBackingTwap,
 } from './sdk.js?v=12';
 import { computeDepositAddress, computeBurnAddress } from '../moneroCrypto.js?v=3.74';
 import {
@@ -71,8 +72,8 @@ const escapeHtml = (s) => String(s ?? '').replace(/[&<>'"]/g, (c) => ({ '&': '&a
 // The mint's mutually-exclusive key bond is 110% of its par collateral. Other
 // debt must remain covered after subtracting that bond from risk-adjusted
 // backing; the physical bond itself must fit in idle collateral. Deployed co-LP
-// collateral is valued as the current collateral principal leg net of unclaimed
-// fees, capped at deployed face and haircut to 70%, matching total_backing_with_market().
+// collateral is valued from invariant shares at the weakest TWAP window (never
+// live reserves), capped at deployed face and haircut to 70%, matching total_backing_with_market().
 const toBig = (x) => BigInt(x?.toString?.() ?? x ?? 0);
 const WSXMR_UNIT = 100_000_000n;
 const DEBT_INDEX_PRECISION = 1_000_000_000_000_000_000n;
@@ -119,73 +120,18 @@ function spotPriceRaw(pool) {
     return toBig(pool.collateralReserve) * WSXMR_UNIT / wsx;
 }
 
+// Delegates to the shared mirror of the fixed on-chain sampler (audit M2):
+// buckets prorate by filled seconds, never nominal width.
 function sampleRiskWindow(pool, windowSec, now) {
-    const window = BigInt(windowSec || 0);
-    const width = BigInt(pool.bucketWidth?.toString?.() ?? pool.bucketWidth ?? 0);
-    if (!window || width <= 0n) return { price: 0n, liquidity: 0n };
-    const created = Number(pool.createdAt?.toString?.() ?? pool.createdAt ?? 0);
-    if (now < created + Number(window)) return { price: 0n, liquidity: 0n };
-    const target = now - Number(window);
-    let priceIntegral = 0n;
-    let invIntegral = 0n;
-    for (const bucket of pool.buckets || []) {
-        const index = Number(bucket.index?.toString?.() ?? bucket.index ?? 0);
-        if (index <= 0) continue;
-        const start = index * Number(width);
-        const end = start + Number(width);
-        const overlapStart = Math.max(start, target);
-        const overlapEnd = Math.min(end, now);
-        if (overlapEnd <= overlapStart) continue;
-        const overlap = BigInt(overlapEnd - overlapStart);
-        priceIntegral += toBig(bucket.priceIntegral) * overlap / width;
-        invIntegral += toBig(bucket.inverseLiquidityIntegralQ64) * overlap / width;
-    }
-    if (!priceIntegral || !invIntegral) return { price: 0n, liquidity: 0n };
-    return {
-        price: priceIntegral / window,
-        liquidity: window * Q64 / invIntegral,
-    };
+    const [price, liquidity] = sampleWindowTwap(pool, Number(windowSec), now);
+    return { price, liquidity };
 }
 
 function endogenousRiskSnapshot(pool) {
-    const width = Number(pool.bucketWidth?.toString?.() ?? pool.bucketWidth ?? 0);
     const now = Math.floor(Date.now() / 1000);
-    const last = Number(pool.lastUpdate?.toString?.() ?? pool.lastUpdate ?? 0);
-    const riskPool = {
-        ...pool,
-        lastUpdate: Math.max(last, now),
-        buckets: (pool.buckets || []).map((b) => ({
-            index: Number(b.index?.toString?.() ?? b.index ?? 0),
-            priceIntegral: toBig(b.priceIntegral),
-            inverseLiquidityIntegralQ64: toBig(b.inverseLiquidityIntegralQ64),
-        })),
-    };
-    // Accrue unchanged current state locally, mirroring accrue_market().
-    if (width > 0 && last < now) {
-        const price = spotPriceRaw(pool);
-        const shares = toBig(pool.totalShares);
-        const empty = !shares || !toBig(pool.collateralReserve) || !toBig(pool.wsxmrReserve);
-        let ts = last;
-        while (ts < now) {
-            const idx = Math.floor(ts / width);
-            const bucketEnd = (idx + 1) * width;
-            const step = Math.min(now - ts, bucketEnd - ts);
-            if (step <= 0) break;
-            const bucket = riskPool.buckets[idx % riskPool.buckets.length];
-            if (bucket.index !== idx) {
-                bucket.index = idx;
-                bucket.priceIntegral = 0n;
-                bucket.inverseLiquidityIntegralQ64 = 0n;
-            }
-            if (!empty && price > 0n) {
-                bucket.priceIntegral += price * BigInt(step);
-                bucket.inverseLiquidityIntegralQ64 += BigInt(step) * Q64 / (shares || 1n);
-            } else {
-                bucket.inverseLiquidityIntegralQ64 += BigInt(step) * U64_MAX;
-            }
-            ts += step;
-        }
-    }
+    // Shared emulation of accrue_market() at wall-clock now — including the
+    // filled-seconds accounting the M2 sampler fix depends on.
+    const riskPool = accruePoolLocal(pool, now);
 
     const windows = (pool.twapWindows || []).map((w) => Number(w?.toString?.() ?? w ?? 0));
     const samples = windows.map((w) => sampleRiskWindow(riskPool, w, riskPool.lastUpdate));
@@ -233,12 +179,16 @@ function backingInfo(v) {
     const idle = toBig(v.collateralAmount) - toBig(v.lockedCollateral);
     const idleFree = idle > 0n ? idle : 0n;
     const deployed = toBig(v.deployedCollateral);
-    let conservativeLeg = 0n;
-    if (marketBackingState?.totalShares && toBig(v.coLpShares)) {
-        const currentLeg = marketBackingState.principalReserve * toBig(v.coLpShares) / marketBackingState.totalShares;
-        conservativeLeg = currentLeg < deployed ? currentLeg : deployed;
+    // Mirror the on-chain H1 backing valuation exactly: the collateral leg is
+    // reconstructed from invariant shares at the weakest fully-elapsed TWAP
+    // window — never from live pool reserves — capped at face, 70% haircut, and
+    // zero while any oracle window is unavailable.
+    let deployedRisk = 0n;
+    if (marketPoolState && toBig(v.coLpShares)) {
+        const now = Math.floor(Date.now() / 1000);
+        const accrued = accruePoolLocal(marketPoolState, now);
+        deployedRisk = deployedBackingTwap(accrued, v, now);
     }
-    const deployedRisk = conservativeLeg * DEPLOYED_COLP_HAIRCUT_BPS / BPS_DENOMINATOR;
     return {
         idleFree,
         deployed,

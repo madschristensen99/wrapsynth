@@ -31,6 +31,11 @@ import {
   createAssociatedTokenAccountIdempotentInstruction,
 } from '@solana/spl-token';
 import { WrapSynthClient, wsol } from '../../client/client.js';
+import {
+  accruePoolLocal,
+  sampleWindowTwap,
+  deployedBackingTwap,
+} from '../../client/marketMath.js';
 import { coLpPositionsForVault } from '../../client/accounts.js';
 import {
   auctionPda,
@@ -62,28 +67,19 @@ const required = (wsxmr, threshold) =>
   (BigInt(wsxmr) * BigInt(threshold)) / 10n ** 8n;
 
 const Q64 = 1n << 64n;
+// sampleWindowJs delegates to the shared mirror of the fixed on-chain sampler
+// (utils/market.rs). It prorates buckets by FILLED seconds — the M2 fix — never
+// by nominal bucket width. `now` is the pool's (locally accrued) lastUpdate.
 function sampleWindowJs(pool, windowSec) {
-  const width = Number(pool.bucketWidth.toString());
   const now = Number(pool.lastUpdate.toString());
-  if (!windowSec || width <= 0) return [0n, 0n];
-  if (now < Number(pool.createdAt.toString()) + windowSec) return [0n, 0n];
-  const target = now - windowSec;
-  let priceInt = 0n, invInt = 0n;
-  for (const b of pool.buckets) {
-    const idx = Number(b.index.toString());
-    if (idx <= 0) continue;
-    const start = idx * width, end = start + width;
-    const os = Math.max(start, target), oe = Math.min(end, now);
-    if (oe <= os) continue;
-    const overlap = BigInt(oe - os), w = BigInt(width);
-    priceInt += (BigInt(b.priceIntegral.toString()) * overlap) / w;
-    invInt += (BigInt(b.inverseLiquidityIntegralQ64.toString()) * overlap) / w;
-  }
-  if (priceInt === 0n || invInt === 0n) return [0n, 0n];
-  return [priceInt / BigInt(windowSec), (BigInt(windowSec) * Q64) / invInt];
+  return sampleWindowTwap(pool, windowSec, now);
 }
 
-function endogenousLiquidationThreshold(pool) {
+function endogenousLiquidationThreshold(rawPool) {
+  // Mirror the on-chain read path: coverage evaluation accrues the pool at the
+  // transaction clock before sampling, so emulate that accrual locally.
+  const now = Math.floor(Date.now() / 1000);
+  const pool = accruePoolLocal(rawPool, now);
   const windows = pool.twapWindows.map((w) => Number(w.toString()));
   const samples = windows.map((w) => sampleWindowJs(pool, w));
   if (samples.some(([p, l]) => p === 0n || l === 0n)) return null;
@@ -109,17 +105,15 @@ function endogenousLiquidationThreshold(pool) {
   };
 }
 
-function conservativeDeployedBacking(pool, vault) {
-  const shares = BigInt(pool.totalShares?.toString() || 0);
-  const vaultShares = BigInt(vault.coLpShares?.toString() || 0);
-  if (!shares || !vaultShares) return 0n;
-  const reserve = BigInt(pool.collateralReserve?.toString() || 0);
-  const unclaimedFees = BigInt(pool.collateralFeesUnclaimed?.toString() || 0);
-  const principalReserve = reserve > unclaimedFees ? reserve - unclaimedFees : 0n;
-  const currentLeg = principalReserve * vaultShares / shares;
-  const face = BigInt(vault.deployedCollateral?.toString() || 0);
-  const conservativeLeg = currentLeg < face ? currentLeg : face;
-  return conservativeLeg * 7_000n / 10_000n;
+// conservativeDeployedBacking mirrors the on-chain deployed_collateral_backing
+// (H1 fix): the collateral leg is reconstructed from invariant shares at the
+// weakest fully-elapsed TWAP window, capped at face, 70% haircut — never from
+// live reserves, which a same-transaction swap can move. Fails closed (0) while
+// any oracle window is unavailable, exactly like the program.
+function conservativeDeployedBacking(rawPool, vault) {
+  const now = Math.floor(Date.now() / 1000);
+  const pool = accruePoolLocal(rawPool, now);
+  return deployedBackingTwap(pool, vault, now);
 }
 
 function phaseOf(auction, now) {

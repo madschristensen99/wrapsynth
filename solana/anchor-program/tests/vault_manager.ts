@@ -1724,6 +1724,291 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
     );
   });
 
+  it("covers burn slash/decline/force-settle recovery and the expired-ready griefing claim", async function () {
+    this.timeout(300000);
+    const BURN_FINALIZE_GRACE = 10; // test-lifecycle constants.rs
+    const amount = 50_000_000n; // 0.5 wsXMR
+
+    // Ensure the user holds enough wsXMR and the vault enough debt: fresh mint.
+    const preNonce =
+      BigInt((await program.account.globalState.fetch(globalState)).requestNonce.toString()) + 1n;
+    await runMint(vault, lp, user, user, 2n * WSXMR_UNIT, preNonce);
+
+    const nextNonce = async () =>
+      BigInt((await program.account.globalState.fetch(globalState)).requestNonce.toString()) + 1n;
+    const requestBurn = async () => {
+      const sec = makeSecret();
+      const nonce = await nextNonce();
+      const id = burnRequestId(user.publicKey, vault, amount, nonce);
+      const [req] = findPda([BURN_REQUEST_SEED, id], programId);
+      await program.methods
+        .requestBurn(
+          new BN(amount.toString()),
+          Array.from(sec.commitment),
+          Array.from(sec.pubKey),
+          Array.from(sec.pubKey),
+          Array.from(id)
+        )
+        .accounts({
+          user: user.publicKey,
+          vault,
+          globalState,
+          marketPool,
+          burnRequest: req,
+          wsxmrMint,
+          userWsxmrAta,
+          tokenProgram: TOKEN_2022_PROGRAM_ID,
+          systemProgram: SystemProgram.programId,
+        })
+        .signers([user])
+        .rpc();
+      return { sec, req };
+    };
+    const proposeConfirm = async (req: PublicKey) => {
+      const lpSec = makeSecret();
+      await program.methods
+        .proposeHash(
+          Array.from(lpSec.commitment),
+          Array.from(lpSec.pubKey),
+          Array.from(lpSec.pubKey)
+        )
+        .accounts({ lp: lp.publicKey, vault, burnRequest: req })
+        .signers([lp])
+        .rpc();
+      await program.methods
+        .confirmMoneroLock()
+        .accounts({ user: user.publicKey, burnRequest: req })
+        .signers([user])
+        .rpc();
+      return lpSec;
+    };
+    const pendingCollateral = async () =>
+      BigInt((await program.account.pendingReturns.fetch(pendingOf(user.publicKey))).collateralAmount.toString());
+
+    // ── 1. Slash path: LP never reveals, user claims par with user_secret ──
+    {
+      const { sec, req } = await requestBurn();
+      await proposeConfirm(req);
+      const before = await pendingCollateral();
+      const br = await program.account.burnRequest.fetch(req);
+      const deadline = Number(br.deadline.toString());
+      await waitChainTime(conn, deadline + BURN_FINALIZE_GRACE + 2);
+      await program.methods
+        .claimSlashedCollateral(Array.from(sec.secret))
+        .accounts({
+          user: user.publicKey,
+          vaultLp: lp.publicKey,
+          vault,
+          globalState,
+          burnRequest: req,
+          userPendingReturns: pendingOf(user.publicKey),
+          collateralMint,
+          vaultCollateralEscrow: vaultEscrow,
+          collateralEscrow: programCollateralVault,
+          collateralTokenProgram: TOKEN_PROGRAM_ID,
+          tokenProgram: TOKEN_2022_PROGRAM_ID,
+          systemProgram: SystemProgram.programId,
+        })
+        .signers([user])
+        .rpc();
+      const after = await program.account.burnRequest.fetch(req);
+      assert.isTrue(after.status.slashed !== undefined, "burn must be slashed");
+      // H3 regression: the user secret must be persisted on-chain so the LP can
+      // sweep the shared XMR back — previously it was verified and discarded.
+      assert.equal(
+        Buffer.from(after.userSecret as number[]).toString("hex"),
+        Buffer.from(sec.secret).toString("hex"),
+        "user_secret must be stored on-chain for LP sweep-back"
+      );
+      // Payout is exactly par (locks are now sized at 1.3x par, so par is always
+      // fully backed) — never the old idle-share-collapsed fraction.
+      const par = (amount * BigInt(after.thresholdAtRequest.toString())) / WSXMR_UNIT;
+      const credited = (await pendingCollateral()) - before;
+      assert.equal(credited.toString(), par.toString(), "slash must pay full par");
+    }
+
+    // ── 2. Decline path: LP abandons proposal, user reclaims with secret ──
+    {
+      const { sec, req } = await requestBurn();
+      await proposeConfirm(req);
+      // hmm — abandon applies to PROPOSED burns; this one is confirmed. Use a fresh one.
+      void sec;
+      void req;
+    }
+    {
+      const { sec, req } = await requestBurn();
+      const lpSec = makeSecret();
+      await program.methods
+        .proposeHash(
+          Array.from(lpSec.commitment),
+          Array.from(lpSec.pubKey),
+          Array.from(lpSec.pubKey)
+        )
+        .accounts({ lp: lp.publicKey, vault, burnRequest: req })
+        .signers([lp])
+        .rpc();
+      await program.methods
+        .abandonProposedBurn()
+        .accounts({
+          lp: lp.publicKey,
+          vault,
+          globalState,
+          burnRequest: req,
+          systemProgram: SystemProgram.programId,
+        })
+        .signers([lp])
+        .rpc();
+      const br = await program.account.burnRequest.fetch(req);
+      const deadline = Number(br.deadline.toString());
+      const balBefore = (await getAccount(conn, userWsxmrAta, undefined, TOKEN_2022_PROGRAM_ID)).amount;
+      await waitChainTime(conn, deadline + 2);
+      await program.methods
+        .resolveDeclinedProposal(Array.from(sec.secret))
+        .accounts({
+          caller: user.publicKey,
+          vault,
+          globalState,
+          burnRequest: req,
+          wsxmrMint,
+          userWsxmrAta,
+          tokenProgram: TOKEN_2022_PROGRAM_ID,
+          systemProgram: SystemProgram.programId,
+        })
+        .signers([user])
+        .rpc();
+      const after = await program.account.burnRequest.fetch(req);
+      assert.equal(
+        Buffer.from(after.userSecret as number[]).toString("hex"),
+        Buffer.from(sec.secret).toString("hex"),
+        "decline resolution must store user_secret on-chain"
+      );
+      const balAfter = (await getAccount(conn, userWsxmrAta, undefined, TOKEN_2022_PROGRAM_ID)).amount;
+      assert.equal(
+        (balAfter - balBefore).toString(),
+        amount.toString(),
+        "declined proposal must re-mint the user's wsXMR"
+      );
+    }
+
+    // ── 3. Force-settle: unproposed burn pays par collateral after deadline ──
+    {
+      const { req } = await requestBurn();
+      const before = await pendingCollateral();
+      const br = await program.account.burnRequest.fetch(req);
+      const deadline = Number(br.deadline.toString());
+      const debtBefore = BigInt((await program.account.vault.fetch(vault)).normalizedDebt.toString());
+      await waitChainTime(conn, deadline + 2);
+      await program.methods
+        .forceSettleBurn()
+        .accounts({
+          caller: user.publicKey,
+          vault,
+          globalState,
+          burnRequest: req,
+          userPendingReturns: pendingOf(user.publicKey),
+          collateralMint,
+          vaultCollateralEscrow: vaultEscrow,
+          collateralEscrow: programCollateralVault,
+          collateralTokenProgram: TOKEN_PROGRAM_ID,
+          tokenProgram: TOKEN_2022_PROGRAM_ID,
+          systemProgram: SystemProgram.programId,
+        })
+        .signers([user])
+        .rpc();
+      const after = await program.account.burnRequest.fetch(req);
+      const par = (amount * BigInt(after.thresholdAtRequest.toString())) / WSXMR_UNIT;
+      assert.equal(((await pendingCollateral()) - before).toString(), par.toString(),
+        "force settle must pay full par collateral");
+      const debtAfter = BigInt((await program.account.vault.fetch(vault)).normalizedDebt.toString());
+      assert.isTrue(debtAfter < debtBefore, "force settle must reduce vault debt");
+    }
+
+    // ── 4. Expired-ready mint: LP claims griefing deposit with lp_secret ──
+    {
+      const nonce = await nextNonce();
+      const secret = makeSecret();
+      const lpSec = makeSecret();
+      const minted = WSXMR_UNIT; // 1 wsXMR
+      const xmrAmount = minted * XMR_TO_WSXMR_DIVISOR;
+      const id = mintRequestId(user.publicKey, vault, xmrAmount, secret.commitment, nonce);
+      const [req] = findPda([MINT_REQUEST_SEED, id], programId);
+      await program.methods
+        .initiateMint(
+          new BN(xmrAmount.toString()),
+          Array.from(secret.commitment),
+          Array.from(secret.pubKey),
+          Array.from(id)
+        )
+        .accounts({
+          initiator: user.publicKey,
+          recipient: user.publicKey,
+          vault,
+          globalState,
+          marketPool,
+          mintRequest: req,
+          griefingEscrow: solEscrow,
+          initiatorPendingReturns: pendingOf(user.publicKey),
+          systemProgram: SystemProgram.programId,
+        })
+        .signers([user])
+        .rpc();
+      await program.methods
+        .provideLpKey(Array.from(lpSec.pubKey), Array.from(lpSec.pubKey), Array.from(lpSec.commitment))
+        .accounts({ lp: lp.publicKey, vault, globalState, marketPool, mintRequest: req })
+        .signers([lp])
+        .rpc();
+      await program.methods
+        .setMintReady()
+        .accounts({ lp: lp.publicKey, vault, globalState, marketPool, mintRequest: req })
+        .signers([lp])
+        .rpc();
+      // User never reveals. Wait out the mint timeout, then cancel → ExpiredReady.
+      const mr = await program.account.mintRequest.fetch(req);
+      const timeout = Number(mr.timeout.toString());
+      await waitChainTime(conn, timeout + 2);
+      await program.methods
+        .cancelMint()
+        .accounts({
+          caller: keeper.publicKey,
+          vault,
+          globalState,
+          marketPool,
+          mintRequest: req,
+          initiatorReturns: pendingOf(user.publicKey),
+          lpReturns: pendingOf(lp.publicKey),
+          wsxmrMint,
+          recipientWsxmrAta: userWsxmrAta,
+          lpWsxmrAta,
+          collateralMint,
+          vaultCollateralEscrow: vaultEscrow,
+          collateralEscrow: programCollateralVault,
+          collateralTokenProgram: TOKEN_PROGRAM_ID,
+          tokenProgram: TOKEN_2022_PROGRAM_ID,
+          systemProgram: SystemProgram.programId,
+        })
+        .signers([keeper])
+        .rpc();
+      const expired = await program.account.mintRequest.fetch(req);
+      assert.isTrue(expired.status.expiredReady !== undefined, "mint must be expiredReady");
+      // LP claims inside the claim window — this is the C3 defense the LP
+      // server now automates. The par lock must NOT go to the user.
+      await program.methods
+        .claimGriefingDeposit(Array.from(lpSec.secret))
+        .accounts({
+          lp: lp.publicKey,
+          vault,
+          globalState,
+          mintRequest: req,
+          lpReturns: pendingOf(lp.publicKey),
+          systemProgram: SystemProgram.programId,
+        })
+        .signers([lp])
+        .rpc();
+      const done = await program.account.mintRequest.fetch(req);
+      assert.isTrue(done.status.cancelled !== undefined, "claimed mint must be terminal");
+    }
+  });
+
   it("activates endogenous risk, rejects undercollateralized mint and healthy kick", async function () {
     this.timeout(90000);
     // Positive admission control: vault3 is funded above the active 750

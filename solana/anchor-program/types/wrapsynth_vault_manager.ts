@@ -5,7 +5,7 @@
  * IDL can be found at `target/idl/wrapsynth_vault_manager.json`.
  */
 export type WrapsynthVaultManager = {
-  "address": "38jbcSgBENeQ9xV2oqVVPYue6wdgpTBprAhJ3oUjpczZ",
+  "address": "DtHeijz8eBf3WfqmRHSTaZ9cMwqwfrzWJpycERnWRHHE",
   "metadata": {
     "name": "wrapsynthVaultManager",
     "version": "0.1.0",
@@ -3105,12 +3105,47 @@ export type WrapsynthVaultManager = {
           }
         },
         {
+          "name": "solEscrow",
+          "docs": [
+            "Canonical zero-data SOL escrow PDA for griefing deposits. Pre-funded to",
+            "rent exemption in the handler so partial withdrawal remainders can never",
+            "leave the account in the non-rent-exempt (0, floor) lamport range."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  111,
+                  108,
+                  95,
+                  101,
+                  115,
+                  99,
+                  114,
+                  111,
+                  119
+                ]
+              }
+            ]
+          }
+        },
+        {
           "name": "tokenProgram",
           "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
         },
         {
           "name": "collateralTokenProgram",
           "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "programData",
+          "docs": [
+            "validates its PDA, owner, and upgrade-authority record before accepting",
+            "initialize, which is what prevents deployment front-running."
+          ]
         },
         {
           "name": "systemProgram",
@@ -6073,6 +6108,86 @@ export type WrapsynthVaultManager = {
       ]
     },
     {
+      "name": "setMarketFloors",
+      "docs": [
+        "Ratchet-only oracle security floor governance — see co_lp::set_market_floors."
+      ],
+      "discriminator": [
+        190,
+        203,
+        116,
+        233,
+        115,
+        86,
+        14,
+        33
+      ],
+      "accounts": [
+        {
+          "name": "authority",
+          "signer": true
+        },
+        {
+          "name": "globalState",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108,
+                  95,
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "marketPool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116,
+                  95,
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "args": [
+        {
+          "name": "minLiquidity",
+          "type": "u128"
+        },
+        {
+          "name": "minDepthValue",
+          "type": "u64"
+        }
+      ]
+    },
+    {
       "name": "setMaxCoLpRange",
       "docs": [
         "Legacy LP range preference, retained for compatibility; native positions are full-range."
@@ -8335,141 +8450,146 @@ export type WrapsynthVaultManager = {
     },
     {
       "code": 6032,
+      "name": "aboveMaxThreshold",
+      "msg": "Threshold above protocol maximum"
+    },
+    {
+      "code": 6033,
       "name": "insufficientDeposit",
       "msg": "Insufficient deposit"
     },
     {
-      "code": 6033,
+      "code": 6034,
       "name": "mathOverflow",
       "msg": "Arithmetic overflow"
     },
     {
-      "code": 6034,
+      "code": 6035,
       "name": "unresolvedBurns",
       "msg": "Active burns must be resolved before liquidation"
     },
     {
-      "code": 6035,
+      "code": 6036,
       "name": "poolNotInitialized",
       "msg": "Pool not initialized"
     },
     {
-      "code": 6036,
+      "code": 6037,
       "name": "belowMinimumBurn",
       "msg": "Below minimum burn amount"
     },
     {
-      "code": 6037,
+      "code": 6038,
       "name": "maxBurnRequestsReached",
       "msg": "Maximum burn requests per vault reached"
     },
     {
-      "code": 6038,
+      "code": 6039,
       "name": "onlyUserCanInitiate",
       "msg": "Only user can initiate this operation"
     },
     {
-      "code": 6039,
+      "code": 6040,
       "name": "burnInvalidatedByLiquidation",
       "msg": "Burn invalidated by liquidation"
     },
     {
-      "code": 6040,
+      "code": 6041,
       "name": "maxVaultsReached",
       "msg": "Maximum vault count reached"
     },
     {
-      "code": 6041,
+      "code": 6042,
       "name": "invalidConfig",
       "msg": "Invalid configuration value"
     },
     {
-      "code": 6042,
+      "code": 6043,
       "name": "routerAlreadySet",
       "msg": "Liquidity router already set"
     },
     {
-      "code": 6043,
+      "code": 6044,
       "name": "onlyRouter",
       "msg": "Only liquidity router can call this"
     },
     {
-      "code": 6044,
+      "code": 6045,
       "name": "onlyDeployer",
       "msg": "Only deployer can call this"
     },
     {
-      "code": 6045,
+      "code": 6046,
       "name": "mintNonceMismatch",
       "msg": "Vault mint nonce mismatch"
     },
     {
-      "code": 6046,
+      "code": 6047,
       "name": "xmrAmountTooSmall",
       "msg": "XMR amount too small (minimum 1e4 atomic units)"
     },
     {
-      "code": 6047,
+      "code": 6048,
       "name": "invalidCollateralAccount",
       "msg": "Invalid collateral mint or token account"
     },
     {
-      "code": 6048,
+      "code": 6049,
       "name": "invalidMarketPool",
       "msg": "Invalid market pool or pool token account"
     },
     {
-      "code": 6049,
+      "code": 6050,
       "name": "marketNotInitialized",
       "msg": "Market pool is not initialized"
     },
     {
-      "code": 6050,
+      "code": 6051,
       "name": "marketNotActive",
       "msg": "Market liquidity or depth below activation floor"
     },
     {
-      "code": 6051,
+      "code": 6052,
       "name": "invalidCoLpRequest",
       "msg": "Co-LP request is invalid or expired"
     },
     {
-      "code": 6052,
+      "code": 6053,
       "name": "coLpAmountMismatch",
       "msg": "Co-LP amount does not match the pool-proportional requirement"
     },
     {
-      "code": 6053,
+      "code": 6054,
       "name": "coLpConcentrationCap",
       "msg": "Co-LP concentration cap exceeded"
     },
     {
-      "code": 6054,
+      "code": 6055,
       "name": "insufficientLpBuffer",
       "msg": "Insufficient idle redemption buffer"
     },
     {
-      "code": 6055,
+      "code": 6056,
       "name": "slippageExceeded",
       "msg": "Swap output below minimum"
     },
     {
-      "code": 6056,
+      "code": 6057,
       "name": "vaultHealthyEndogenous",
       "msg": "Vault is healthy under the active endogenous liquidation threshold"
     },
     {
-      "code": 6057,
+      "code": 6058,
       "name": "bootstrapDebtCapExceeded",
       "msg": "Bootstrap debt cap exceeded while the endogenous oracle is inactive"
     },
     {
-      "code": 6058,
+      "code": 6059,
       "name": "invalidWsxmrAccount",
       "msg": "Invalid wsXMR mint or token account"
     },
     {
-      "code": 6059,
+      "code": 6060,
       "name": "mintPaused",
       "msg": "Minting is paused by protocol governance"
     }
@@ -8478,29 +8598,32 @@ export type WrapsynthVaultManager = {
     {
       "name": "auction",
       "docs": [
-        "Bonded-kick Dutch haircut auction — the oracle-free replacement for",
-        "oracle-triggered liquidation (EVM Kick struct + KickPhase parity).",
+        "Bonded-kick Dutch haircut auction.",
+        "",
+        "Triggering `kick()` requires proven undercoverage against the endogenous",
+        "market TWAP liquidation threshold (or the vault's declared par threshold",
+        "when the endogenous market is inactive). Settlement pricing never consults",
+        "an external oracle — the auction discovers the collateral fraction needed",
+        "to clear the vault's wsXMR debt.",
         "",
         "Lifecycle (times are unix seconds):",
-        "1. kick() posts a bond into the vault's bond-escrow PDA → GRACE opens.",
-        "The LP cancels by acting (deposit_collateral / repay_debt); the bond",
-        "is paid to the vault either way the kick resolves in the LP's favor.",
-        "2. After KICK_GRACE_SECONDS, keepers resolve in-flight burns and unwind",
-        "co-LP positions, then open_auction() snapshots offered_collateral",
-        "(free collateral; key bonds excluded) and bumps both nonces.",
-        "3. During AUCTION_OPEN_DELAY_SECONDS bids still revert — the LP may",
-        "repay_debt in full to cancel outright (bond → LP).",
-        "4. ACTIVE: X(t) decays linearly from HAIRCUT_START_BPS to",
-        "HAIRCUT_FLOOR_BPS over AUCTION_DURATION_SECONDS. First bid wins:",
-        "bidder burns the vault's FULL actual debt in wsXMR and receives X%",
-        "of offered_collateral. Kicker gets CHIP_BPS of the surplus; on a",
-        "wrongful kick (clearing X* ≤ KICK_SANE_BPS) the bond goes to the LP.",
-        "5. ENDED with no bid → resolve_kick freezes the vault; bond → kicker.",
-        "reauction retries discovery exactly once; backstop_vault lets a",
-        "healthy LP absorb a frozen vault.",
-        "",
-        "No price is ever consulted — the auction discovers the settlement",
-        "haircut in the market."
+        "1. `kick()` posts a collateral bond into the vault's bond-escrow PDA → GRACE.",
+        "The LP cancels by restoring effective coverage via `deposit_collateral`",
+        "or `repay_debt` (bond → vault).",
+        "2. After `KICK_GRACE_SECONDS`, keepers unwind co-LP positions and resolve",
+        "in-flight burns, then `open_auction()` snapshots `offered_collateral`",
+        "(free collateral; mint key bonds excluded) and bumps both nonces.",
+        "3. During `AUCTION_OPEN_DELAY_SECONDS` bids still revert — the LP may",
+        "repay debt in full to cancel outright (bond → vault).",
+        "4. ACTIVE: `X(t)` ascends linearly from `HAIRCUT_FLOOR_BPS` (5%) to",
+        "`HAIRCUT_START_BPS` (100%) over `AUCTION_DURATION_SECONDS`. First bid",
+        "wins: bidder burns the vault's full actual debt in wsXMR and receives",
+        "`X(t)%` of `offered_collateral`. Kicker receives `CHIP_BPS` of the",
+        "surplus; on a wrongful kick (clearing `X* <= KICK_SANE_BPS`) the bond",
+        "is forfeited to the vault instead of returned to the kicker.",
+        "5. ENDED with no bid → `resolve_kick()` freezes the vault and forfeits the",
+        "bond to the vault. `reauction()` retries discovery once; `backstop_vault()`",
+        "lets a healthy LP absorb a frozen vault's debt and free collateral."
       ],
       "type": {
         "kind": "struct",
@@ -8522,7 +8645,7 @@ export type WrapsynthVaultManager = {
           {
             "name": "bond",
             "docs": [
-              "Bond held in the bond-escrow PDA (lamports)"
+              "Bond held in the bond-escrow PDA (collateral base units)"
             ],
             "type": "u64"
           },
@@ -8543,7 +8666,7 @@ export type WrapsynthVaultManager = {
           {
             "name": "offeredCollateral",
             "docs": [
-              "Free collateral snapshotted at open_auction (lamports)"
+              "Free collateral snapshotted at open_auction (collateral base units)"
             ],
             "type": "u64"
           },
@@ -8757,6 +8880,27 @@ export type WrapsynthVaultManager = {
                 32
               ]
             }
+          },
+          {
+            "name": "userSecret",
+            "docs": [
+              "User's revealed Ed25519 spend secret. This is distinct from the LP secret:",
+              "slash/decline claims must persist it on-chain so the LP can sweep back XMR."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "auctionSlashClaim",
+            "docs": [
+              "Collateral claim deferred by auction-time resolution until the user reveals",
+              "user_secret. Zero once claimed or when no auction claim exists."
+            ],
+            "type": "u64"
           },
           {
             "name": "deadline",
@@ -9037,7 +9181,7 @@ export type WrapsynthVaultManager = {
           {
             "name": "collateralMint",
             "docs": [
-              "Collateral SPL token mint (devnet USDC substitute; exactly 6 decimals)"
+              "Collateral SPL token mint (Wrapped SOL / NATIVE_MINT; 9 decimals)"
             ],
             "type": "pubkey"
           },
@@ -9328,6 +9472,14 @@ export type WrapsynthVaultManager = {
             "name": "wsxmrFeesUnclaimed",
             "docs": [
               "Exact wsXMR-input fees not yet removed by a co-LP unwind."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "lastSwapSlot",
+            "docs": [
+              "Last slot containing a swap. Unwinds use TWAP/entry-price value splitting;",
+              "this slot is retained as defense-in-depth evidence for keepers and future guards."
             ],
             "type": "u64"
           }
@@ -9667,6 +9819,14 @@ export type WrapsynthVaultManager = {
               "Σ elapsed_seconds×2^64 / total_shares inside this bucket. Saturated when empty."
             ],
             "type": "u128"
+          },
+          {
+            "name": "filledSeconds",
+            "docs": [
+              "Seconds actually accrued into this bucket. The live bucket is usually",
+              "partial; scaling by the full width would bias every TWAP low."
+            ],
+            "type": "u32"
           }
         ]
       }
@@ -9709,6 +9869,15 @@ export type WrapsynthVaultManager = {
             "name": "pendingDebt",
             "docs": [
               "Reserved capacity for pending mints (not liquidatable)"
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "pendingBurnDebt",
+            "docs": [
+              "wsXMR debt reserved by non-terminal burn requests. Debt is reduced only",
+              "at settlement, so this separate cumulative reservation prevents parallel",
+              "burns from exceeding the vault's actual debt."
             ],
             "type": "u64"
           },

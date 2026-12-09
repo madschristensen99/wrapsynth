@@ -40,8 +40,16 @@ pub fn handler(ctx: Context<Initialize>) -> Result<()> {
             } => upgrade_authority_address,
             _ => None,
         };
+        // Genesis-loaded localnet programs (solana-test-validator --bpf-program)
+        // are written with the upgrade authority set to the default pubkey,
+        // i.e. effectively immutable. The lifecycle test build permits
+        // initialization in that environment only; production binaries require
+        // the signer to be the real recorded upgrade authority.
+        let genesis_defaulted = upgrade_authority.is_none()
+            || upgrade_authority == Some(Pubkey::default());
         require!(
-            upgrade_authority == Some(ctx.accounts.authority.key()),
+            upgrade_authority == Some(ctx.accounts.authority.key())
+                || (cfg!(feature = "test-lifecycle") && genesis_defaulted),
             WrapSynthError::OnlyDeployer
         );
     } else {

@@ -22,7 +22,7 @@ Owner decision record: no external audit; caps + arb defense are the security mo
 
 | Parameter | Value | Justification |
 |---|---|---|
-| Collateral | native USDC (6 dec) `EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v` | exact decimals already engineered; no wrapper risk |
+| Collateral | native Wrapped SOL (9 dec) `So11111111111111111111111111111111111111112` | as implemented in constants.rs/mainnet-setup.js — NOT USDC; the script refuses any mint that is not 9-decimal canonical WSOL with no freeze authority |
 | wsXMR mint | Token-2022, 8 decimals, program-owned authority | as devnet |
 | TWAP windows | 7200 / 21600 / 86400 s | production values already on devnet |
 | min_liquidity | sized to pool depth target (TBD §2) | activation floor |
@@ -31,11 +31,14 @@ Owner decision record: no external audit; caps + arb defense are the security mo
 | ENDOGENOUS ratios | 150% mint / 120% liquidation | unchanged |
 | Vault caps | per-vault max_mint + authority-configured global/per-vault bootstrap debt caps | THE security bound while oracle inactive |
 
-**Static floor decision (R4)**: compile-time floor 630 USDC/wsXMR embeds a
-$420 XMR reference at 150%. Rule: floor must be ≥ 1.5 × the 30-day HIGH XMR
-price at deploy time, rounded up. If XMR 30d-high is $420 → floor 630 stands;
-if higher, recompile. Additionally consider requiring endogenous-active for
-minting on mainnet (small program change — evaluate after rehearsal).
+**Static floor decision (R4)**: compile-time floor is 12 SOL/wsXMR
+(MIN_THRESHOLD_COLLATERAL = 12_000_000_000 lamports per 1e8 wsXMR — NOT 630
+USDC; earlier drafts predate the WSOL migration). Rule: floor must be ≥ 1.5 ×
+the 30-day HIGH XMR/SOL ratio at deploy time. At the 7.37 SOL/XMR 30-day high
+noted in constants.rs, 12 SOL covers 1.63× — above the rule but with little
+slack; if the XMR/SOL 30d-high at deploy time exceeds 8, recompile with a
+higher floor. Additionally consider requiring endogenous-active for minting on
+mainnet (small program change — evaluate after rehearsal).
 
 ## 2. Beta caps (the actual security model)
 
@@ -55,7 +58,7 @@ defense = arb-imposed hold cost ≈ 5–20× pool depth at 2–10min arb latency
 1. `cargo build-sbf` production — record sha256, commit hash, tag the commit.
 2. Deploy program with vanity keypair if grind succeeded (`monero…` prefix),
    else fresh keypair. Verify dump == build byte-exact.
-3. Run `scripts/mainnet-setup.js` — it verifies native USDC on-chain, runs
+3. Run `scripts/mainnet-setup.js` — it verifies canonical WSOL on-chain, runs
    `initialize` (which also pre-funds the sol_escrow rent floor — required, see
    note below), runs `initialize_market` with production windows/floors, sets
    the bootstrap debt caps, and writes `mainnet/mainnet-config.json`. Required
@@ -72,11 +75,12 @@ defense = arb-imposed hold cost ≈ 5–20× pool depth at 2–10min arb latency
    governance — floors can only be raised, never lowered).
 6. Seed initial pool liquidity. LP bootstrap co-LP alone is **not sufficient**:
    LP self-opened positions receive zero external-oracle credit. NOTE (M5,
-   single-vault decision): `commit_liquidity` caps one vault at 50% of
-   min_liquidity shares, so with ONE beta vault the endogenous oracle can never
-   activate — activation arithmetically requires either multiple independent
-   vaults or user-requested external co-LP positions large enough that a single
-   vault's capped contribution plus external shares cross the floor. The beta
+   single-vault decision): `commit_liquidity` caps one vault at 90% of
+   min_liquidity shares (COLP_VAULT_SHARE_CAP_BPS), so a truly single-vault
+   deployment can never activate the endogenous oracle — but a second
+   independent vault only needs to supply the remaining ~10% of shares, and
+   user-requested positions count 50% risk-weighted external credit toward the
+   separate 5%-of-shares external-credit requirement. The beta
    therefore runs ORACLE-INACTIVE BY DESIGN until genuine external co-LP
    liquidity exists: minting is bounded by the bootstrap debt caps and declared
    vault thresholds only, kicks are judged against declared terms, and step 6's
@@ -153,6 +157,14 @@ Halt new mints (deactivate vaults) and notify users to burn+exit if ANY:
 4. R3 residual: oracle activation now requires risk-weighted external liquidity
    credit, but minority external credit is only a beta floor, not proof of
    independent market support. Circular liquidity can still dominate the pool.
+4b. Redemption capacity floor (post-audit R3 decision): burn payouts are 100%
+   of par but only idle (non-co-LP) collateral can back burns.
+   MIN_IDLE_REDEMPTION_BPS is raised to 40% for beta, so even a
+   maximally-deployed vault can service concurrent burns for ~30% of its debt.
+   An uncooperative LP can still sit at that floor — larger redemptions must
+   queue while the LP recalls co-LP liquidity. Letting a burn force a co-LP
+   unwind was rejected for beta (user-shared positions; too invasive) and is
+   post-beta work.
 5. Monero bridge operational security is process, not code.
 6. Whole-debt auctions only — large vaults may fail to clear.
 Users must be told explicitly: only deposit what you can lose entirely.
