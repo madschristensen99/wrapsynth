@@ -1,0 +1,89 @@
+// provision-vault.js — idempotent LP vault provisioning (create + threshold + fee
+// metrics + collateral deposit). Safe to re-run; only fills gaps.
+// Usage: node scripts/provision-vault.js [depositSol] [thresholdLamportsPerWsxmr]
+//   defaults: 3 SOL deposit, 12 SOL/wsXMR threshold
+import { SystemProgram, Transaction, ComputeBudgetProgram } from '@solana/web3.js';
+import { TOKEN_PROGRAM_ID, getAccount } from '@solana/spl-token';
+import BN from 'bn.js';
+import { WrapSynthClient, wsol } from '../../client/client.js';
+import { sendAndConfirm } from '../../client/connection.js';
+
+const CU = (u) => ComputeBudgetProgram.setComputeUnitLimit({ units: u });
+const c = WrapSynthClient.fromDevnet(process.env.LP_KEYPAIR || new URL('../lp-devnet-keypair.json', import.meta.url).pathname);
+const lp = c.payer;
+const vaultPda = c.vaultPda(lp.publicKey);
+const vaultCollateralEscrow = c.vaultCollateralEscrow(vaultPda);
+const send = (tx, s) => sendAndConfirm(c.conn, tx, s);
+
+const depositAmt = parseFloat(process.argv[2] || '3');
+const thresholdSol = parseFloat(process.argv[3] || '12');
+const MINT_FEE_BPS = 100;
+const BURN_REWARD_BPS = 50;
+
+console.log('lp:', lp.publicKey.toBase58(), 'vault:', vaultPda.toBase58());
+console.log('lp SOL balance:', ((await c.conn.getBalance(lp.publicKey)) / 1e9).toFixed(4));
+
+if (!(await c.conn.getAccountInfo(vaultPda))) {
+  console.log('[vault] creating');
+  const rentFloor = await c.conn.getMinimumBalanceForRentExemption(0);
+  const createIx = await c.program.methods.createVault().accounts({
+    lp: lp.publicKey, vault: vaultPda, globalState: c.globalState,
+    collateralMint: c.collateralMint,
+    vaultCollateralEscrow,
+    collateralTokenProgram: TOKEN_PROGRAM_ID,
+    systemProgram: SystemProgram.programId,
+  }).instruction();
+  await send(new Transaction().add(createIx, SystemProgram.transfer({
+    fromPubkey: lp.publicKey, toPubkey: vaultCollateralEscrow, lamports: rentFloor })), [lp]);
+  console.log('[vault] created');
+} else {
+  console.log('[vault] exists');
+}
+
+let v = await c.fetchRetry(() => c.program.account.vault.fetch(vaultPda));
+const thresholdRaw = BigInt(Math.round(thresholdSol * 1e9));
+if (BigInt(v.thresholdLamportsPerWsxmr.toString()) < thresholdRaw) {
+  await c.rpcIx(c.program.methods.setThreshold(new BN(thresholdRaw.toString())).accounts({
+    lp: lp.publicKey, vault: vaultPda,
+  }), []);
+  console.log('[vault] threshold set to', thresholdSol, 'SOL/wsXMR');
+}
+if (v.mintFeeBps !== MINT_FEE_BPS || v.burnRewardBps !== BURN_REWARD_BPS) {
+  await c.rpcIx(c.program.methods.setVaultMarketMetrics(MINT_FEE_BPS, BURN_REWARD_BPS).accounts({
+    lp: lp.publicKey, vault: vaultPda,
+  }), []);
+  console.log('[vault] fee metrics set: mint 100bps burn-reward 50bps');
+}
+
+v = await c.fetchRetry(() => c.program.account.vault.fetch(vaultPda));
+const scale = 10 ** c.collateralDecimals;
+const targetRaw = BigInt(Math.round(depositAmt * scale));
+const free = BigInt(v.collateralAmount.toString()) - BigInt(v.lockedCollateral.toString());
+if (free < targetRaw) {
+  const need = targetRaw - free;
+  const lpCollAta = wsol.wsolAtaOf(lp.publicKey);
+  let existing = 0n;
+  try { existing = BigInt((await getAccount(c.conn, lpCollAta, undefined, TOKEN_PROGRAM_ID)).amount.toString()); } catch {}
+  const wrapIxs = c.isNativeWsol
+    ? wsol.wrapSolInstructions(lp.publicKey, need, c.collateralMint, existing)
+    : [];
+  const tx = await c.program.methods.depositCollateral(new BN(need.toString())).accounts({
+    lp: lp.publicKey, vault: vaultPda, globalState: c.globalState,
+    marketPool: c.marketPool,
+    collateralMint: c.collateralMint,
+    lpCollateralAta: lpCollAta,
+    vaultCollateralEscrow,
+    auction: null, bondEscrow: null,
+    collateralTokenProgram: TOKEN_PROGRAM_ID,
+  }).transaction();
+  tx.instructions.unshift(CU(200_000), ...wrapIxs);
+  await send(tx, [lp]);
+  console.log(`[vault] deposited ${(Number(need) / scale).toFixed(4)} SOL`);
+} else {
+  console.log('[vault] collateral already sufficient');
+}
+
+const final = await c.fetchRetry(() => c.program.account.vault.fetch(vaultPda));
+console.log('[vault] final: collateral', (Number(final.collateralAmount) / scale).toFixed(4),
+  '| debt', (Number(final.normalizedDebt) / 1e8).toFixed(4),
+  '| threshold', final.thresholdLamportsPerWsxmr.toString());
