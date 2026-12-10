@@ -67,32 +67,38 @@ export class JsonStore {
     this.key = loadKey(file);
     this.encrypted = !!this.key;
     this.data = {};
+    if (!fs.existsSync(file)) return;
+    let parsed;
     try {
-      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-      if (parsed?.format === FORMAT && parsed.encrypted) {
-        this.data = decryptJson(parsed, this.key);
-      } else {
-        this.data = parsed;
-        if (this.encrypted) {
-          // Transparent migration: do not rewrite immediately if the process is
-          // only reading, but the first normal set()/flush() encrypts the file.
-          console.warn(`[store] migrating plaintext secret ledger ${path.basename(file)} to encrypted-at-rest format`);
-        } else {
-          console.warn(`[store] WARNING: ${path.basename(file)} is plaintext; configure LP_STORE_KEY or LP_STORE_KEY_FILE for encryption at rest`);
-        }
-      }
-      // Secret-bearing ledgers must not be world-readable. tmp+rename recreates
-      // the file on every flush, so enforce this both here and in flush().
-      try { fs.chmodSync(file, 0o600); } catch {}
+      parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
     } catch (e) {
-      if (e?.message?.includes('encrypted LP secret ledger')) throw e;
-      /* first run / corrupt file — start empty but keep a backup */
-      if (fs.existsSync(file)) {
-        try {
-          fs.copyFileSync(file, file + '.corrupt-' + Date.now());
-        } catch {}
+      // Never silently replace a secret-bearing ledger with an empty map. Even
+      // a plaintext/corrupt existing file is safer as a hard startup failure
+      // than as a running LP that has forgotten every reveal secret.
+      try { fs.copyFileSync(file, file + '.corrupt-' + Date.now()); } catch {}
+      throw new Error(`LP secret ledger ${file} exists but is unreadable/corrupt; refusing to start empty: ${e.message}`);
+    }
+    if (parsed?.format === FORMAT && parsed.encrypted) {
+      try {
+        this.data = decryptJson(parsed, this.key);
+      } catch (e) {
+        try { fs.copyFileSync(file, file + '.undecryptable-' + Date.now()); } catch {}
+        if (e?.message?.includes('encrypted LP secret ledger')) throw e;
+        throw new Error(`encrypted LP secret ledger ${file} cannot be authenticated/decrypted (wrong key or corrupt ledger); refusing to start empty`);
+      }
+    } else {
+      this.data = parsed;
+      if (this.encrypted) {
+        // Transparent migration: do not rewrite immediately if the process is
+        // only reading, but the first normal set()/flush() encrypts the file.
+        console.warn(`[store] migrating plaintext secret ledger ${path.basename(file)} to encrypted-at-rest format`);
+      } else {
+        console.warn(`[store] WARNING: ${path.basename(file)} is plaintext; configure LP_STORE_KEY or LP_STORE_KEY_FILE for encryption at rest`);
       }
     }
+    // Secret-bearing ledgers must not be world-readable. tmp+rename recreates
+    // the file on every flush, so enforce this both here and in flush().
+    try { fs.chmodSync(file, 0o600); } catch {}
   }
 
   get(id) {

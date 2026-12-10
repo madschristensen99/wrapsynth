@@ -170,6 +170,18 @@ pub fn handler(ctx: Context<Initialize>) -> Result<()> {
     Ok(())
 }
 
+/// Read-only compile-time build profile. Mainnet provisioning calls this before
+/// initializing state so a stale test-lifecycle target/deploy artifact cannot be
+/// silently promoted because its timing constants or collateral acceptance differ.
+pub fn build_profile(ctx: Context<BuildProfile>) -> Result<u8> {
+    require!(
+        ctx.accounts.payer.key() != Pubkey::default(),
+        WrapSynthError::Unauthorized
+    );
+    msg!("WrapSynth build profile: {}", BUILD_PROFILE);
+    Ok(BUILD_PROFILE)
+}
+
 /// Propose a new `GlobalState.authority`. The transfer is not complete until
 /// the proposed key explicitly accepts it, preventing a typo or an uncontrolled
 /// multisig address from permanently bricking governance.
@@ -301,6 +313,13 @@ pub fn set_vault_allowlist(
 }
 
 // ─── Accounts ────────────────────────────────────────────────────────────────
+
+#[derive(Accounts)]
+pub struct BuildProfile<'info> {
+    /// The instruction is read-only but still requires a transaction fee payer;
+    /// keeping one signer makes it callable before GlobalState exists.
+    pub payer: Signer<'info>,
+}
 
 #[derive(Accounts)]
 pub struct Initialize<'info> {

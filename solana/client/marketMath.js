@@ -65,6 +65,30 @@ export function sampleWindowTwap(pool, windowSec, now) {
   return [priceInt / BigInt(windowSec), (BigInt(windowSec) * Q64) / invInt];
 }
 
+/// JS mirror of utils/market.rs rate_limited_price_integral. Returns
+/// [price×seconds integral, ending reference]. The 1bp/s clamp is the M2
+/// anti-spike input control; without mirroring it, off-chain keepers and the UI
+/// would price a manipulated accrual differently from the program.
+export function rateLimitedPriceIntegral(reference, target, elapsedSeconds) {
+  reference = toBig(reference);
+  target = toBig(target);
+  const elapsed = BigInt(elapsedSeconds);
+  if (!elapsed) return [0n, reference];
+  if (!reference || reference === target) return [target * elapsed, target];
+  const rate = reference * 1n / BPS_DENOMINATOR; // ORACLE_MAX_PRICE_CHANGE_BPS_PER_SECOND = 1
+  if (!rate) return [reference * elapsed, reference];
+  const up = target > reference;
+  const diff = up ? target - reference : reference - target;
+  const maxMove = rate * elapsed;
+  if (diff >= maxMove) {
+    const end = up ? reference + maxMove : reference - maxMove;
+    return [(reference + end) * elapsed / 2n, end];
+  }
+  const triangle = diff * diff / (rate * 2n || 1n);
+  const flat = target * elapsed;
+  return [up ? flat - triangle : flat + triangle, target];
+}
+
 /// Emulate accrue_market() locally against wall-clock `now`, returning a shallow
 /// pool copy with updated buckets/lastUpdate. Used because the on-chain accrual
 /// inside a transaction sees the transaction clock, while the cached account
@@ -85,6 +109,17 @@ export function accruePoolLocal(pool, now) {
   const price = spotPriceRaw(pool);
   const shares = toBig(pool.totalShares);
   const empty = !shares || !toBig(pool.collateralReserve) || !toBig(pool.wsxmrReserve);
+  const elapsedTotal = BigInt(Math.max(0, now - last));
+  let oracleInputPrice = price;
+  if (!empty && price > 0n) {
+    const [clampedIntegral, endingReference] = rateLimitedPriceIntegral(
+      pool.oraclePriceReference,
+      price,
+      elapsedTotal,
+    );
+    out.oraclePriceReference = endingReference;
+    oracleInputPrice = clampedIntegral / (elapsedTotal || 1n);
+  }
 
   let ts = last;
   const usefulSpan = width * (RISK_BUCKET_COUNT - 1);
@@ -103,7 +138,7 @@ export function accruePoolLocal(pool, now) {
       bucket.filledSeconds = 0;
     }
     if (!empty && price > 0n) {
-      bucket.priceIntegral += price * BigInt(step);
+      bucket.priceIntegral += oracleInputPrice * BigInt(step);
       bucket.inverseLiquidityIntegralQ64 += (BigInt(step) * Q64) / (shares || 1n);
     } else {
       // Empty-book time saturates inverse liquidity so it can never activate.
@@ -157,13 +192,18 @@ export const STATIC_LIQUIDATION_BPS = 8_000n;
 
 /// Mirror of utils/math.rs kick_backing: idle free collateral plus the exact
 /// collateral reserve of in-flight burns (their debt remains in obligations)
-/// plus the conservative deployed co-LP collateral leg.
+/// plus deployed co-LP backing. Static mode uses fixed face haircut because the
+/// oracle-disabled deployment has no sanctioned market price input; oracle-active
+/// mode uses the conservative TWAP reconstruction.
 export function kickBacking(pool, vault, now) {
   const free = toBig(vault.collateralAmount) - toBig(vault.lockedCollateral);
   const burnLock = toBig(vault.burnLockedCollateral) < toBig(vault.lockedCollateral)
     ? toBig(vault.burnLockedCollateral)
     : toBig(vault.lockedCollateral);
-  return free + burnLock + deployedBackingTwap(pool, vault, now);
+  const deployed = toBig(pool.oracleEnabled)
+    ? deployedBackingTwap(pool, vault, now)
+    : toBig(vault.deployedCollateral) * DEPLOYED_COLP_COLLATERAL_HAIRCUT_BPS / BPS_DENOMINATOR;
+  return free + burnLock + deployed;
 }
 
 /// Static-mode liquidation threshold: 80% of the vault's declared par terms.

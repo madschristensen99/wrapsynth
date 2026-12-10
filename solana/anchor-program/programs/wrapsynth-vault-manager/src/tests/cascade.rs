@@ -9,7 +9,7 @@ use crate::state::{
     BurnRequest, BurnStatus, CoLPPosition, GlobalState, MarketPool, RiskBucket, Vault,
     RISK_BUCKET_COUNT,
 };
-use crate::utils::market::{increment_fee_index, input_fee_amount, market_liquidation_coverage_ok, position_fee_entitlement, sample_window};
+use crate::utils::market::{colp_direct_open_spot_twap_band_ok, colp_spot_twap_band_ok, increment_fee_index, input_fee_amount, market_liquidation_coverage_ok, position_fee_entitlement, proportional_collateral, rate_limited_price_integral, sample_window};
 use crate::utils::math::*;
 
 /// Simulate the core state mutations of `bid` on a single vault — whole-debt
@@ -39,6 +39,10 @@ fn simulate_bid(
 
     vault.normalized_debt = 0;
     global.global_total_debt = global.global_total_debt.saturating_sub(debt);
+    let par_obligation = par_lamports(debt, vault.threshold_lamports_per_wsxmr);
+    global.global_bad_debt = global
+        .global_bad_debt
+        .saturating_add(par_obligation.saturating_sub(offered_collateral));
 
     vault.liquidation_nonce += 1;
     vault.mint_nonce += 1;
@@ -141,6 +145,7 @@ fn empty_market_pool() -> MarketPool {
         pending_bootstrap_vault_debt_cap: 0,
         bootstrap_cap_update_after: 0,
         oracle_enable_after: 0,
+        oracle_price_reference: 0,
     }
 }
 
@@ -269,6 +274,103 @@ fn asset_leg_backing_is_twap_anchored_and_manipulation_resistant() {
 }
 
 #[test]
+fn static_mode_kick_backing_uses_face_haircut_not_market_direction() {
+    // M1 regression: with the oracle disabled, static fixed-par terms must not
+    // manufacture kicks merely because the pool price moved. Deployed backing is
+    // the fixed conservative haircut of face; TWAP valuation resumes only after
+    // governance enables the endogenous oracle.
+    let price = 100_000_000u128;
+    let window = 3_100i64;
+    let mut pool = pool_with_constant_twap(price, window);
+    pool.oracle_enabled = 0;
+    let mut vault = make_vault(0, 0, INITIAL_DEBT_INDEX);
+    vault.co_lp_shares = 500_000;
+    vault.deployed_collateral = 600_000;
+    assert_eq!(kick_backing(&pool, &vault), 420_000);
+
+    pool.collateral_reserve = 1;
+    assert_eq!(kick_backing(&pool, &vault), 420_000);
+    let mut oracle_pool = pool_with_constant_twap(price, window);
+    oracle_pool.oracle_enabled = 1;
+    assert_eq!(kick_backing(&oracle_pool, &vault), 350_000);
+}
+
+#[test]
+fn colp_entry_rejects_sandwiched_spot_and_same_slot() {
+    // H2 regression: the old attack depressed exact-pool collateral to the
+    // frontend's 90% floor inside one transaction. Entry must now fail both
+    // because the price is outside the fully-elapsed short-TWAP band and, more
+    // directly, because a swap occurred in the current slot.
+    let twap = 6_500_000_000u128; // 6.5 collateral units per 1 wsXMR
+    let window = 3_100i64;
+    let mut pool = pool_with_constant_twap(twap, window);
+    pool.collateral_reserve = 650_000_000;
+    pool.wsxmr_reserve = 10_000_000;
+    assert!(colp_spot_twap_band_ok(&pool, 100));
+
+    let user_wsxmr = 500_000u64;
+    let honest_quote = proportional_collateral(&pool, user_wsxmr).unwrap();
+    assert_eq!(honest_quote, 32_500_000);
+
+    pool.last_swap_slot = 100;
+    assert!(!colp_spot_twap_band_ok(&pool, 100), "same-slot swap->entry composition");
+    assert!(colp_spot_twap_band_ok(&pool, 101));
+    pool.last_swap_slot = 0;
+
+    // The PoC's approximately 10% depression is far outside the 2% band and
+    // would have paired collateral at the user's old 90%-of-spot floor.
+    pool.collateral_reserve = 585_000_000;
+    let sandwiched_quote = proportional_collateral(&pool, user_wsxmr).unwrap();
+    assert_eq!(sandwiched_quote, honest_quote * 90 / 100);
+    assert!(!colp_spot_twap_band_ok(&pool, 101), "spot 10% below TWAP must reject");
+
+    // Small inside-band movement remains live; just outside the band rejects.
+    pool.collateral_reserve = 662_350_000; // +1.9%
+    assert!(colp_spot_twap_band_ok(&pool, 101));
+    pool.collateral_reserve = 663_650_000; // +2.1%
+    assert!(!colp_spot_twap_band_ok(&pool, 101));
+
+    // The defense fails closed until the short window has fully elapsed, but
+    // still permits the very first empty-pool bootstrap deposit.
+    let mut young = pool_with_constant_twap(twap, window);
+    young.last_update = window / 2;
+    young.collateral_reserve = 650_000_000;
+    young.wsxmr_reserve = 10_000_000;
+    assert!(!colp_spot_twap_band_ok(&young, 101));
+    assert!(colp_direct_open_spot_twap_band_ok(&young, 101), "LP-only direct bootstrap may seed immature history");
+    young.last_swap_slot = 101;
+    assert!(!colp_direct_open_spot_twap_band_ok(&young, 101), "even direct bootstrap cannot compose with a same-slot swap");
+    young.last_swap_slot = 0;
+    let empty = empty_market_pool();
+    assert!(colp_spot_twap_band_ok(&empty, 101));
+}
+
+#[test]
+fn oracle_input_rate_limiter_blunts_short_spikes() {
+    // M2 regression: doubling spot for five seconds must not feed a doubled
+    // arithmetic average into the buckets. At 1bp/s the reference can move only
+    // 0.05% in that interval, making the old cheap spike strategy uneconomic.
+    let reference = 1_000_000_000u128;
+    let target = 2_000_000_000u128;
+    let (short_integral, short_end) = rate_limited_price_integral(reference, target, 5);
+    assert_eq!(short_end, 1_000_500_000);
+    assert!(short_integral < 5_002_000_000, "integral stays near the reference");
+
+    // Given sustained time the clamp is not a freeze: it tracks the real market.
+    let (_, long_end) = rate_limited_price_integral(reference, target, 20_000);
+    assert_eq!(long_end, target);
+
+    // Downward moves are symmetric and bounded.
+    let (_, down_end) = rate_limited_price_integral(target, reference, 5);
+    assert_eq!(down_end, 1_999_000_000);
+
+    // Bootstrap has no prior endogenous price, so the first print initializes
+    // the reference; user fulfillment is separately gated on mature history.
+    let (_, boot_end) = rate_limited_price_integral(0, target, 60);
+    assert_eq!(boot_end, target);
+}
+
+#[test]
 fn twap_sampler_is_unbiased_at_constant_price() {
     // M2 regression: a constant price must read back exactly, including the
     // partial newest bucket which the old width-proration double-discounted.
@@ -294,6 +396,14 @@ fn threshold_overflow_math_fails_closed() {
     // And the cap constant itself is bounded tightly enough that capped
     // thresholds can never overflow u128 in par math.
     assert!(MAX_THRESHOLD_COLLATERAL < u128::MAX / (u64::MAX as u128));
+}
+
+#[test]
+fn build_profile_matches_compile_time_feature() {
+    #[cfg(feature = "test-lifecycle")]
+    assert_eq!(BUILD_PROFILE, BUILD_PROFILE_TEST_LIFECYCLE);
+    #[cfg(not(feature = "test-lifecycle"))]
+    assert_eq!(BUILD_PROFILE, BUILD_PROFILE_PRODUCTION);
 }
 
 #[test]
@@ -421,6 +531,25 @@ fn cascade_bid_math_commutative() {
         "Cascade test passed. cleared={} paid={} remaining_collateral={}",
         total_cleared, total_paid, remaining_collateral
     );
+}
+
+#[test]
+fn liquidation_shortfall_is_recorded_as_global_bad_debt() {
+    // L3 regression: a bid that extinguishes debt below its fixed-par collateral
+    // obligation leaves an objective on-chain kill-switch signal.
+    let mut global = make_global();
+    let debt = WSXMR_DECIMALS;
+    let mut vault = make_vault(600_000_000, debt, global.global_debt_index);
+    vault.threshold_lamports_per_wsxmr = 1_500_000_000;
+    global.global_total_debt = debt;
+    let offered = 600_000_000u64;
+    let (cleared, payout, chip) = simulate_bid(&mut vault, &mut global, offered, 5_000);
+    assert_eq!(cleared, debt);
+    let total_out = payout + chip;
+    assert!(total_out < 1_500_000_000);
+    // The auction-sale discount is not itself bad debt: only the shortfall of
+    // offered backing versus the fixed-par obligation is recorded.
+    assert_eq!(global.global_bad_debt, 1_500_000_000 - offered);
 }
 
 #[test]

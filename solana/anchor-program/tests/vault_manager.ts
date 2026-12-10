@@ -1363,6 +1363,12 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
       660_000_000n
     );
 
+    // H2 anti-sandwich maturity gate: user fulfillment is strict and fails
+    // closed until the short TWAP window is fully elapsed with continuous
+    // two-sided liquidity. The local market uses a 15s short window, so let the
+    // bootstrap liquidity age before requesting fulfillment.
+    await sleep(17_000);
+
     // Third-party request escrows wsXMR on-chain; LP fulfills at exact current proportion.
     let nonce =
       newRequestNonce();
@@ -3095,6 +3101,40 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
     // vault4 backstops the frozen vault. Backstop performs the expired-auction
     // freeze inline, moves remaining collateral, and assumes the debt without
     // changing global debt.
+    // L4 coverage is now evaluated at the active endogenous coverage threshold,
+    // not merely vault4's static declared terms. After the deliberate 64x pump
+    // that threshold is tens of thousands of collateral per wsXMR, so capitalize
+    // the absorber aggressively before assuming vault3's debt.
+    const backstopFunding = 100_000n * COLLATERAL_UNIT;
+    await mintTo(
+      conn,
+      admin,
+      collateralMint,
+      lp4CollAta,
+      admin,
+      backstopFunding,
+      [],
+      undefined,
+      TOKEN_PROGRAM_ID
+    );
+    await rpcWithCu(
+      program.methods.depositCollateral(new BN(backstopFunding.toString())).accounts({
+        kickerPendingReturns: null,
+        programCollateralPool: null,
+        lp: lp4.publicKey,
+        vault: vault4,
+        globalState,
+        marketPool,
+        collateralMint,
+        lpCollateralAta: lp4CollAta,
+        vaultCollateralEscrow: vault4Escrow,
+        auction: null,
+        bondEscrow: null,
+        collateralTokenProgram: TOKEN_PROGRAM_ID,
+      }),
+      [lp4]
+    );
+
     const gsBeforeBackstop = await program.account.globalState.fetch(globalState);
     const oldBefore = await program.account.vault.fetch(vault3);
     const newBefore = await program.account.vault.fetch(vault4);
@@ -3107,6 +3147,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
         bondEscrow: bondOf(vault3),
         kickerCollateralAta: null,
         globalState,
+          marketPool,
         collateralMint,
         oldVaultCollateralEscrow: vault3Escrow,
         newVaultCollateralEscrow: vault4Escrow,

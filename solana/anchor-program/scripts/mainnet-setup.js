@@ -25,6 +25,7 @@
 
 const fs = require("fs");
 const path = require("path");
+const crypto = require("crypto");
 const {
   Keypair,
   PublicKey,
@@ -49,6 +50,14 @@ if (!process.env.MAINNET_PROGRAM_ID) {
   process.exit(1);
 }
 const PROGRAM_ID = new PublicKey(process.env.MAINNET_PROGRAM_ID);
+if (!/^[0-9a-f]{64}$/i.test(process.env.EXPECTED_PROGRAM_SHA256 || "")) {
+  console.error(
+    "EXPECTED_PROGRAM_SHA256 env required — sha256 of the frozen production target/deploy/wrapsynth_vault_manager.so. " +
+    "The script verifies both the local artifact and the deployed ProgramData bytes before initialization."
+  );
+  process.exit(1);
+}
+const EXPECTED_PROGRAM_SHA256 = process.env.EXPECTED_PROGRAM_SHA256.toLowerCase();
 
 const ROOT = path.join(__dirname, "..");
 const OUT_DIR = path.join(ROOT, "mainnet");
@@ -131,6 +140,20 @@ async function sendAndConfirm(tx, signers) {
   return sig;
 }
 
+function sha256Hex(buf) {
+  return crypto.createHash("sha256").update(buf).digest("hex");
+}
+
+function elfPayload(programDataBytes) {
+  // Upgradeable-loader ProgramData is a small bincode header followed by the
+  // exact ELF bytes. Locating the ELF magic avoids depending on loader-layout
+  // integer-width details while still hashing the deployed artifact byte-for-byte.
+  const magic = Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
+  const off = programDataBytes.indexOf(magic, 8);
+  if (off < 0) throw new Error("ProgramData account does not contain an ELF payload");
+  return programDataBytes.subarray(off);
+}
+
 async function main() {
   const admin = loadKeypair(
     process.env.ADMIN_KEY || `${process.env.HOME}/.config/solana/id.json`
@@ -185,6 +208,31 @@ async function main() {
   const colpRequestEscrow = findPda([SEED.coLpRequestEscrow]);
   const BPF_UPGRADEABLE_LOADER = new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111");
   const [programData] = PublicKey.findProgramAddressSync([PROGRAM_ID.toBuffer()], BPF_UPGRADEABLE_LOADER);
+
+  // M4: prove that the exact frozen production artifact is both the local
+  // artifact and the artifact recorded in the deployed ProgramData account.
+  // This catches the dangerous stale-target/deploy case before any state is
+  // initialized, rather than relying on operator memory or file timestamps.
+  {
+    const pdInfo = await conn.getAccountInfo(programData, "confirmed");
+    if (!pdInfo?.data?.length) throw new Error(`missing ProgramData account ${programData.toBase58()}`);
+    const deployedHash = sha256Hex(elfPayload(pdInfo.data));
+    const artifact = path.join(ROOT, "target/deploy/wrapsynth_vault_manager.so");
+    const localHash = sha256Hex(fs.readFileSync(artifact));
+    console.log("deployed program sha256:", deployedHash);
+    console.log("local artifact sha256:  ", localHash);
+    if (deployedHash !== EXPECTED_PROGRAM_SHA256) {
+      throw new Error(`deployed sha256 mismatch: expected frozen production hash ${EXPECTED_PROGRAM_SHA256}`);
+    }
+    if (localHash !== EXPECTED_PROGRAM_SHA256) {
+      throw new Error(`local target/deploy artifact is not the frozen production binary (got ${localHash})`);
+    }
+    const profile = await program.methods.buildProfile().accounts({ payer: admin.publicKey }).view();
+    if (Number(profile) !== 1) {
+      throw new Error(`deployed binary build profile is ${profile}; expected 1=production — refusing mainnet initialization`);
+    }
+    console.log("build profile verified: production");
+  }
 
   // ── 2. Protocol initialize (also pre-funds sol_escrow rent floor) ───────
   let initializeTx = null;

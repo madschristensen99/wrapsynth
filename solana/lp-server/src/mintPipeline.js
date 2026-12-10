@@ -215,6 +215,12 @@ export class MintPipeline {
       return;
     }
 
+    if (!moneroCrypto.isCanonicalPrimeOrderPoint(Buffer.from(req.userPublicKey))) {
+      meta.autoProcessError = 'invalid user public key';
+      this.log(`[mint ${id.slice(0, 8)}] REFUSED: user_public_key is not a canonical prime-order Ed25519 point`);
+      return;
+    }
+
     const coverage = await this.mintCoverageGuard(req).catch((e) => ({ ok: false, error: e.message }));
     if (!coverage.ok) {
       meta.autoProcessError = 'coverage-guard';

@@ -1,13 +1,16 @@
 # wsXMR Solana mainnet beta — deployment + operations runbook
 
 Status: DRAFT — gates below must be checked off before execution.
-Owner decision record: no external audit; caps + arb defense are the security model.
+Owner decision record: capped-beta risk envelope accepted; final launch still requires one independent review of the frozen commit. Caps + arb defense are not a substitute for that review.
 
 ## 0. Launch gates (all required)
 
-- [ ] Devnet rehearsal complete: timeout cancel + kick→auction→bid settle at
-      production timing, evidence in `devnet/devnet-rehearsal-evidence.json`
-      (RUNNING — ETA hours from 2026-11-30)
+- [ ] Fresh one-week devnet soak and rehearsal complete on the exact frozen
+      production binary/hash: timeout cancel + kick→auction→bid settle at
+      production timing, evidence in `devnet/devnet-rehearsal-evidence.json`.
+      The soak must include adversarial drills for early `confirm_monero_lock`
+      on every burn, 50-burn slot spam, LP restart with a wrong store key
+      (must fail closed), and static-mode kick → `redeem_par`.
 - [ ] Stagenet XMR rehearsal: full mint + burn with real stagenet XMR through
       the LP server with SKIP_DEPOSIT_VERIFICATION **off**
 - [ ] Small real-XMR runbook test (~$20) on mainnet-XMR side before opening
@@ -17,6 +20,8 @@ Owner decision record: no external audit; caps + arb defense are the security mo
 - [ ] Keeper (cranks + liquidator) running on independent infrastructure
 - [ ] Frontend pointed at mainnet manifest with beta-warning copy
 - [ ] Kill-switch criteria written down and agreed (see §6)
+- [ ] H1/H2 remediation regression-tested on the frozen commit
+- [ ] Independent review of the exact frozen commit completed
 
 ## 1. Deployment parameters (with justification)
 
@@ -30,6 +35,8 @@ Owner decision record: no external audit; caps + arb defense are the security mo
 | MIN_THRESHOLD_COLLATERAL | **recompile for mainnet — see below** | static floor |
 | ENDOGENOUS ratios | 150% mint / 120% liquidation | unchanged |
 | Vault caps | per-vault max_mint + authority-configured global/per-vault bootstrap debt caps | THE security bound while oracle inactive |
+| Interactive timeouts | mint/burn `86400` seconds | LP downtime must not become a same-day par-slash exploit |
+| Burn minimum | `0.1` wsXMR for beta vaults | raises the cost of occupying all 50 interactive burn slots |
 
 **Static floor decision (R4)**: compile-time floor is 12 SOL/wsXMR
 (MIN_THRESHOLD_COLLATERAL = 12_000_000_000 lamports per 1e8 wsXMR — NOT 630
@@ -71,19 +78,26 @@ defense = arb-imposed hold cost ≈ 5–20× pool depth at 2–10min arb latency
    `initialize` (which also pre-funds the sol_escrow rent floor — required, see
    note below), runs `initialize_market` with production windows/floors, sets
    the bootstrap debt caps, and writes `mainnet/mainnet-config.json`. Vault creation is allowlist-gated: before an LP provisions its vault, the authority must create that LP's `vault_allowlist` entry (`set_vault_allowlist`). Required
-   env: `MAINNET_URL`, `MAINNET_PROGRAM_ID`, `MIN_LIQUIDITY_SHARES`,
+   env: `MAINNET_URL`, `MAINNET_PROGRAM_ID`, `EXPECTED_PROGRAM_SHA256` (the
+   frozen production artifact hash recorded in step 1), `MIN_LIQUIDITY_SHARES`,
    `MIN_DEPTH_COLLATERAL_RAW`, `BOOTSTRAP_GLOBAL_CAP_RAW`,
-   `BOOTSTRAP_VAULT_CAP_RAW` (no silent defaults for real money). Set `PAUSER`
+   `BOOTSTRAP_VAULT_CAP_RAW` (no silent defaults for real money). The setup
+   script verifies both the deployed ProgramData bytes and the compile-time
+   production build profile before initializing state, so a stale test-lifecycle
+   `target/deploy` artifact cannot be promoted. Set `PAUSER`
    to the dedicated emergency pause key and `BETA_VAULT_LPS` to the comma-separated
    initial LP allowlist; otherwise create those entries before any LP provisioning.
 4. Run `node scripts/sync-frontend-config.js mainnet` — copies the config into
    the browser bundle inputs, writes `frontend/deployment.solana.json`, and
    rebuilds `frontend/js/solana/sdk.js`. The frontend renders mainnet-beta
    banners/labels/explorer links automatically from the manifest cluster.
-5. **Transfer upgrade authority to multisig** (Squads) — same day, plus
-   two-step `transfer_authority` + `accept_authority` for `GlobalState.authority` (controls unpause,
-   bootstrap caps, and the ratchet-only `set_market_floors` oracle floor
-   governance — floors can only be raised, never lowered).
+5. **Transfer upgrade authority to a time-locked Squads multisig** — same day,
+   plus two-step `transfer_authority` + `accept_authority` for
+   `GlobalState.authority` (controls unpause, bootstrap caps, and the
+   ratchet-only `set_market_floors` oracle floor governance — floors can only be
+   raised, never lowered). Do not use a bare 2-of-3 for the upgrade authority:
+   configure the multisig transaction time lock so the 48h notice policy below
+   is enforced on-chain rather than being only a social promise.
 6. Seed initial pool liquidity. LP bootstrap co-LP alone is **not sufficient**:
    LP self-opened positions receive zero external-oracle credit. NOTE (M5,
    single-vault decision): `commit_liquidity` caps one vault at 90% of
@@ -95,14 +109,18 @@ defense = arb-imposed hold cost ≈ 5–20× pool depth at 2–10min arb latency
    therefore runs ORACLE-INACTIVE BY DESIGN until genuine external co-LP
    liquidity exists AND the authority explicitly calls `set_oracle_enabled(true)`:
    minting is bounded by the bootstrap debt caps in both oracle modes and declared
-   vault thresholds only, kicks are judged against 80% of declared terms, and step 6's
+   vault thresholds only, static-mode kicks value deployed co-LP collateral at a
+   fixed conservative 70% face haircut rather than a manipulable market print, and step 6's
    "hold above floors" goal applies to the post-beta multi-vault phase. Do not
    treat oracle activation as a beta launch gate. Seed enough
    user-requested/external co-LP liquidity that risk-weighted external credit is
    at least 5% of shares (in practice user-requested positions must represent at
    least 10% of current shares), then keep the pool continuously above the
    liquidity/depth floors for the full longest TWAP window. Activation is
-   time-weighted and is not immediate.
+   time-weighted and is not immediate. Before any `set_oracle_enabled(true)`
+   call, note that risk-bucket accrual no longer consumes raw spot directly:
+   the oracle input reference is clamped to 1bp/s toward spot, so cheap
+   seconds-long arithmetic-TWAP spikes do not activate liquidations or mints.
 7. Start the peg keeper (`PEG_DRY_RUN=0 node scripts/pegBot.js` — the canonical
    arbitrage defender; `arbiter.js` is a deprecated shim delegating to it),
    cranks, liquidator — verify heartbeats before users. The liquidator now
@@ -113,7 +131,7 @@ defense = arb-imposed hold cost ≈ 5–20× pool depth at 2–10min arb latency
    refuses to run mainnet with `SKIP_DEPOSIT_VERIFICATION`, missing
    `MONERO_WALLET_RPC_URL`, or missing `LP_MONERO_ADDRESS`.
 9. First tortoise mint: owner executes one full lifecycle with tiny value.
-10. Open to curated beta users with caps.
+10. Open to curated beta users with caps. Third-party `request_co_lp` may remain disabled by policy, but the H2 spot/TWAP + same-slot fulfillment defenses are now part of the required frozen program build rather than optional frontend behavior.
 
 **sol_escrow rent note**: `initialize` permanently pre-funds the zero-data SOL
 griefing escrow to rent exemption. Without the floor, partial withdrawal
@@ -124,11 +142,12 @@ are always exactly the user-credited amounts.
 
 ## 4. Governance
 
-- Upgrade authority: Squads multisig (min 2-of-3). Keys: owner's two hardware
-  or hot+cold split + a third trusted party or institution. Decision needed
-  before deployment since transfer happens same-day.
-- Document upgrade policy: no upgrade without 48h public notice unless active
-  exploit; users can exit within notice window. Holder exit is always
+- Upgrade authority: time-locked Squads multisig (min 2-of-3). Keys: owner's
+  two hardware or hot+cold split + a third trusted party or institution. The
+  multisig transaction time lock must be at least 48h for non-emergency
+  upgrades; the 48h policy is therefore system-enforced, not just documented.
+- Emergency upgrades inside the time lock require a separately documented
+  exploit response and immediate public disclosure. Holder exit is always
   available: healthy vaults use the interactive burn flow, while kicked or
   frozen vaults use atomic `redeem_par` — a single transaction that burns
   wsXMR, pays the lesser of par and pro-rata backing and reduces debt with nothing left in flight
@@ -158,10 +177,12 @@ same sources as the peg keeper) each interval and submits `set_mint_paused`
 when the ratio crosses `KILL_SWITCH_SPOT_RAW` (default 10 SOL per wsXMR,
 inside the compiled 12 SOL floor). The protocol pool's own spot is logged for
 comparison and only used as a fallback when every external source is
-unreachable, since the pool is the price most likely to lag in a depeg. Note the payer must be `GlobalState.authority` — once
-authority moves to the Squads multisig, keep the kill-switch key as authority
-until a multisig pause pipeline is rehearsed, because a pause that depends on
-multisig latency is not a kill switch.
+unreachable, since the pool is the price most likely to lag in a depeg. Run
+the kill-switch payer as the dedicated least-privileged `GlobalState.pauser`
+key, never as the governance authority: the pauser can only pause new mints,
+while unpausing still requires the authority/multisig. This separation remains
+valid after authority moves to Squads and avoids making emergency response wait
+for multisig latency.
 
 Halt new mints (deactivate vaults) and notify users to burn+exit if ANY:
 - peg keeper inventory exhausted twice in 24h (defense failing) — the keeper
@@ -205,6 +226,11 @@ Halt new mints (deactivate vaults) and notify users to burn+exit if ANY:
    (a) every LP failure path pays holders the SOL par floor, not market value;
    (b) the beta debt caps bound total exposure, not individual loss; (c) if the
    kill switch fires, in-flight mints are frozen but burns/redemptions stay open.
+7b. Terminal request accounts are not yet closeable (audit L2). User rent
+   locked in completed/expired mint and burn PDAs is small per request but not
+   presently recoverable, and LP account scans grow monotonically. This is a
+   hygiene/operational cost rather than a solvency hole; close-on-terminal
+   instructions remain required post-beta hardening work.
 8. P1 deferred for the initial capped beta: the vault owner key and the LP hot
    operator key are not yet separate on-chain roles. The LP host therefore still
    controls withdrawals and vault-term changes for its own vault. This is

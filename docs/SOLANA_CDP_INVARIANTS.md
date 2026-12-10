@@ -1,6 +1,6 @@
 # Solana CDP invariant spec + adversarial self-review (first pass)
 
-Program reviewed: `DtHeijz8eBf3WfqmRHSTaZ9cMwqwfrzWJpycERnWRHHE` (corrected — earlier drafts referenced a stale program id; the mainnet keypair must be regenerated regardless). The current
+Program reviewed: `DtHeijz8eBf3WfqmRHSTaZ9cMwqwfrzWJpycERnWRHHE`. **This is superseded historical review evidence**: the current devnet deployment is `DanLmaHtXQrhYPS9bCqiTxXbyPcPuTfQK3aDGFmGXt7d`, and post-review layout/hash changes require a fresh freeze+soak before mainnet. The current
 R2/R3-hardened source-build binary hash is sha256
 `6faf16eb0b5d7aba3b1958fd89f84e45d0322a76616de5fa3549556bf5104b8a`; it was
 deployed to devnet in upgrade transaction

@@ -19,6 +19,11 @@ const depositAmt = parseFloat(process.argv[2] || '3');
 const thresholdSol = parseFloat(process.argv[3] || '12');
 const MINT_FEE_BPS = 100;
 const BURN_REWARD_BPS = 50;
+// Beta operational baseline from the mainnet-readiness audit: interactive
+// handshakes need a full day of LP recovery time, and dust burns must not be
+// able to occupy all 50 burn slots for only 0.01 wsXMR each.
+const BETA_TIMEOUT_SECONDS = 86_400;
+const MIN_BURN_WSXMR_RAW = BigInt(process.env.MIN_BURN_WSXMR_RAW || 10_000_000); // 0.1 wsXMR
 
 console.log('lp:', lp.publicKey.toBase58(), 'vault:', vaultPda.toBase58());
 console.log('lp SOL balance:', ((await c.conn.getBalance(lp.publicKey)) / 1e9).toFixed(4));
@@ -54,6 +59,24 @@ if (v.mintFeeBps !== MINT_FEE_BPS || v.burnRewardBps !== BURN_REWARD_BPS) {
     lp: lp.publicKey, vault: vaultPda,
   }), []);
   console.log('[vault] fee metrics set: mint 100bps burn-reward 50bps');
+}
+if (BigInt(v.minBurnAmount.toString()) < MIN_BURN_WSXMR_RAW) {
+  await c.rpcIx(c.program.methods.setMinBurnAmount(new BN(MIN_BURN_WSXMR_RAW.toString())).accounts({
+    lp: lp.publicKey, vault: vaultPda,
+  }), []);
+  console.log('[vault] minimum burn set to 0.1 wsXMR');
+}
+if (Number(v.mintTimeoutSeconds.toString()) !== BETA_TIMEOUT_SECONDS) {
+  await c.rpcIx(c.program.methods.setMintTimeout(new BN(BETA_TIMEOUT_SECONDS)).accounts({
+    lp: lp.publicKey, vault: vaultPda,
+  }), []);
+  console.log('[vault] mint timeout set to 86400s');
+}
+if (Number(v.burnTimeoutSeconds.toString()) !== BETA_TIMEOUT_SECONDS) {
+  await c.rpcIx(c.program.methods.setBurnTimeout(new BN(BETA_TIMEOUT_SECONDS)).accounts({
+    lp: lp.publicKey, vault: vaultPda,
+  }), []);
+  console.log('[vault] burn timeout set to 86400s');
 }
 
 v = await c.fetchRetry(() => c.program.account.vault.fetch(vaultPda));

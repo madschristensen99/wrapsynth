@@ -28,6 +28,68 @@ pub fn spot_price(pool: &MarketPool) -> u128 {
         / pool.wsxmr_reserve as u128
 }
 
+/// Integral and endpoint of a linearly rate-limited oracle-input price path.
+/// `reference` is the previously accepted input price and `target` is the raw
+/// pool price held constant over `elapsed_seconds`. Returns
+/// (price×seconds integral, ending reference). The path is linear with a maximum
+/// rate proportional to the starting reference; this avoids per-second iteration
+/// in BPF while bounding short spikes to a tiny fraction of the interval.
+pub(crate) fn rate_limited_price_integral(
+    reference: u128,
+    target: u128,
+    elapsed_seconds: u64,
+) -> (u128, u128) {
+    if elapsed_seconds == 0 {
+        return (0, reference);
+    }
+    let elapsed = elapsed_seconds as u128;
+    if reference == 0 {
+        // There is no meaningful prior endogenous price at first liquidity. The
+        // user-facing co-LP gate independently requires mature continuous history,
+        // so accepting the bootstrap print here cannot sandwich a third party.
+        return (target.saturating_mul(elapsed), target);
+    }
+    if reference == target {
+        return (target.saturating_mul(elapsed), target);
+    }
+    let rate = reference
+        .saturating_mul(ORACLE_MAX_PRICE_CHANGE_BPS_PER_SECOND as u128)
+        / BPS_DENOMINATOR as u128;
+    if rate == 0 {
+        return (reference.saturating_mul(elapsed), reference);
+    }
+    let up = target > reference;
+    let diff = if up { target - reference } else { reference - target };
+    let max_move = rate.saturating_mul(elapsed);
+    if diff >= max_move {
+        let end = if up {
+            reference.saturating_add(max_move)
+        } else {
+            reference.saturating_sub(max_move)
+        };
+        let integral = reference
+            .saturating_add(end)
+            .saturating_mul(elapsed)
+            / 2;
+        return (integral, end);
+    }
+
+    // The target is reached inside the interval. Relative to a flat target
+    // integral, only the triangular catch-up area differs:
+    //   triangle = diff² / (2 × rate)
+    // Saturating extreme values fails closed rather than wrapping.
+    let triangle = diff
+        .saturating_mul(diff)
+        / rate.saturating_mul(2).max(1);
+    let flat = target.saturating_mul(elapsed);
+    let integral = if up {
+        flat.saturating_sub(triangle)
+    } else {
+        flat.saturating_add(triangle)
+    };
+    (integral, target)
+}
+
 /// Accrue the unchanged pre-transition state into fixed-width buckets.
 /// Callers MUST invoke this before every reserve/share mutation. The loop is
 /// exact: state is constant between instructions, so elapsed time can be split
@@ -44,6 +106,17 @@ pub fn accrue_market(pool: &mut MarketPool) -> Result<()> {
     let price = spot_price(pool);
     let shares = pool.total_shares;
     let empty_or_one_sided = shares == 0 || pool.collateral_reserve == 0 || pool.wsxmr_reserve == 0;
+    let elapsed_total = now.saturating_sub(pool.last_update) as u64;
+    let mut oracle_input_price = price;
+    if !empty_or_one_sided && price > 0 {
+        let (clamped_integral, ending_reference) = rate_limited_price_integral(
+            pool.oracle_price_reference,
+            price,
+            elapsed_total,
+        );
+        pool.oracle_price_reference = ending_reference;
+        oracle_input_price = clamped_integral / (elapsed_total as u128).max(1);
+    }
     let width = pool.bucket_width;
     let mut ts = pool.last_update;
 
@@ -76,7 +149,7 @@ pub fn accrue_market(pool: &mut MarketPool) -> Result<()> {
         if !empty_or_one_sided && price > 0 {
             bucket.price_integral = bucket
                 .price_integral
-                .saturating_add(price.saturating_mul(step as u128));
+                .saturating_add(oracle_input_price.saturating_mul(step as u128));
             let inv = (step as u128).saturating_mul(Q64) / shares.max(1);
             bucket.inverse_liquidity_integral_q64 =
                 bucket.inverse_liquidity_integral_q64.saturating_add(inv);
@@ -150,6 +223,51 @@ pub fn sample_window(pool: &MarketPool, window: u32) -> (u128, u128) {
     let price = price_integral / window as u128;
     let liquidity = (window as u128).saturating_mul(Q64) / inv_integral;
     (price, liquidity)
+}
+
+/// Shared anti-sandwich evaluation. The pool must already be accrued to the
+/// current transaction clock. Empty bootstrap liquidity is allowed because there
+/// is no market price to band. `require_mature_history` is strict for user
+/// fulfillment: the short window must be fully elapsed and continuously liquid
+/// enough that empty-book time cannot silently zero the price integral. Direct
+/// LP-only opens use the lax form so first bootstrap liquidity can exist at all,
+/// but once meaningful history exists they are held to the same band.
+fn colp_spot_twap_band_impl(
+    pool: &MarketPool,
+    current_slot: u64,
+    require_mature_history: bool,
+) -> bool {
+    if pool.collateral_reserve == 0 || pool.wsxmr_reserve == 0 {
+        return true;
+    }
+    if pool.last_swap_slot == current_slot {
+        return false;
+    }
+    let (short_price, short_liquidity) = sample_window(pool, pool.twap_windows[0]);
+    let mature = short_price > 0 && short_liquidity >= MIN_POOL_SHARES;
+    if !mature {
+        return !require_mature_history;
+    }
+    let spot = spot_price(pool);
+    let upper = short_price
+        .saturating_mul(BPS_DENOMINATOR as u128 + COLP_SPOT_TWAP_MAX_DEVIATION_BPS as u128)
+        / BPS_DENOMINATOR as u128;
+    let lower = short_price
+        .saturating_mul(BPS_DENOMINATOR as u128 - COLP_SPOT_TWAP_MAX_DEVIATION_BPS as u128)
+        / BPS_DENOMINATOR as u128;
+    spot <= upper && spot >= lower
+}
+
+/// Strict user-facing co-LP fulfillment gate.
+pub fn colp_spot_twap_band_ok(pool: &MarketPool, current_slot: u64) -> bool {
+    colp_spot_twap_band_impl(pool, current_slot, true)
+}
+
+/// Bootstrap-aware LP direct-open gate. Direct opens are LP-only and cannot
+/// victimize a third-party requester, but they still may not compose with a
+/// same-slot swap or violate the band once mature history exists.
+pub fn colp_direct_open_spot_twap_band_ok(pool: &MarketPool, current_slot: u64) -> bool {
+    colp_spot_twap_band_impl(pool, current_slot, false)
 }
 
 /// Read the multi-window endogenous market-risk snapshot. The mutating accrual

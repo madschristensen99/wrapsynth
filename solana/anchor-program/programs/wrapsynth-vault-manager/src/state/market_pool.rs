@@ -83,7 +83,7 @@ pub struct MarketPool {
     pub pending_mint_debt: u64,
     /// Cumulative collateral-input trading fees per pool share, scaled by
     /// FEE_INDEX_PRECISION. Positions checkpoint this index at open so fees
-    /// can be split 50/50 independently of asset-leg principal.
+    /// can be split 50/50 independently of the value-split principal legs.
     pub collateral_fee_index: u128,
     /// Cumulative wsXMR-input trading fees per pool share, scaled by
     /// FEE_INDEX_PRECISION.
@@ -109,6 +109,9 @@ pub struct MarketPool {
     /// first set_oracle_enabled(true) call schedules activation at this time
     /// and a second call at or after it flips the flag.
     pub oracle_enable_after: i64,
+    /// Rate-limited reference price used as the input to risk-bucket accrual.
+    /// This is not itself the TWAP; it is the anti-spike oracle input state.
+    pub oracle_price_reference: u128,
 }
 
 impl MarketPool {
@@ -130,5 +133,6 @@ impl MarketPool {
         + 1            // oracle_enabled
         + 8 * 2        // pending bootstrap caps
         + 8            // bootstrap cap timelock timestamp
-        + 8; // oracle-enable timelock timestamp
+        + 8            // oracle-enable timelock timestamp
+        + 16; // oracle price reference
 }

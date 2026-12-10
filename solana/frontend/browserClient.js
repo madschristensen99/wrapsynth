@@ -145,6 +145,7 @@ export {
   accruePoolLocal,
   sampleWindowTwap,
   deployedBackingTwap,
+  kickBacking,
   minWindowPrice,
   collateralLegValueAtPrice,
   bigintSqrt,

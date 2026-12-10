@@ -12,7 +12,7 @@ use crate::constants::*;
 use crate::errors::WrapSynthError;
 use crate::state::{CoLPPosition, CoLPRequest, CoLPRequestStatus, GlobalState, MarketPool, Vault};
 use crate::utils::market::{
-    accrue_market, coverage_threshold, endogenous_risk, increment_fee_index, input_fee_amount,
+    accrue_market, colp_direct_open_spot_twap_band_ok, colp_spot_twap_band_ok, coverage_threshold, increment_fee_index, input_fee_amount,
     position_fee_entitlement, proportional_collateral, sample_window, shares_for_deposit, spot_price, swap_quote,
 };
 use crate::utils::math::{
@@ -89,6 +89,7 @@ pub fn initialize_market(
     // static terms cannot be switched off by Sybil liquidity.
     pool.oracle_enabled = 0;
     pool.oracle_enable_after = 0;
+    pool.oracle_price_reference = 0;
     pool.pending_bootstrap_debt_cap = 0;
     pool.pending_bootstrap_vault_debt_cap = 0;
     pool.bootstrap_cap_update_after = 0;
@@ -303,6 +304,27 @@ fn validate_market_accounts(
         pool.collateral_vault == collateral_vault && pool.wsxmr_vault == wsxmr_vault,
         WrapSynthError::InvalidMarketPool
     );
+    Ok(())
+}
+
+/// Co-LP entry uses exact pool proportions, so its economic fairness depends on
+/// spot not being a freshly manipulated outlier. Enforce the short-TWAP band in
+/// every oracle mode — including the capped beta where the endogenous risk
+/// engine is deliberately disabled — and reject same-slot swap→entry composition.
+/// Empty bootstrap liquidity is exempt because there is no market price to band;
+/// once the pool is two-sided, user fulfillment waits for a fully elapsed short
+/// window instead of trusting a manipulable young spot price.
+fn require_colp_spot_twap_band(pool: &mut MarketPool, direct_lp_open: bool) -> Result<()> {
+    if pool.collateral_reserve == 0 || pool.wsxmr_reserve == 0 {
+        return Ok(());
+    }
+    accrue_market(pool)?;
+    let ok = if direct_lp_open {
+        colp_direct_open_spot_twap_band_ok(pool, Clock::get()?.slot)
+    } else {
+        colp_spot_twap_band_ok(pool, Clock::get()?.slot)
+    };
+    require!(ok, WrapSynthError::CoLPAmountMismatch);
     Ok(())
 }
 
@@ -557,7 +579,10 @@ pub fn user_open_co_lp(
     }
 
     // On a non-empty pool the collateral leg is not a price opinion: it must be
-    // exactly proportional to current reserves. The first LP deposit bootstraps price.
+    // exactly proportional to current reserves. Direct opens are LP-only, so
+    // bootstrap history may be immature; once meaningful history exists the
+    // short-TWAP anti-sandwich band binds these additions too.
+    require_colp_spot_twap_band(&mut ctx.accounts.market_pool, true)?;
     if ctx.accounts.market_pool.wsxmr_reserve > 0 {
         let required = proportional_collateral(&ctx.accounts.market_pool, wsxmr_amount)?;
         require!(
@@ -756,26 +781,13 @@ pub fn fulfill_co_lp(ctx: Context<FulfillCoLP>, collateral_amount: u64) -> Resul
         WrapSynthError::InsufficientCollateral
     );
 
-    // When the endogenous oracle is active, do not permit a fulfillment that is
-    // materially distant from the short-window market price. The exact proportional
-    // requirement already prevents imbalanced pool manipulation; this is an extra
-    // sanity check against thin/stale books.
-    let risk = endogenous_risk(&mut ctx.accounts.market_pool)?;
-    if risk.active {
-        let spot = spot_price(&ctx.accounts.market_pool);
-        let upper = risk
-            .short_price
-            .saturating_mul(BPS_DENOMINATOR as u128 + COLP_SPOT_TWAP_MAX_DEVIATION_BPS as u128)
-            / BPS_DENOMINATOR as u128;
-        let lower = risk
-            .short_price
-            .saturating_mul(BPS_DENOMINATOR as u128 - COLP_SPOT_TWAP_MAX_DEVIATION_BPS as u128)
-            / BPS_DENOMINATOR as u128;
-        require!(
-            spot <= upper && spot >= lower,
-            WrapSynthError::CoLPAmountMismatch
-        );
-    }
+    // Never permit fulfillment at a freshly manipulated spot, regardless of the
+    // governance oracle flag. This is the user-facing sandwich defense: the LP
+    // cannot swap inside the same transaction/slot and cannot fulfill while spot
+    // is outside the short-TWAP band. Because the user's floor is only a minimum,
+    // this on-chain market-consistency check is load-bearing even when beta
+    // deployments keep endogenous pricing disabled.
+    require_colp_spot_twap_band(&mut ctx.accounts.market_pool, false)?;
 
     // Move vault collateral into the market and the escrowed user wsXMR out of
     // request escrow into the market. Both are exact amounts stored/validated on-chain.
@@ -1126,7 +1138,7 @@ pub fn unwind_co_lp(ctx: Context<UnwindCoLP>) -> Result<()> {
 
     pos.active = false;
     msg!(
-        "Co-LP unwound asset-leg: vault {} collateral, user {} wsXMR, fees {} collateral/{} wsXMR",
+        "Co-LP unwound value-split: vault {} collateral, user {} wsXMR, fees {} collateral/{} wsXMR",
         vault_collateral_total,
         user_wsxmr_total,
         collateral_fees,

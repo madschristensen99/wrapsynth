@@ -14,7 +14,7 @@ use crate::state::{
     ensure_pending_returns, Auction, BurnRequest, BurnStatus, GlobalState, KickPhase,
     PendingReturns, Vault,
 };
-use crate::utils::market::{endogenous_risk, market_liquidation_coverage_ok};
+use crate::utils::market::{coverage_threshold, endogenous_risk, enforce_bootstrap_debt_caps, market_liquidation_coverage_ok};
 use crate::utils::math::{get_actual_debt, normalize_debt, par_lamports};
 
 // ─── token helpers ───────────────────────────────────────────────────────────
@@ -525,6 +525,15 @@ pub fn bid(ctx: Context<Bid>) -> Result<()> {
     {
         let global = &mut ctx.accounts.global_state.load_mut()?;
         global.global_total_debt = global.global_total_debt.saturating_sub(debt);
+        // L3: preserve an objective on-chain signal when the liquidation's
+        // backing was insufficient for the fixed-par collateral obligation.
+        // The Dutch clearing discount itself is NOT bad debt: unpurchased
+        // surplus remains in vault collateral. This cumulative kill-switch/audit
+        // signal is not a repayable obligation.
+        let par_obligation = par_lamports(debt, vault.threshold_lamports_per_wsxmr);
+        global.global_bad_debt = global.global_bad_debt.saturating_add(
+            par_obligation.saturating_sub(auction.offered_collateral)
+        );
     }
     vault.last_kick_resolved = Clock::get()?.unix_timestamp;
     vault.kick_active = false;
@@ -607,6 +616,19 @@ pub fn resolve_kick(ctx: Context<ResolveKick>) -> Result<()> {
         return Ok(());
     }
 
+    {
+        // L3: an inconclusive auction crystallizes the currently observable
+        // par-collateral shortfall even though the debt itself remains frozen.
+        // Reauction/backstop may later resolve it economically; this cumulative
+        // signal is deliberately never decreased.
+        let debt = get_actual_debt(vault.normalized_debt, global_debt_index);
+        let par_obligation = par_lamports(debt, vault.threshold_lamports_per_wsxmr);
+        let shortfall = par_obligation.saturating_sub(auction.offered_collateral);
+        if shortfall > 0 {
+            let global = &mut ctx.accounts.global_state.load_mut()?;
+            global.global_bad_debt = global.global_bad_debt.saturating_add(shortfall);
+        }
+    }
     vault.frozen = true;
     vault.last_kick_resolved = Clock::get()?.unix_timestamp;
     vault.kick_active = false;
@@ -644,6 +666,12 @@ pub fn backstop_vault(ctx: Context<BackstopVault>) -> Result<()> {
     require!(!new.frozen, WrapSynthError::VaultFrozen);
     require!(!new.kick_active, WrapSynthError::KickActive);
 
+    // A vault that is already frozen has already had its inconclusive-auction
+    // shortfall recorded by resolve_kick. Only direct backstop of an ended but
+    // not-yet-resolved auction performs the freeze inline here, so only that
+    // path may record the shortfall below — otherwise the same debt would be
+    // double-counted in the cumulative kill-switch signal.
+    let froze_inline = old.kick_active;
     if old.kick_active {
         require!(ctx.accounts.auction.is_some(), WrapSynthError::InvalidValue);
         let auction = ctx.accounts.auction.as_mut().unwrap();
@@ -671,10 +699,37 @@ pub fn backstop_vault(ctx: Context<BackstopVault>) -> Result<()> {
         WrapSynthError::UnresolvedBurns
     );
 
-    let global_debt_index = ctx.accounts.global_state.load()?.global_debt_index;
+    let (global_debt_index, global_total_debt) = {
+        let global = ctx.accounts.global_state.load()?;
+        (global.global_debt_index, global.global_total_debt)
+    };
     let old_debt = get_actual_debt(old.normalized_debt, global_debt_index);
     require!(old_debt > 0, WrapSynthError::InsufficientDebt);
     let absorbed = old.collateral_amount.saturating_sub(old.locked_collateral);
+    let new_vault_debt_before = get_actual_debt(new.normalized_debt, global_debt_index)
+        .checked_add(new.pending_debt)
+        .ok_or(WrapSynthError::MathOverflow)?;
+
+    // L4: absorption must not become a stealth way to exceed the capped-beta
+    // per-vault exposure limit. Global exposure is unchanged by the transfer, so
+    // subtract the old vault's pre-existing debt before adding it to the absorber.
+    let risk = endogenous_risk(&mut ctx.accounts.market_pool)?;
+    enforce_bootstrap_debt_caps(
+        &risk,
+        &ctx.accounts.market_pool,
+        global_total_debt.saturating_sub(old_debt),
+        new_vault_debt_before,
+        old_debt,
+    )?;
+
+    // L3: the shortfall socialized into the absorbing vault is observable even
+    // though the old vault account is rehabilitated with zero debt.
+    let old_shortfall = par_lamports(old_debt, old.threshold_lamports_per_wsxmr)
+        .saturating_sub(absorbed);
+    if froze_inline && old_shortfall > 0 {
+        let global = &mut ctx.accounts.global_state.load_mut()?;
+        global.global_bad_debt = global.global_bad_debt.saturating_add(old_shortfall);
+    }
 
     new.normalized_debt = new
         .normalized_debt
@@ -714,9 +769,12 @@ pub fn backstop_vault(ctx: Context<BackstopVault>) -> Result<()> {
 
     let new_debt = get_actual_debt(new.normalized_debt, global_debt_index);
     let free_new = new.collateral_amount.saturating_sub(new.locked_collateral);
+    // L4: the absorber must satisfy the same coverage terms as new risk. In
+    // oracle-active mode that can be stricter than its declared static floor.
+    let coverage = coverage_threshold(&mut ctx.accounts.market_pool, new)?;
     let required = par_lamports(
         new_debt.saturating_add(new.pending_debt),
-        new.threshold_lamports_per_wsxmr,
+        coverage,
     );
     require!(free_new >= required, WrapSynthError::InsufficientCollateral);
     msg!(
@@ -974,6 +1032,8 @@ pub struct BackstopVault<'info> {
     pub kicker_collateral_ata: Option<Box<Account<'info, CollateralTokenAccount>>>,
     #[account(mut, seeds = [GLOBAL_STATE_SEED], bump)]
     pub global_state: AccountLoader<'info, GlobalState>,
+    #[account(mut, seeds = [MARKET_POOL_SEED], bump = market_pool.bump)]
+    pub market_pool: Box<Account<'info, crate::state::MarketPool>>,
     #[account(constraint = collateral_mint.key() == global_state.load()?.collateral_mint @ WrapSynthError::InvalidCollateralAccount)]
     pub collateral_mint: Box<Account<'info, CollateralMint>>,
     #[account(mut, seeds = [VAULT_COLLATERAL_SEED, old_vault.key().as_ref()], bump, constraint = old_vault_collateral_escrow.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount, constraint = old_vault_collateral_escrow.owner == old_vault.key() @ WrapSynthError::InvalidCollateralAccount)]

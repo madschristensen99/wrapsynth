@@ -13,9 +13,11 @@ This runbook tracks the week-long devnet operational test for the Tier-0-hardene
 - **Keeper armed 2026-12-09 12:34 UTC** after depth was topped up to ~6.55 SOL (`devnet-depth-topup.js`, vaults dist-lp-10/11) — sqrt(price) scaling means even full correction to market ~5.75 leaves depth ~6.1, safely above the floor. The keeper is correcting the seed overpricing (spot 6.5 → target ~5.73) with live Kraken reference pricing. Its wsXMR inventory (~0.03) is thin — it can only partially correct before running dry; top up inventory in later funding rounds if drift persists. The same sqrt(price) depth caution applies to any future reseed: always add depth buffer before arming inventory.
 - The concentration cap (one vault ≤ 90% of activation-floor shares — COLP_VAULT_SHARE_CAP_BPS in constants.rs — ≈ 0.088 wsXMR leg at ratio 6.5) means depth floor liquidity MUST be distributed across ~10 vaults by design — plan collateral accordingly for any reseed.
 
-**WSOL deployment (2026-12-09, current — the soak clock applies to this one):**
+**Superseded WSOL deployment (2026-12-09 — historical evidence only):** later security remediation changed account layouts and redeployed devnet to `DanLmaHtXQrhYPS9bCqiTxXbyPcPuTfQK3aDGFmGXt7d`, so this soak does not cover the current binary. A fresh freeze+soak is required before mainnet.
 
-- Program: `DtHeijz8eBf3WfqmRHSTaZ9cMwqwfrzWJpycERnWRHHE` (program data `6MKjxLT7jkMc1Bwe2gdvWiVr5e7qqUYpfUCSWjXEot3r`)
+**Old WSOL deployment details:**
+
+- Historical program: `DtHeijz8eBf3WfqmRHSTaZ9cMwqwfrzWJpycERnWRHHE` (program data `6MKjxLT7jkMc1Bwe2gdvWiVr5e7qqUYpfUCSWjXEot3r`) — superseded
 - Deployed binary SHA256: `0414c2143522968a8b7d60c7af886773da2e913b63f8bc2e0238a7c790ebe9c1` (sBPFv3, ~1,270,208 bytes, built and deployed with Agave/Solana CLI 4.4.2 — the 2.2.7 toolchain cannot produce valid v3 artifacts; see AGENTS.md)
 - `MIN_THRESHOLD_COLLATERAL` raised to 12 SOL/wsXMR (1.5× the 30d-high XMR/SOL ratio of ~7.37, plus margin)
 - Global state: `3Cm3n8cYTxs8XjMkg5zrDR2UqsmZThXYvPiy9gNzKw7m`

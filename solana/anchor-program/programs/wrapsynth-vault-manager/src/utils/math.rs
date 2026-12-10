@@ -139,15 +139,30 @@ pub fn total_backing_with_market(pool: &MarketPool, v: &Vault) -> u64 {
     free_collateral(v).saturating_add(deployed_collateral_backing(pool, v))
 }
 
+/// Static-mode deployed backing for kick/cure accounting. While the endogenous
+/// oracle is disabled there is no sanctioned market price input: valuing the
+/// co-LP leg at TWAP would make backing fall exactly when XMR weakens (the safe
+/// direction for fixed-par static vaults) while never rising when XMR rallies.
+/// Static mode therefore uses a fixed conservative haircut of original face.
+fn static_deployed_collateral_backing(v: &Vault) -> u64 {
+    ((v.deployed_collateral as u128).saturating_mul(DEPLOYED_COLP_COLLATERAL_HAIRCUT_BPS as u128)
+        / BPS_DENOMINATOR as u128) as u64
+}
+
 /// Backing for kick/cure accounting. In-flight burn debt is still counted as an
 /// obligation in those paths, so the collateral reserved for those same burns is
 /// counted as backing. This makes opening a burn coverage-neutral instead of let-
 /// ting a holder manufacture a kick without any LP action. Slash and settlement
 /// outcomes can only preserve or improve this lower-bound coverage measure.
 pub fn kick_backing(pool: &MarketPool, v: &Vault) -> u64 {
+    let deployed = if pool.oracle_enabled == 0 {
+        static_deployed_collateral_backing(v)
+    } else {
+        deployed_collateral_backing(pool, v)
+    };
     free_collateral(v)
         .saturating_add(v.burn_locked_collateral.min(v.locked_collateral))
-        .saturating_add(deployed_collateral_backing(pool, v))
+        .saturating_add(deployed)
 }
 
 /// Release the burn-reservation component of a vault lock. Saturating is

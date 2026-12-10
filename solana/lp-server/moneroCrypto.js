@@ -54,6 +54,20 @@ function hexToBytes(hex) {
   return bytes;
 }
 
+/** Strict compressed-Edwards validation for user-controlled Monero public keys.
+ * noble's strict fromHex(zip215=false) enforces canonical field encoding;
+ * isTorsionFree() rejects mixed-order points and isSmallOrder() rejects the
+ * identity/low-order points that can never correspond to a revealable secret. */
+export function isCanonicalPrimeOrderPoint(point) {
+  try {
+    const bytes = typeof point === 'string' ? hexToBytes(point) : point;
+    const p = ed.Point.fromHex(bytes, false);
+    return !p.isSmallOrder() && p.isTorsionFree();
+  } catch {
+    return false;
+  }
+}
+
 export async function addEd25519Points(pointA, pointB) {
   const pA = ed.ExtendedPoint.fromHex(pointA);
   const pB = ed.ExtendedPoint.fromHex(pointB);

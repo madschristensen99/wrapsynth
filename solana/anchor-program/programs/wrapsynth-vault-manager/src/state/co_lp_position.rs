@@ -2,8 +2,10 @@ use anchor_lang::prelude::*;
 
 /// A full-range co-market-making position in the protocol-owned wsXMR/collateral
 /// pool. The LP vault supplies the collateral leg and the user supplies the
-/// wsXMR leg. Principal unwinds along asset legs — collateral to the vault,
-/// wsXMR to the user — while accrued trading fees in both tokens split 50/50.
+/// wsXMR leg at entry. Ownership is economic rather than asset-specific: at
+/// unwind the position value is split 50/50 at the short-window TWAP, with the
+/// vault share favoring collateral and the user share favoring wsXMR only as
+/// the residual balancing asset. Accrued input-token fees split 50/50 in kind.
 #[account]
 pub struct CoLPPosition {
     /// LP vault that supplied the collateral leg

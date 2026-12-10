@@ -5,6 +5,16 @@
 /// state are always raw lamports; thresholds are lamports per 1e8 wsXMR.
 /// No external price feed or centralized WXMR market is trusted.
 
+// Build-profile marker exposed by a read-only instruction. Deployment tooling
+// must reject a test-lifecycle binary even if the shared target/deploy artifact
+// was accidentally reused. These values are compile-time constants, not state.
+pub const BUILD_PROFILE_PRODUCTION: u8 = 1;
+pub const BUILD_PROFILE_TEST_LIFECYCLE: u8 = 2;
+#[cfg(feature = "test-lifecycle")]
+pub const BUILD_PROFILE: u8 = BUILD_PROFILE_TEST_LIFECYCLE;
+#[cfg(not(feature = "test-lifecycle"))]
+pub const BUILD_PROFILE: u8 = BUILD_PROFILE_PRODUCTION;
+
 // Precision constants
 pub const WSXMR_DECIMALS: u64 = 100_000_000; // 1e8
 pub const COLLATERAL_DECIMALS: u64 = 1_000_000_000; // 1e9 (WSOL / lamports)
@@ -97,7 +107,7 @@ pub const MAX_MINT_TIMEOUT_SECONDS: i64 = 86_400;
 #[cfg(feature = "test-lifecycle")]
 pub const DEFAULT_MINT_TIMEOUT_SECONDS: i64 = 30;
 #[cfg(not(feature = "test-lifecycle"))]
-pub const DEFAULT_MINT_TIMEOUT_SECONDS: i64 = 3_600;
+pub const DEFAULT_MINT_TIMEOUT_SECONDS: i64 = MAX_MINT_TIMEOUT_SECONDS;
 #[cfg(feature = "test-lifecycle")]
 pub const MIN_BURN_TIMEOUT_SECONDS: i64 = 10;
 #[cfg(not(feature = "test-lifecycle"))]
@@ -106,7 +116,7 @@ pub const MAX_BURN_TIMEOUT_SECONDS: i64 = 86_400;
 #[cfg(feature = "test-lifecycle")]
 pub const DEFAULT_BURN_TIMEOUT_SECONDS: i64 = 30;
 #[cfg(not(feature = "test-lifecycle"))]
-pub const DEFAULT_BURN_TIMEOUT_SECONDS: i64 = 3_600;
+pub const DEFAULT_BURN_TIMEOUT_SECONDS: i64 = MAX_BURN_TIMEOUT_SECONDS;
 
 // Minter whitelist
 pub const MAX_WHITELISTED_MINTERS: usize = 32;
@@ -130,6 +140,18 @@ pub const DEPLOYED_COLP_COLLATERAL_HAIRCUT_BPS: u64 = 7_000; // conservative bet
 pub const ORACLE_MIN_EXTERNAL_CREDIT_BPS: u64 = 500; // oracle inactive below 5% risk-weighted external liquidity credit
 pub const USER_COLP_ORACLE_CREDIT_BPS: u64 = 5_000; // user co-LP wsXMR leg receives 50% external credit
 pub const COLP_SPOT_TWAP_MAX_DEVIATION_BPS: u64 = 200; // 2%
+
+// Oracle-input spike clamp. Raw spot is not fed directly into risk buckets:
+// the reference price may move at most 1 basis point per second (about 0.6% per
+// minute) toward the current pool price. This makes short arithmetic-TWAP spikes
+// require sustained capital-at-risk instead of a few seconds of cheap manipulation.
+// The local lifecycle build relaxes the clamp so its short market windows can
+// pump/correct endogenous prices in seconds; build_profile/mainnet-setup prevent
+// that binary from being promoted, while host tests pin the production 1bp/s value.
+#[cfg(feature = "test-lifecycle")]
+pub const ORACLE_MAX_PRICE_CHANGE_BPS_PER_SECOND: u64 = 10_000;
+#[cfg(not(feature = "test-lifecycle"))]
+pub const ORACLE_MAX_PRICE_CHANGE_BPS_PER_SECOND: u64 = 1;
 
 // Internal constant-product market. Fees remain in reserves and accrue pro-rata
 // to open shares, so no separate fee-collection or range-rebalance instruction is needed.

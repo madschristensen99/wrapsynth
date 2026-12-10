@@ -16,7 +16,7 @@ import {
     cfg, conn, program, attachWallet, walletTx, sendWalletTransaction, confirm, fetchRetry,
     vaultPda, pendingReturns, collateralAccounts, nextNonce, auctionPda, auctionBondEscrow, vaultCollateralAta,
     listVaults, pdas, accounts, secrets, wsol,
-    accruePoolLocal, sampleWindowTwap, deployedBackingTwap,
+    accruePoolLocal, sampleWindowTwap, deployedBackingTwap, kickBacking as sharedKickBacking,
 } from './sdk.js?v=12';
 import { computeDepositAddress, computeBurnAddress, validateMintLpKeyBinding } from '../moneroCrypto.js?v=3.74';
 import {
@@ -136,6 +136,7 @@ function endogenousRiskSnapshot(pool) {
     const windows = (pool.twapWindows || []).map((w) => Number(w?.toString?.() ?? w ?? 0));
     const samples = windows.map((w) => sampleRiskWindow(riskPool, w, riskPool.lastUpdate));
     const inactive = { active: false, mintThreshold: 0n, liquidationThreshold: 0n, harmonicLiquidity: 0n, prices: samples.map((x) => x.price) };
+    if (!toBig(pool.oracleEnabled)) return inactive;
     if (samples.length < 3 || samples.some((x) => !x.price || !x.liquidity)) return inactive;
     let minLiquidity = samples[0].liquidity;
     for (const x of samples.slice(1)) if (x.liquidity < minLiquidity) minLiquidity = x.liquidity;
@@ -196,6 +197,15 @@ function backingInfo(v) {
     const burnLock0 = toBig(v.burnLockedCollateral);
     const locked = toBig(v.lockedCollateral);
     const burnLock = burnLock0 < locked ? burnLock0 : locked;
+    // Kick/cure display must use the exact M1 static/oracle-dependent backing.
+    // Mint-capacity backing above intentionally remains the program's separate
+    // total_backing_with_market measure.
+    const accruedForKick = marketPoolState
+        ? accruePoolLocal(marketPoolState, Math.floor(Date.now() / 1000))
+        : null;
+    const exactKickBacking = accruedForKick
+        ? sharedKickBacking(accruedForKick, v, Math.floor(Date.now() / 1000))
+        : idleFree + burnLock;
     return {
         idleFree,
         deployed,
@@ -203,7 +213,7 @@ function backingInfo(v) {
         backing: idleFree + deployedRisk,
         nominalBacking: idleFree + deployed,
         burnLock,
-        kickBacking: idleFree + burnLock + deployedRisk,
+        kickBacking: exactKickBacking,
         nominalKickBacking: idleFree + burnLock + deployed,
     };
 }
@@ -2660,12 +2670,25 @@ function colpOracleSnapshot(pool) {
 }
 
 function oracleGuardText(oracle) {
-    if (!oracle?.active) return 'inactive / bootstrapping';
-    if (oracle.deviationBps == null) return 'insufficient oracle history';
+    if (oracle?.deviationBps == null) return 'insufficient short-window oracle history';
     const pct = (oracle.deviationBps / 100).toFixed(2);
     return oracle.deviationBps > 200
         ? `paused — spot/TWAP ${pct}% apart`
         : `ok — spot/TWAP ${pct}% apart`;
+}
+
+/** Anti-sandwich default floor: collateral value of the wsXMR leg at the
+ * fully-elapsed short-window TWAP, with only a 1% user-slippage allowance.
+ * The program independently rejects fulfillment outside a 2% spot/TWAP band;
+ * the old 90%-of-spot default merely encoded the LP's manipulated price. */
+function colpTwapFloor(pool, wsxmrAtomic) {
+    const now = Math.floor(Date.now() / 1000);
+    const accrued = accruePoolLocal(pool, now);
+    const shortWindow = Number(bnBig(pool.twapWindows?.[0]));
+    const [shortPrice] = sampleWindowTwap(accrued, shortWindow, accrued.lastUpdate);
+    if (!shortPrice) return 0n;
+    const exactAtTwap = (wsxmrAtomic * shortPrice + WSXMR_UNIT - 1n) / WSXMR_UNIT;
+    return (exactAtTwap * 99n) / 100n || 1n;
 }
 
 async function marketQuoteCollateral(wsxmrAtomic) {
@@ -2688,7 +2711,12 @@ async function updateColpQuote() {
         q.textContent = exact ? `${fmtColl(exact)} collateral required now` : 'pool not active yet';
         const oracleEl = $('sol-colp-oracle');
         if (oracleEl) oracleEl.textContent = oracleGuardText(colpOracleSnapshot(pool));
-        if (inp && !inp.value && exact) inp.placeholder = `minimum collateral floor (default ${fmtColl((exact * 90n) / 100n)})`;
+        if (inp && !inp.value && exact) {
+            const twapFloor = colpTwapFloor(pool, w);
+            inp.placeholder = twapFloor
+                ? `minimum collateral floor (default ${fmtColl(twapFloor)} = 99% TWAP)`
+                : 'minimum collateral floor (waiting for short-window TWAP)';
+        }
     } catch (e) {
         q.textContent = 'quote unavailable: ' + e.message.slice(0, 80);
     }
@@ -2718,7 +2746,7 @@ async function refreshColpPositions(force = false) {
         const poolWr = bnBig(pool.wsxmrReserve);
         const poolCr = bnBig(pool.collateralReserve);
         const oracle = colpOracleSnapshot(pool);
-        const oracleBlocked = oracle.active && (oracle.deviationBps ?? 0) > 200;
+        const oracleBlocked = !oracle.shortPrice || (oracle.deviationBps ?? 201) > 200;
         const reqRows = mineRequests.map(({ publicKey, account: r }) => {
             const mine = r.user.equals(wallet.publicKey);
             const canFulfill = !mine && vaultsCache.some((v) => v.publicKey.equals(r.vault) && v.account.lpAddress.equals(wallet.publicKey));
@@ -2807,12 +2835,14 @@ async function openColpRequest() {
             return;
         }
         status.textContent = 'Building on-chain Co-LP request…';
-        const { exact } = await marketQuoteCollateral(wsxmrAmt);
+        const { pool, exact } = await marketQuoteCollateral(wsxmrAmt);
         if (!exact) throw new Error('market has no active two-sided liquidity yet');
+        const twapFloor = colpTwapFloor(pool, wsxmrAmt);
+        if (!twapFloor) throw new Error('short-window TWAP history is not available yet — retry after the market has matured');
         const floorInput = parseFloat($('sol-colp-min-collateral')?.value);
         const floor = floorInput > 0
             ? BigInt(Math.round(floorInput * collScale()))
-            : (exact * 90n) / 100n || 1n;
+            : twapFloor;
         if (floor > exact) throw new Error(`floor ${fmtColl(floor)} exceeds current exact requirement ${fmtColl(exact)}`);
         const deadline = BigInt(Math.floor(Date.now() / 1000) + 3600);
         const nonce = await nextNonce();

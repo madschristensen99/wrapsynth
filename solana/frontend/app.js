@@ -313,13 +313,9 @@ async function trackBurn(idHex) {
     const status = req && statusName(req.status);
     $('burnStatus').textContent = 'status: ' + (status || '?');
 
-    if (status === 'proposed' && !st.confirmed) {
-      st.confirmed = true;
-      log('LP proposed — confirming monero lock on-chain');
-      await walletTx(program.methods.confirmMoneroLock().accounts({
-        user: wallet.publicKey, burnRequest: st.pda }), wallet)
-        .then(() => log('lock confirmed — LP finalizing'))
-        .catch((e) => { st.confirmed = false; log('confirm failed: ' + e.message); });
+    if (status === 'proposed' && !st.proposalNotified) {
+      st.proposalNotified = true;
+      log('LP proposed — verify the exact XMR payment independently before confirming; automatic confirmation is disabled');
     }
     if (status === 'completed') {
       $('burnStatus').textContent = 'completed — collateral reward pending';

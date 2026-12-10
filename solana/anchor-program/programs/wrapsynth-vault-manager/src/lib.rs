@@ -20,6 +20,10 @@ pub mod wrapsynth_vault_manager {
         initialize::handler(ctx)
     }
 
+    pub fn build_profile(ctx: Context<BuildProfile>) -> Result<u8> {
+        initialize::build_profile(ctx)
+    }
+
     pub fn transfer_authority(
         ctx: Context<UpdateGlobalAuthority>,
         new_authority: Pubkey,

@@ -5,19 +5,23 @@
 // a margin, and page the operator while doing so. It never kicks vaults — that
 // is the liquidator's job — and it uses the same backing math as the program.
 
-import { ComputeBudgetProgram } from '@solana/web3.js';
+import { ComputeBudgetProgram, Keypair, SystemProgram } from '@solana/web3.js';
 import {
   TOKEN_PROGRAM_ID,
   TOKEN_2022_PROGRAM_ID,
   getAssociatedTokenAddressSync,
   getAccount,
   createAssociatedTokenAccountIdempotentInstruction,
+  createInitializeAccountInstruction,
+  getMemoTransfer,
+  getMinimumBalanceForRentExemptAccount,
+  ACCOUNT_SIZE,
 } from '@solana/spl-token';
 import BN from 'bn.js';
 import { wsol } from '../../client/client.js';
 import {
   accruePoolLocal,
-  deployedBackingTwap,
+  kickBacking,
   sampleWindowTwap,
   staticLiquidationThreshold,
 } from '../../client/marketMath.js';
@@ -56,6 +60,7 @@ function sampleWindowJs(pool, windowSec, now) {
 
 function endogenousRisk(rawPool, now) {
   const pool = accruePoolLocal(rawPool, now);
+  if (!BigInt(pool.oracleEnabled?.toString() || 0)) return null;
   const windows = pool.twapWindows.map((w) => Number(w.toString()));
   const samples = windows.map((w) => sampleWindowJs(pool, w, now));
   if (samples.some(([p, l]) => p === 0n || l === 0n)) return null;
@@ -79,12 +84,40 @@ function endogenousRisk(rawPool, now) {
   };
 }
 
-function kickBacking(pool, vault, now) {
-  const free = BigInt(vault.collateralAmount.toString()) - BigInt(vault.lockedCollateral.toString());
-  const burnLock0 = BigInt(vault.burnLockedCollateral?.toString() || 0);
-  const locked = BigInt(vault.lockedCollateral.toString());
-  const burnLock = burnLock0 < locked ? burnLock0 : locked;
-  return free + burnLock + deployedBackingTwap(pool, vault, now);
+
+/** L1 memo-safe wsXMR destination, mirroring liquidator.js. A user-controlled
+ * Token-2022 account can require memos on incoming transfers, which the
+ * program's permissionless unwind cannot supply; use a fresh extension-free
+ * account owned by the same user instead of their canonical ATA. */
+async function memoSafeWsxmrDestination(client, owner) {
+  const ata = wsxmrAta(client, owner);
+  let memoRequired = false;
+  try {
+    const acc = await getAccount(client.conn, ata, undefined, TOKEN_2022_PROGRAM_ID);
+    memoRequired = !!getMemoTransfer(acc)?.requireIncomingTransferMemos;
+  } catch {}
+  if (!memoRequired) return { address: ata, pre: [], signers: [] };
+  const account = Keypair.generate();
+  const rent = await getMinimumBalanceForRentExemptAccount(client.conn);
+  return {
+    address: account.publicKey,
+    pre: [
+      SystemProgram.createAccount({
+        fromPubkey: client.payer.publicKey,
+        newAccountPubkey: account.publicKey,
+        lamports: rent,
+        space: ACCOUNT_SIZE,
+        programId: TOKEN_2022_PROGRAM_ID,
+      }),
+      createInitializeAccountInstruction(
+        account.publicKey,
+        client.wsxmrMint,
+        owner,
+        TOKEN_2022_PROGRAM_ID,
+      ),
+    ],
+    signers: [account],
+  };
 }
 
 export class KickDefense {
@@ -116,14 +149,16 @@ export class KickDefense {
       try {
         const v = await this.client.fetchRetry(() => this.client.program.account.vault.fetch(this.vault));
         const userCollAta = collAta(this.client, position.user);
-        const userWsxmrAta = wsxmrAta(this.client, position.user);
+        const userWsxmrDest = await memoSafeWsxmrDestination(this.client, position.user);
+        const userWsxmrAta = userWsxmrDest.address;
         const lpWsxmrAta = wsxmrAta(this.client, v.lpAddress);
         const atas = [userCollAta, userWsxmrAta, lpWsxmrAta];
         const owners = [position.user, position.user, v.lpAddress];
         const mints = [this.client.collateralMint, this.client.wsxmrMint, this.client.wsxmrMint];
         const programs = [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID, TOKEN_2022_PROGRAM_ID];
-        const pre = [];
+        const pre = [...userWsxmrDest.pre];
         for (let i = 0; i < atas.length; i++) {
+          if (userWsxmrDest.signers.length && i === 1) continue;
           if (!(await this.client.conn.getAccountInfo(atas[i]).catch(() => null))) {
             pre.push(createAssociatedTokenAccountIdempotentInstruction(
               this.client.payer.publicKey, atas[i], owners[i], mints[i], programs[i]
@@ -148,7 +183,7 @@ export class KickDefense {
             collateralTokenProgram: TOKEN_PROGRAM_ID,
             tokenProgram: TOKEN_2022_PROGRAM_ID,
           }).preInstructions(pre),
-          []
+          userWsxmrDest.signers
         );
         this.log(`[kick-defense] unwound co-LP position ${pubkey.toBase58().slice(0, 8)} — ${sig}`);
       } catch (e) {

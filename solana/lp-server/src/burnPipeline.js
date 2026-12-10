@@ -36,6 +36,9 @@ export class BurnPipeline {
     this.log = log;
     this.inFlight = new Map();
     this.tracked = new Map();
+    this.payoutReservations = new Map();
+    this.proposalBudgetQueue = Promise.resolve();
+    this.proposalEligibility = null;
     this.tickCount = 0;
     this.alerter = new Alerter({
       log,
@@ -57,11 +60,107 @@ export class BurnPipeline {
       this.client.scanBurnRequests(this.vault,
         new Set([...ACTIVE, 'slashed', 'cancelled']))
     );
+    // Observe the whole scan before any async process starts. Payout budgeting
+    // and per-user proposal limits must see all in-flight burns, not just the
+    // requests whose async state machine happened to start first.
+    for (const { pubkey, request } of reqs) this.observeRequest(pubkey, request);
+    this.proposalEligibility = this.computeProposalEligibility(reqs);
     for (const { pubkey, request } of reqs) this.maybeProcess(pubkey, request);
     for (const id of this.tracked.keys()) {
       const e = this.tracked.get(id);
       if (e.finalStatus && TERMINAL.has(e.finalStatus)) this.tracked.delete(id);
     }
+  }
+
+  observeRequest(pda, req) {
+    const id = hex(req.requestId);
+    const status = accounts.statusName(req.status);
+    const meta = this.tracked.get(id) || {};
+    meta.status = status;
+    meta.wsxmrAmount = req.wsxmrAmount.toString();
+    meta.xmrAmount = req.xmrAmount.toString();
+    meta.user = req.user.toBase58();
+    meta.deadline = Number(req.deadline.toString());
+    meta.pda = pda.toBase58();
+    meta.lastSeenAt = Date.now();
+    this.tracked.set(id, meta);
+    return { id, status, meta };
+  }
+
+  /** Deterministically choose which requested burns may receive a new proposal.
+   * Already-proposed/committed burns consume a user's slots first; remaining
+   * slots are assigned to the oldest pending requests. Excess requests simply
+   * expire unproposed instead of tying up unbounded LP XMR liquidity. */
+  computeProposalEligibility(reqs) {
+    const cap = Number(cfg.burnMaxActivePerUser || 0);
+    if (cap <= 0) return null;
+    const usedByUser = new Map();
+    const candidates = [];
+    for (const { request } of reqs) {
+      const status = accounts.statusName(request.status);
+      const user = request.user.toBase58();
+      if (status === 'proposed' || status === 'committed') {
+        usedByUser.set(user, (usedByUser.get(user) || 0) + 1);
+      } else if (status === 'requested') {
+        candidates.push({
+          id: hex(request.requestId),
+          user,
+          deadline: Number(request.deadline.toString()),
+        });
+      }
+    }
+    candidates.sort((a, b) => (a.deadline - b.deadline) || a.id.localeCompare(b.id));
+    const eligible = new Set();
+    for (const c of candidates) {
+      const used = usedByUser.get(c.user) || 0;
+      if (used >= cap) continue;
+      eligible.add(c.id);
+      usedByUser.set(c.user, used + 1);
+    }
+    return eligible;
+  }
+
+  isProposalEligible(id) {
+    return !this.proposalEligibility || this.proposalEligibility.has(id);
+  }
+
+  payoutObligations() {
+    const byId = new Map();
+    for (const [id, meta] of this.tracked.entries()) {
+      if (meta.status !== 'proposed' && meta.status !== 'committed') continue;
+      const entry = this.store.get(id);
+      if (entry?.payoutState === 'relayed' && entry?.moneroTxHash) continue;
+      byId.set(id, BigInt(meta.xmrAmount || 0));
+    }
+    for (const [id, amount] of this.payoutReservations.entries()) byId.set(id, amount);
+    let total = 0n;
+    for (const amount of byId.values()) total += amount;
+    return { total, count: byId.size };
+  }
+
+  /** Serialize budget checks so concurrent scans cannot all pass using the
+   * same unlocked balance. This is a pre-proposal admission control only; the
+   * final transfer construction still performs wallet-rpc's authoritative
+   * unlocked-balance check. */
+  async assertPayoutBudget(id) {
+    if (!moneroWallet.isWalletConfigured() || process.env.SKIP_BURN_XMR_SEND === '1') return;
+    const run = this.proposalBudgetQueue.then(async () => {
+      const { unlockedBalance } = await moneroWallet.getBalance();
+      const { total, count } = this.payoutObligations();
+      const required = total + cfg.burnPayoutFeeBufferAtomic * BigInt(count);
+      if (unlockedBalance < required) {
+        throw new Error(
+          `insufficient unlocked XMR for burn obligations: have ${unlockedBalance}, need ${required} ` +
+          `across ${count} in-flight payout(s); refusing new propose_hash`
+        );
+      }
+    });
+    this.proposalBudgetQueue = run.catch(() => {});
+    return run;
+  }
+
+  releasePayoutReservation(id) {
+    this.payoutReservations.delete(id);
   }
 
   maybeProcess(pda, req) {
@@ -74,16 +173,7 @@ export class BurnPipeline {
   }
 
   async process(id, pda, req) {
-    const status = accounts.statusName(req.status);
-    const meta = this.tracked.get(id) || {};
-    meta.status = status;
-    meta.wsxmrAmount = req.wsxmrAmount.toString();
-    meta.xmrAmount = req.xmrAmount.toString();
-    meta.user = req.user.toBase58();
-    meta.deadline = Number(req.deadline.toString());
-    meta.pda = pda.toBase58();
-    meta.lastSeenAt = Date.now();
-    this.tracked.set(id, meta);
+    const { status, meta } = this.observeRequest(pda, req);
 
     const prior = this.store.get(id);
     if (!prior || prior.status !== status || prior.pda !== meta.pda) {
@@ -121,6 +211,15 @@ export class BurnPipeline {
   async propose(id, pda, req, meta) {
     const lp = this.client.payer;
 
+    if (!this.isProposalEligible(id)) {
+      const now = Date.now();
+      if (!meta.rateLimitedAt || now - meta.rateLimitedAt > 60_000) {
+        meta.rateLimitedAt = now;
+        this.log(`[burn ${id.slice(0, 8)}] proposal rate-limited: per-user active-burn budget is full`);
+      }
+      return;
+    }
+
     let entry = this.store.get(id);
     let secret;
     if (entry?.lpSecret) {
@@ -147,6 +246,12 @@ export class BurnPipeline {
     // same key as their spend key: the later user_secret reveal is then also the
     // private view key. The program enforces this for new requests; refuse to
     // pay any legacy/non-conforming request rather than stranding LP XMR.
+    if (!moneroCrypto.isCanonicalPrimeOrderPoint(Buffer.from(req.userPublicKey))) {
+      meta.autoProcessError = 'invalid user public key';
+      this.log(`[burn ${id.slice(0, 8)}] FATAL: user_public_key is not a canonical prime-order Ed25519 point — refusing XMR payout`);
+      return;
+    }
+
     if (!Buffer.from(req.userViewKey).equals(Buffer.from(req.userPublicKey))) {
       meta.autoProcessError = 'non-conforming burn view key';
       this.log(`[burn ${id.slice(0, 8)}] FATAL: user_view_key != user_public_key — refusing XMR payout`);
@@ -161,14 +266,27 @@ export class BurnPipeline {
     }
 
     // propose_hash on-chain FIRST — if the tx reverts, no XMR is sent to an
-    // unproposed shared address.
+    // unproposed shared address. Before creating that interactive obligation,
+    // reserve its payout against the currently unlocked wallet balance. This
+    // prevents a burst of burns (or one unlucky change-output lock) from turning
+    // later committed burns into par-slash liabilities the LP cannot pay.
     if (chainSpend.equals(ZERO32)) {
-      await this.client.rpcIx(
-        this.client.program.methods.proposeHash(
-          Array.from(commitment), Array.from(lpPub), Array.from(lpPub)
-        ).accounts({ lp: lp.publicKey, vault: this.vault, burnRequest: pda }),
-        []
-      );
+      const hadReservation = this.payoutReservations.has(id);
+      this.payoutReservations.set(id, BigInt(req.xmrAmount.toString()));
+      let proposalSubmitted = false;
+      try {
+        await this.assertPayoutBudget(id);
+        await this.client.rpcIx(
+          this.client.program.methods.proposeHash(
+            Array.from(commitment), Array.from(lpPub), Array.from(lpPub)
+          ).accounts({ lp: lp.publicKey, vault: this.vault, burnRequest: pda }),
+          []
+        );
+        proposalSubmitted = true;
+      } catch (e) {
+        if (!hadReservation && !proposalSubmitted) this.payoutReservations.delete(id);
+        throw e;
+      }
       this.log(`[burn ${id.slice(0, 8)}] propose_hash confirmed`);
     } else {
       this.log(`[burn ${id.slice(0, 8)}] proposal already on-chain, skipping`);
@@ -193,6 +311,7 @@ export class BurnPipeline {
   async ensurePayout(id, req, meta) {
     let entry = this.store.get(id);
     if (entry?.payoutState === 'relayed' && entry.moneroTxHash) {
+      this.releasePayoutReservation(id);
       meta.moneroTxHash = entry.moneroTxHash;
       return true;
     }
@@ -201,6 +320,7 @@ export class BurnPipeline {
     // outgoing-payment scan below rather than blindly paying again.
     if (entry?.moneroTxHash && !entry.payoutState) {
       this.store.set(id, { payoutState: 'relayed' });
+      this.releasePayoutReservation(id);
       meta.moneroTxHash = entry.moneroTxHash;
       return true;
     }
@@ -277,6 +397,7 @@ export class BurnPipeline {
             moneroTxHeight: existing.height || undefined,
           });
           meta.moneroTxHash = existing.txid;
+          this.releasePayoutReservation(id);
           this.log(`[burn ${id.slice(0, 8)}] adopted existing outgoing payout ${existing.txid}`);
           return true;
         }
@@ -308,6 +429,7 @@ export class BurnPipeline {
           this.store.set(id, { payoutState: 'relayed' });
           meta.moneroTxHash = entry.moneroTxHash;
           meta.autoProcessError = null;
+          this.releasePayoutReservation(id);
           this.log(`[burn ${id.slice(0, 8)}] XMR payout relayed: ${entry.moneroTxHash}`);
           return true;
         } catch (relayErr) {
@@ -321,6 +443,7 @@ export class BurnPipeline {
               moneroTxHeight: proof.height || undefined,
             });
             meta.moneroTxHash = entry.moneroTxHash;
+            this.releasePayoutReservation(id);
             this.log(`[burn ${id.slice(0, 8)}] payout already visible after relay uncertainty: ${entry.moneroTxHash}`);
             return true;
           }
@@ -414,6 +537,7 @@ export class BurnPipeline {
         }),
         []
       );
+      this.releasePayoutReservation(id);
       this.log(`[burn ${id.slice(0, 8)}] abandon_proposed_burn confirmed (expired proposal)`);
     } catch (e) {
       this.log(`[burn ${id.slice(0, 8)}] abandon_proposed_burn failed: ${e.message}`);
@@ -422,7 +546,7 @@ export class BurnPipeline {
 
   // ── Stage 2: committed → finalize_burn ──────────────────────────────────
   async finalize(id, pda, req, meta) {
-    const entry = this.store.get(id);
+    let entry = this.store.get(id);
     if (!entry?.lpSecret) {
       this.log(`[burn ${id.slice(0, 8)}] committed but no persisted lpSecret — cannot finalize`);
       return;
@@ -432,6 +556,45 @@ export class BurnPipeline {
       this.log(`[burn ${id.slice(0, 8)}] status moved to ${accounts.statusName(cur.status)} before finalize — skipping`);
       return;
     }
+
+    // A user confirmation does NOT end the payout duty. If proposal-time payout
+    // construction failed transiently (unlocked change, wallet timeout, daemon
+    // restart), re-enter the idempotent payout machine here while the on-chain
+    // reveal is still possible. Paying after confirmation is safe: it is the
+    // exact payment the user already locked in by committing.
+    const finalizeGraceSeconds = Number(process.env.BURN_FINALIZE_GRACE_SECONDS || 600);
+    const finalDeadline = meta.deadline + finalizeGraceSeconds;
+    const now = Math.floor(Date.now() / 1000);
+    if (now >= finalDeadline) {
+      await this.alerter.alert(
+        `burn-finalize-expired:${id}`,
+        `CRITICAL: committed burn ${id} passed its finalize deadline without secret reveal`,
+        { burn: id, deadline: meta.deadline, finalizeGraceSeconds }
+      );
+      this.log(`[burn ${id.slice(0, 8)}] finalize deadline passed — on-chain reveal is no longer possible`);
+      return;
+    }
+    if (process.env.SKIP_BURN_XMR_SEND !== '1') {
+      const payoutReady = await this.ensurePayout(id, req, meta);
+      entry = this.store.get(id) || {};
+      if (!payoutReady) {
+        const remaining = finalDeadline - now;
+        this.store.set(id, {
+          payoutMissing: true,
+          payoutError: `committed burn payout state is ${entry.payoutState || 'none'}; refusing to reveal secret`,
+        });
+        if (remaining < 3600) {
+          await this.alerter.alert(
+            `burn-payout-unpaid-late:${id}`,
+            `CRITICAL: committed burn ${id} is unpaid with ${remaining}s left before slash finality`,
+            { burn: id, remainingSeconds: remaining, payoutState: entry.payoutState || 'none' }
+          );
+        }
+        this.log(`[burn ${id.slice(0, 8)}] committed but payout is not relayed — retrying payout next tick`);
+        return;
+      }
+    }
+
     // Defense in depth: finalize reveals the LP secret, which is what makes the
     // shared XMR spendable by the user. Reveal only after the idempotent payout
     // state machine reached `relayed`, and re-prove daemon visibility with the
@@ -459,7 +622,9 @@ export class BurnPipeline {
         await moneroWallet.relayPayout(entry.moneroTxMetadata).catch(() => null);
         proof = await provePayment().catch(() => null);
       }
-      if (!proof) {
+      if (proof) {
+        this.store.set(id, { payoutMissing: false, payoutError: null });
+      } else {
         this.store.set(id, {
           payoutMissing: true,
           payoutError: 'payout tx could not be proven in pool/chain; refusing to reveal secret',
@@ -508,6 +673,7 @@ export class BurnPipeline {
 
   // ── Terminal: user revealed their secret (decline/slash) → LP sweeps back ─
   async sweepBack(id, req, meta) {
+    this.releasePayoutReservation(id);
     const entry = this.store.get(id);
     const userSecret = Buffer.from(req.userSecret || []);
     if (userSecret.length !== 32 || userSecret.equals(ZERO32)) {

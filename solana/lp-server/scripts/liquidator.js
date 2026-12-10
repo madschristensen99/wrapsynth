@@ -22,19 +22,23 @@
 //   BID_REF_PRICE_RAW         optional fixed collateral-base-units per 1 wsXMR override
 //   BID_ALLOW_UNPROFITABLE=1  bypass profitability guard (devnet rehearsals only)
 //
-import { SystemProgram } from '@solana/web3.js';
+import { Keypair, SystemProgram } from '@solana/web3.js';
 import {
   TOKEN_PROGRAM_ID,
   TOKEN_2022_PROGRAM_ID,
   getAssociatedTokenAddressSync,
   getAccount,
   createAssociatedTokenAccountIdempotentInstruction,
+  createInitializeAccountInstruction,
+  getMemoTransfer,
+  getMinimumBalanceForRentExemptAccount,
+  ACCOUNT_SIZE,
 } from '@solana/spl-token';
 import { WrapSynthClient, wsol } from '../../client/client.js';
 import {
   accruePoolLocal,
   sampleWindowTwap,
-  deployedBackingTwap,
+  kickBacking,
   staticLiquidationThreshold,
 } from '../../client/marketMath.js';
 import { coLpPositionsForVault } from '../../client/accounts.js';
@@ -81,6 +85,7 @@ function endogenousLiquidationThreshold(rawPool) {
   // transaction clock before sampling, so emulate that accrual locally.
   const now = Math.floor(Date.now() / 1000);
   const pool = accruePoolLocal(rawPool, now);
+  if (!BigInt(pool.oracleEnabled?.toString() || 0)) return null;
   const windows = pool.twapWindows.map((w) => Number(w.toString()));
   const samples = windows.map((w) => sampleWindowJs(pool, w));
   if (samples.some(([p, l]) => p === 0n || l === 0n)) return null;
@@ -104,17 +109,6 @@ function endogenousLiquidationThreshold(rawPool) {
     liquidationThreshold: (minPrice * 120n) / 100n,
     mintThreshold: (maxPrice * 150n + 99n) / 100n,
   };
-}
-
-// conservativeDeployedBacking mirrors the on-chain deployed_collateral_backing
-// (H1 fix): the collateral leg is reconstructed from invariant shares at the
-// weakest fully-elapsed TWAP window, capped at face, 70% haircut — never from
-// live reserves, which a same-transaction swap can move. Fails closed (0) while
-// any oracle window is unavailable, exactly like the program.
-function conservativeDeployedBacking(rawPool, vault) {
-  const now = Math.floor(Date.now() / 1000);
-  const pool = accruePoolLocal(rawPool, now);
-  return deployedBackingTwap(pool, vault, now);
 }
 
 function phaseOf(auction, now) {
@@ -251,6 +245,52 @@ async function ataCreations(needed) {
   return ixs;
 }
 
+/** L1: a user can enable Token-2022 MemoTransfer on their canonical ATA.
+ * Permissionless liquidation cannot add a memo to program-internal transfers,
+ * so use a freshly created extension-free auxiliary token account owned by the
+ * same user. The user retains full ownership; the keeper only funds rent. */
+async function wsxmrIncomingDestination(owner) {
+  const ata = wsxmrAta(owner);
+  let memoRequired = false;
+  try {
+    const acc = await getAccount(c.conn, ata, undefined, TOKEN_2022_PROGRAM_ID);
+    memoRequired = !!getMemoTransfer(acc)?.requireIncomingTransferMemos;
+  } catch {}
+  if (!memoRequired) {
+    return {
+      address: ata,
+      pre: await ataCreations([
+        { ata, owner, mint: c.wsxmrMint, programId: TOKEN_2022_PROGRAM_ID },
+      ]),
+      signers: [],
+      note: 'ata',
+    };
+  }
+
+  const account = Keypair.generate();
+  const rent = await getMinimumBalanceForRentExemptAccount(c.conn);
+  return {
+    address: account.publicKey,
+    pre: [
+      SystemProgram.createAccount({
+        fromPubkey: me.publicKey,
+        newAccountPubkey: account.publicKey,
+        lamports: rent,
+        space: ACCOUNT_SIZE,
+        programId: TOKEN_2022_PROGRAM_ID,
+      }),
+      createInitializeAccountInstruction(
+        account.publicKey,
+        c.wsxmrMint,
+        owner,
+        TOKEN_2022_PROGRAM_ID,
+      ),
+    ],
+    signers: [account],
+    note: 'memo-safe auxiliary account',
+  };
+}
+
 async function scanPositionsForVault(vaultKey) {
   // GPA with the vault memcmp filter; keepers run on dedicated RPC infra.
   try {
@@ -276,13 +316,16 @@ async function unwindVaultPositions(vaultKey) {
     try {
       const vaultAcc = await c.program.account.vault.fetch(vaultKey);
       const userCollAta = collAta(pos.user);
-      const userWsxmrAta = wsxmrAta(pos.user);
+      const userWsxmrDest = await wsxmrIncomingDestination(pos.user);
+      const userWsxmrAta = userWsxmrDest.address;
       const lpWsxmrAta = wsxmrAta(vaultAcc.lpAddress);
-      const pre = await ataCreations([
-        { ata: userCollAta, owner: pos.user, mint: c.collateralMint, programId: TOKEN_PROGRAM_ID },
-        { ata: userWsxmrAta, owner: pos.user, mint: c.wsxmrMint, programId: TOKEN_2022_PROGRAM_ID },
-        ...(pos.user.equals(vaultAcc.lpAddress) ? [] : [{ ata: lpWsxmrAta, owner: vaultAcc.lpAddress, mint: c.wsxmrMint, programId: TOKEN_2022_PROGRAM_ID }]),
-      ]);
+      const pre = [
+        ...userWsxmrDest.pre,
+        ...(await ataCreations([
+          { ata: userCollAta, owner: pos.user, mint: c.collateralMint, programId: TOKEN_PROGRAM_ID },
+          ...(pos.user.equals(vaultAcc.lpAddress) ? [] : [{ ata: lpWsxmrAta, owner: vaultAcc.lpAddress, mint: c.wsxmrMint, programId: TOKEN_2022_PROGRAM_ID }]),
+        ])),
+      ];
       const sig = await c.rpcIx(
         c.program.methods.unwindCoLp().accounts({
           caller: me.publicKey,
@@ -301,9 +344,9 @@ async function unwindVaultPositions(vaultKey) {
           collateralTokenProgram: TOKEN_PROGRAM_ID,
           tokenProgram: TOKEN_2022_PROGRAM_ID,
         }).preInstructions(pre),
-        []
+        userWsxmrDest.signers
       );
-      console.log(`    unwound position ${pubkey.toBase58().slice(0, 8)} — ${sig}`);
+      console.log(`    unwound position ${pubkey.toBase58().slice(0, 8)} (${userWsxmrDest.note}) — ${sig}`);
     } catch (e) {
       console.log(`    unwind_co_lp failed: ${e.message?.slice(0, 120)}`);
     }
@@ -321,10 +364,9 @@ async function resolveVaultBurns(vaultKey, auction) {
   console.log(`    resolving ${burns.length} in-flight burn(s)`);
   for (const { pubkey, request } of burns) {
     try {
-      const userWsxmrAta = wsxmrAta(request.user);
-      const pre = await ataCreations([
-        { ata: userWsxmrAta, owner: request.user, mint: c.wsxmrMint, programId: TOKEN_2022_PROGRAM_ID },
-      ]);
+      const userWsxmrDest = await wsxmrIncomingDestination(request.user);
+      const userWsxmrAta = userWsxmrDest.address;
+      const pre = userWsxmrDest.pre;
       const sig = await c.rpcIx(
         c.program.methods.resolveBurnForAuction().accounts({
           caller: me.publicKey,
@@ -342,9 +384,9 @@ async function resolveVaultBurns(vaultKey, auction) {
           tokenProgram: TOKEN_2022_PROGRAM_ID,
           systemProgram: SystemProgram.programId,
         }).preInstructions(pre),
-        []
+        userWsxmrDest.signers
       );
-      console.log(`    resolved burn ${pubkey.toBase58().slice(0, 8)} — ${sig}`);
+      console.log(`    resolved burn ${pubkey.toBase58().slice(0, 8)} (${userWsxmrDest.note}) — ${sig}`);
     } catch (e) {
       console.log(`    resolve_burn_for_auction failed: ${e.message?.slice(0, 120)}`);
     }
@@ -545,9 +587,9 @@ async function pass() {
         oracleNote = 'endogenous';
       }
     } catch {}
-    const deployedRisk = pool ? conservativeDeployedBacking(pool, v) : 0n;
-    const burnLock = BigInt(v.burnLockedCollateral?.toString() || 0);
-    const backing = free + (burnLock < BigInt(v.lockedCollateral.toString()) ? burnLock : BigInt(v.lockedCollateral.toString())) + deployedRisk;
+    // Shared M1 mirror: oracle-disabled static mode values deployed co-LP at
+    // the fixed 70% face haircut; oracle-active mode uses conservative TWAP.
+    const backing = pool ? kickBacking(pool, v, now) : free;
     const neededLiq = required(obligations, liqThreshold);
     if (backing >= neededLiq) continue;
     console.log(`    undercovered at ${oracleNote} terms: backing ${backing} < required ${neededLiq}`);

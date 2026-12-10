@@ -48,6 +48,12 @@ export const cfg = {
   lpMinCoverageBps: Number(process.env.LP_MIN_COVERAGE_BPS || 11500),
   lpCoLpStressBps: Number(process.env.LP_COLP_STRESS_BPS || 3000),
 
+  // Burn admission control. Burns are interactive obligations once proposed;
+  // bound concurrent proposals per user and reserve a conservative fee buffer
+  // per unpaid payout before committing the LP on-chain.
+  burnMaxActivePerUser: Number(process.env.LP_BURN_MAX_ACTIVE_PER_USER || 3),
+  burnPayoutFeeBufferAtomic: BigInt(process.env.LP_BURN_PAYOUT_FEE_BUFFER_ATOMIC || 100_000_000),
+
   // Terminal sweep recovery retries. Sweep attempts are expensive because they
   // create/refresh a temporary Monero wallet, so failures back off instead of
   // running on every scan tick.

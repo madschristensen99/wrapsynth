@@ -21,4 +21,14 @@ assert.equal(fs.statSync(file).mode & 0o777, 0o600);
 const reread = new JsonStore(file);
 assert.equal(reread.get('mint-a').lpSecret, 'ab'.repeat(32));
 assert.equal(reread.get('mint-a').depositWalletPassword, 'random-per-mint');
+
+// M3 regression: a wrong key is an authentication failure and must never fall
+// back to an empty in-memory ledger that loses every in-flight reveal secret.
+process.env.LP_STORE_KEY = 'f'.repeat(64);
+assert.throws(
+  () => new JsonStore(file),
+  /cannot be authenticated\/decrypted|refusing to start empty/,
+);
+process.env.LP_STORE_KEY = '0123456789abcdef'.repeat(4);
+assert.equal(new JsonStore(file).get('mint-a').lpSecret, 'ab'.repeat(32));
 console.log('store-encryption-ok');
