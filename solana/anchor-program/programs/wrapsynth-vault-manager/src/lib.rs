@@ -279,8 +279,8 @@ pub mod wrapsynth_vault_manager {
 
     // ── Auction Liquidation (permissionless kick → Dutch auction) ────────────
 
-    /// Kick a vault — post a bond and open the grace window. Permissionless;
-    /// no solvency proof required. (EVM kick parity.)
+    /// Kick a vault — post a bond and open the grace window. Permissionless,
+    /// but objectively coverage-gated: healthy vaults cannot be kicked.
     pub fn kick(ctx: Context<Kick>) -> Result<()> {
         auction::kick(ctx)
     }
@@ -310,8 +310,8 @@ pub mod wrapsynth_vault_manager {
         auction::bid(ctx)
     }
 
-    /// Resolve a no-bid auction — freeze the vault, return the bond.
-    /// (EVM resolveKick parity.)
+    /// Resolve a no-bid auction — freeze the vault. Inconclusive auctions
+    /// forfeit the bond to vault equity; zero-debt resolutions refund it as a cure.
     pub fn resolve_kick(ctx: Context<ResolveKick>) -> Result<()> {
         auction::resolve_kick(ctx)
     }

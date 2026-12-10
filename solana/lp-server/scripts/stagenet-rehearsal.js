@@ -52,7 +52,7 @@ const nonce = await c.nextNonce();
 const sec = secrets.makeSecret();
 const xmrAmt = XMR_ATOMIC;
 const id = mintRequestId(user.publicKey, vault, xmrAmt, sec.commitment, nonce);
-const reqPda = c.mintRequestPda(id);
+const reqPda = c.mintRequestPda(id, user.publicKey);
 console.log('initiating mint, request id:', Buffer.from(id).toString('hex').slice(0, 16), '…');
 await c.rpcIx(c.program.methods.initiateMint(
   new BN(xmrAmt.toString()), Array.from(sec.commitment), Array.from(sec.pubKey), Array.from(id), 1000, new BN('18446744073709551615')
@@ -149,7 +149,7 @@ const burnNonce = await c.nextNonce();
 const bSec = secrets.makeSecret();
 const { burnRequestId } = await import('../../client/pdas.js');
 const burnId = burnRequestId(user.publicKey, vault, BURN_AMT, burnNonce);
-const burnPda = c.burnRequestPda(burnId);
+const burnPda = c.burnRequestPda(burnId, user.publicKey);
 console.log('requesting burn of', BURN_AMT.toString(), 'wsxmr units');
 await c.rpcIx(c.program.methods.requestBurn(
   new BN(BURN_AMT.toString()), Array.from(bSec.commitment), Array.from(bSec.pubKey), Array.from(bSec.pubKey), Array.from(burnId), 0

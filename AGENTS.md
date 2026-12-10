@@ -110,7 +110,7 @@ The repo has NO deploy keypair for the production program id `DtHeijz...`; `targ
 - Background validator survival: start with `setsid solana-test-validator ... < /dev/null > log 2>&1 &` inside the SAME long-lived shell that later runs mocha; do not chain `cd && ... &` — `&` binds the whole chain, so mocha then runs in the original cwd.
 - The IDL `address` field must match the localnet deploy keypair for tests: after patching declare_id to 8jHUsfb8… also sed target/idl/wrapsynth_vault_manager.json AND types/wrapsynth_vault_manager.ts. Revert all three before the production anchor build.
 - Optional on-chain accounts (Option<AccountInfo>, e.g. kicker_collateral_ata) must be passed explicitly as `null` by anchor-ts callers — omitting the key errors with "Account `x` not provided".
-- Post-M3 unwind semantics: the vault's wsXMR share is burned against vault debt in unwind_co_lp; the lp_wsxmr_ata account no longer exists on UnwindCoLP and LP wallets see zero wsXMR delta.
+- Post-M3/L2 unwind semantics: the vault's wsXMR share is burned against vault debt only up to the outstanding obligation; any debtless excess is returned to the LP. UnwindCoLP has an OPTIONAL `lp_wsxmr_ata` account — pass `null` for direct LP positions (user ATA is already LP-owned), pass the LP's wsXMR ATA for external-user positions. The constraint `lp_wsxmr_ata.owner == vault.lp_address` is enforced when supplied.
 - Mint/burn user slippage bounds: initiate_mint(xmr_amount, commitment, pubkey, request_id, max_fee_bps, max_griefing_deposit) and request_burn(..., min_burn_reward_bps). Scripts pass generous bounds (1000bps/u64max/0); the frontend passes the vault's current configured values.
 
 
@@ -122,3 +122,22 @@ The repo has NO deploy keypair for the production program id `DtHeijz...`; `targ
 - Oracle activation requires `set_oracle_enabled(true)` in addition to market floors. Vault creation requires a `vault_allowlist` entry while the beta allowlist is enabled; pass `vaultAllowlistEntry` in `createVault` accounts (or `null` when testing rejection).
 - `transfer_authority` is now propose-only and must be completed by `accept_authority` from the pending key. `pauser` can pause but not unpause.
 - LP/keeper transaction plumbing adds compute-unit price by default (`PRIORITY_FEE_MICROLAMPORTS`, default 1000). Set it to 0 to disable. The LP server keys mints only for on-chain whitelisted minters unless `LP_KEY_UNWHITELISTED_MINTS=1` or `LP_MINTER_ALLOWLIST` is set.
+
+## Solana suite status after round-3 remediation (2026-12-09)
+- 14/17 passing on localnet test-lifecycle. GREEN: all round-3 regressions — C1 atomic burn+kick+redeem PoC, N1/M5/M6 grace-gate/cure-refund, burn slash/decline/force-settle recovery, L1 debt-free unwind, Tier-0 substitution, H1/M2 + H3/H2, bootstrap caps, mint pause governance.
+- CRITICAL IDL lesson: several cascading test failures (Tier-0, burn recovery wsxmr_mint wrong-program) were caused by a STALE target/idl — anchor-ts serializes accounts in IDL order, so after any account-struct change the IDL MUST be regenerated with `anchor build` BEFORE running the suite (cargo build-sbf alone does not regenerate it). Correct test sequence: patch declare_id → `anchor build` (fresh IDL+types) → `cargo build-sbf --features test-lifecycle` (overwrite .so with test timing) → run mocha.
+- Remaining 3 failures are the PRE-EXISTING endogenous-oracle test-design cluster (oracle activation "expected rejection", resolve/auction tests failing kick with 0x17a9 VaultHealthyEndogenous because endogenous activation never engages in the suite). Same root cause, documented before this round; NOT caused by the remediation. Fixing them is required before mainnet (audit checklist) but is a test-economics rewrite, not a program fix.
+- L4 landed: enabling the endogenous oracle and disabling the vault allowlist are now two-step timelocked (`SECURITY_FLAG_TIMELOCK_SECONDS`, 5s test / 24h prod). The protective directions (oracle disable, allowlist enable) stay immediate. New fields: `MarketPool.oracle_enable_after`, `GlobalState.allowlist_disable_after` — fresh deployment required.
+- solana/frontend/idl.json is a MANUAL copy of the production target IDL — sync it after every production build and rebuild sdk.js (browserClient bundles idl.json).
+
+## Dec 2026 round-3 mainnet-readiness remediation (C1/H1/M1-M4 audit)
+- Mint/burn/co-LP REQUEST PDAs are now keyed by user: seeds `[seed, user_pubkey, request_id]`. Client helpers take `(id, user, programId)`. LP-server scan paths are unaffected (filter by vault, use account pubkey). Never derive request PDAs without the user key.
+- Kick/cure obligations exclude `pending_burn_debt` (mirroring pending-mint exclusion). The liquidator must mirror exactly: `obligations = debt - pendingBurnDebt`, NOT `debt + pendingDebt`.
+- `redeem_par` requires `auction.auction_opened` (error `RedemptionNotOpen`) and caps amount at `actual_debt - pending_burn_debt`.
+- `request_burn` requires `user_view_key == user_public_key` (Solana convention: spend key IS the view key). `_sweepBurnShared` uses the revealed spend secret directly as the private view key — do NOT apply the EVM keccak-derived-view-key convention. LP server refuses non-conforming legacy burns before sending XMR.
+- `resolve_burn_for_auction` refuses to slash a Committed burn before its own `deadline + BURN_FINALIZE_GRACE` unless the LP already revealed.
+- Parked/expired mint bonds slash to the USER even after liquidation nonce bump (they were never part of the liquidation offer).
+- `CancelMint` no longer has an `lp_returns` account.
+- `bid` always refunds the kick bond (kicks are coverage-gated, so low clearing fractions are beta-floor artifacts, not wrongful kicks); inconclusive resolve_kick still forfeits to vault equity.
+- killSwitch runs under the least-privileged `pauser` key; authority is fallback-only. `provide_lp_key`/`set_mint_ready` reject while mint_paused.
+- `WrapSynthClient` constructor throws if `program.programId != cfg.programId` (stale IDL guard, L6); mainnet-setup asserts `idl.address == PROGRAM_ID`. NOTE: this means the Node client CANNOT be used against the patched test-id IDL — expected, fail-fast is the point.

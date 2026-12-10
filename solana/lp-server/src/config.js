@@ -18,6 +18,12 @@ export const cfg = {
   // How often to scan request accounts for our vault
   pollMs: Number(process.env.POLL_MS || 15000),
 
+  // Deadline alerting. ALERT_WEBHOOK_URL is optional; critical alerts are always
+  // written to the service log. Defaults match the audit-required T-10 minutes.
+  deadlineAlertSeconds: Number(process.env.DEADLINE_ALERT_SECONDS || 600),
+  alertRepeatMs: Number(process.env.ALERT_REPEAT_MS || 5 * 60 * 1000),
+  alertWebhookUrl: process.env.ALERT_WEBHOOK_URL || null,
+
   // Mint pipeline tuning. By default the LP only engages requests from its
   // on-chain curated minter whitelist (or LP_MINTER_ALLOWLIST when provided);
   // LP_KEY_UNWHITELISTED_MINTS=1 restores the old permissive devnet behavior.

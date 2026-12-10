@@ -195,7 +195,8 @@ pub fn deposit_collateral(ctx: Context<DepositCollateral>, amount: u64) -> Resul
                 let obligations = get_actual_debt(
                     vault.normalized_debt,
                     ctx.accounts.global_state.load()?.global_debt_index,
-                );
+                )
+                .saturating_sub(vault.pending_burn_debt);
                 if total_backing_with_market(&ctx.accounts.market_pool, vault)
                     >= required_collateral(obligations, threshold)
                 {
@@ -363,7 +364,12 @@ pub fn withdraw_collateral(ctx: Context<WithdrawCollateral>, amount: u64) -> Res
     );
 
     let global = &ctx.accounts.global_state.load()?;
+    // Burn debt is backed by its own excluded lock, just like engaged mint debt
+    // is backed by the mint key bond. Excluding both sides keeps withdrawal
+    // coverage consistent and prevents small in-flight burns from freezing LP
+    // collateral withdrawals.
     let obligations = get_actual_debt(vault.normalized_debt, global.global_debt_index)
+        .saturating_sub(vault.pending_burn_debt)
         .saturating_add(vault.pending_debt);
     let threshold = coverage_threshold(&mut ctx.accounts.market_pool, vault)?;
     let new_collateral = vault.collateral_amount - amount;
@@ -478,7 +484,7 @@ pub fn repay_debt(ctx: Context<RepayDebt>, wsxmr_amount: u64) -> Result<()> {
         let post_debt = get_actual_debt(vault.normalized_debt, global_debt_index);
         // Match kick coverage accounting (M1): pending mint debt is backed by
         // excluded key bonds, so neither side enters the cure check.
-        let obligations = post_debt;
+        let obligations = post_debt.saturating_sub(vault.pending_burn_debt);
         if total_backing_with_market(&ctx.accounts.market_pool, vault)
             >= required_collateral(obligations, threshold)
         {

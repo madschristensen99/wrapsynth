@@ -224,6 +224,10 @@ pub fn provide_lp_key(
         WrapSynthError::InvalidStatus
     );
     require!(
+        ctx.accounts.global_state.load()?.mint_paused == 0,
+        WrapSynthError::MintPaused
+    );
+    require!(
         ctx.accounts.lp.key() == ctx.accounts.vault.lp_address,
         WrapSynthError::Unauthorized
     );
@@ -356,6 +360,10 @@ pub fn set_mint_ready(ctx: Context<SetMintReady>) -> Result<()> {
     require!(
         request.status == MintStatus::KeyProvided,
         WrapSynthError::InvalidStatus
+    );
+    require!(
+        ctx.accounts.global_state.load()?.mint_paused == 0,
+        WrapSynthError::MintPaused
     );
     require!(
         ctx.accounts.lp.key() == ctx.accounts.vault.lp_address,
@@ -873,45 +881,43 @@ pub fn reclaim_parked_deposit(ctx: Context<ReclaimParkedDeposit>) -> Result<()> 
 
     let vault_account_info = ctx.accounts.vault.to_account_info();
     let vault = &mut ctx.accounts.vault;
-    // Release the key bond reservation. If the vault was not liquidated, slash it
-    // to the user — the LP never revealed lp_secret. If liquidated (nonce changed),
-    // release it back to the vault's free balance instead of leaving it locked.
+    // Release the key bond reservation and slash it to the user even when a
+    // liquidation bumped the mint nonce. Liquidation deliberately excludes these
+    // locks from offered collateral; returning them to the vault afterward would
+    // let the LP keep the bond despite never revealing the secret needed to
+    // recover the user's parked XMR.
     if request.locked_collateral > 0 {
-        if request.vault_mint_nonce == vault.mint_nonce {
-            if vault.locked_collateral >= request.locked_collateral {
-                vault.locked_collateral -= request.locked_collateral;
-            }
-            // Total model: the slashed bond leaves the vault to the user.
-            vault.collateral_amount = vault
-                .collateral_amount
-                .saturating_sub(request.locked_collateral);
-            ctx.accounts.initiator_returns.collateral_amount = ctx
-                .accounts
-                .initiator_returns
-                .collateral_amount
-                .checked_add(request.locked_collateral)
-                .ok_or(WrapSynthError::MathOverflow)?;
-            let __global_pending_collateral_cur =
-                ctx.accounts.global_state.load()?.global_pending_collateral;
-            ctx.accounts
-                .global_state
-                .load_mut()?
-                .global_pending_collateral = __global_pending_collateral_cur
-                .checked_add(request.locked_collateral)
-                .ok_or(WrapSynthError::MathOverflow)?;
-            slash_to_pool(
-                vault,
-                &vault_account_info,
-                &ctx.accounts.vault_collateral_escrow.to_account_info(),
-                &ctx.accounts.collateral_mint.to_account_info(),
-                &ctx.accounts.collateral_escrow.to_account_info(),
-                &ctx.accounts.collateral_token_program,
-                request.locked_collateral,
-                COLLATERAL_TOKEN_DECIMALS,
-            )?;
-        } else if vault.locked_collateral >= request.locked_collateral {
+        if vault.locked_collateral >= request.locked_collateral {
             vault.locked_collateral -= request.locked_collateral;
         }
+        // Total model: the slashed bond leaves the vault to the user.
+        vault.collateral_amount = vault
+            .collateral_amount
+            .saturating_sub(request.locked_collateral);
+        ctx.accounts.initiator_returns.collateral_amount = ctx
+            .accounts
+            .initiator_returns
+            .collateral_amount
+            .checked_add(request.locked_collateral)
+            .ok_or(WrapSynthError::MathOverflow)?;
+        let __global_pending_collateral_cur =
+            ctx.accounts.global_state.load()?.global_pending_collateral;
+        ctx.accounts
+            .global_state
+            .load_mut()?
+            .global_pending_collateral = __global_pending_collateral_cur
+            .checked_add(request.locked_collateral)
+            .ok_or(WrapSynthError::MathOverflow)?;
+        slash_to_pool(
+            vault,
+            &vault_account_info,
+            &ctx.accounts.vault_collateral_escrow.to_account_info(),
+            &ctx.accounts.collateral_mint.to_account_info(),
+            &ctx.accounts.collateral_escrow.to_account_info(),
+            &ctx.accounts.collateral_token_program,
+            request.locked_collateral,
+            COLLATERAL_TOKEN_DECIMALS,
+        )?;
     }
 
     if request.griefing_deposit > 0 {
@@ -1015,45 +1021,41 @@ pub fn sweep_unclaimed_expired_mint(ctx: Context<SweepUnclaimedExpiredMint>) -> 
     emit_mint_lifecycle(request, MINT_EVENT_UNCLAIMED_SWEPT);
     vault.pending_mint_count = vault.pending_mint_count.saturating_sub(1);
 
-    // Release the par-value lock. If the vault was not liquidated, slash it to
-    // the user — the LP ghosted. If liquidated (nonce changed), release it back
-    // to the vault's free balance instead of leaving it locked forever.
+    // Release the par-value lock and slash it to the user even when liquidation
+    // bumped the mint nonce. The lock was excluded from the liquidation offer,
+    // so the user must retain the same bond protection after the auction.
     if request.locked_collateral > 0 {
-        if request.vault_mint_nonce == vault.mint_nonce {
-            if vault.locked_collateral >= request.locked_collateral {
-                vault.locked_collateral -= request.locked_collateral;
-            }
-            // Total model: the slashed lock leaves the vault to the user.
-            vault.collateral_amount = vault
-                .collateral_amount
-                .saturating_sub(request.locked_collateral);
-            ctx.accounts.initiator_returns.collateral_amount = ctx
-                .accounts
-                .initiator_returns
-                .collateral_amount
-                .checked_add(request.locked_collateral)
-                .ok_or(WrapSynthError::MathOverflow)?;
-            let __global_pending_collateral_cur =
-                ctx.accounts.global_state.load()?.global_pending_collateral;
-            ctx.accounts
-                .global_state
-                .load_mut()?
-                .global_pending_collateral = __global_pending_collateral_cur
-                .checked_add(request.locked_collateral)
-                .ok_or(WrapSynthError::MathOverflow)?;
-            slash_to_pool(
-                vault,
-                &vault_account_info,
-                &ctx.accounts.vault_collateral_escrow.to_account_info(),
-                &ctx.accounts.collateral_mint.to_account_info(),
-                &ctx.accounts.collateral_escrow.to_account_info(),
-                &ctx.accounts.collateral_token_program,
-                request.locked_collateral,
-                COLLATERAL_TOKEN_DECIMALS,
-            )?;
-        } else if vault.locked_collateral >= request.locked_collateral {
+        if vault.locked_collateral >= request.locked_collateral {
             vault.locked_collateral -= request.locked_collateral;
         }
+        // Total model: the slashed lock leaves the vault to the user.
+        vault.collateral_amount = vault
+            .collateral_amount
+            .saturating_sub(request.locked_collateral);
+        ctx.accounts.initiator_returns.collateral_amount = ctx
+            .accounts
+            .initiator_returns
+            .collateral_amount
+            .checked_add(request.locked_collateral)
+            .ok_or(WrapSynthError::MathOverflow)?;
+        let __global_pending_collateral_cur =
+            ctx.accounts.global_state.load()?.global_pending_collateral;
+        ctx.accounts
+            .global_state
+            .load_mut()?
+            .global_pending_collateral = __global_pending_collateral_cur
+            .checked_add(request.locked_collateral)
+            .ok_or(WrapSynthError::MathOverflow)?;
+        slash_to_pool(
+            vault,
+            &vault_account_info,
+            &ctx.accounts.vault_collateral_escrow.to_account_info(),
+            &ctx.accounts.collateral_mint.to_account_info(),
+            &ctx.accounts.collateral_escrow.to_account_info(),
+            &ctx.accounts.collateral_token_program,
+            request.locked_collateral,
+            COLLATERAL_TOKEN_DECIMALS,
+        )?;
     }
 
     if request.griefing_deposit > 0 {
@@ -1106,7 +1108,7 @@ pub struct InitiateMint<'info> {
         init,
         payer = initiator,
         space = MintRequest::LEN,
-        seeds = [MINT_REQUEST_SEED, request_id.as_ref()],
+        seeds = [MINT_REQUEST_SEED, initiator.key().as_ref(), request_id.as_ref()],
         bump,
     )]
     pub mint_request: Box<Account<'info, MintRequest>>,
@@ -1149,7 +1151,7 @@ pub struct SetMintReady<'info> {
 
     #[account(
         mut,
-        seeds = [MINT_REQUEST_SEED, mint_request.request_id.as_ref()],
+        seeds = [MINT_REQUEST_SEED, mint_request.initiator.as_ref(), mint_request.request_id.as_ref()],
         bump = mint_request.bump,
         constraint = mint_request.lp_vault == vault.key() @ WrapSynthError::Unauthorized,
     )]
@@ -1180,7 +1182,7 @@ pub struct FinalizeMint<'info> {
 
     #[account(
         mut,
-        seeds = [MINT_REQUEST_SEED, mint_request.request_id.as_ref()],
+        seeds = [MINT_REQUEST_SEED, mint_request.initiator.as_ref(), mint_request.request_id.as_ref()],
         bump = mint_request.bump,
         constraint = mint_request.lp_vault == vault.key() @ WrapSynthError::InvalidMintRequest,
     )]
@@ -1263,7 +1265,7 @@ pub struct ProvideLPKey<'info> {
 
     #[account(
         mut,
-        seeds = [MINT_REQUEST_SEED, mint_request.request_id.as_ref()],
+        seeds = [MINT_REQUEST_SEED, mint_request.initiator.as_ref(), mint_request.request_id.as_ref()],
         bump = mint_request.bump,
         constraint = mint_request.lp_vault == vault.key() @ WrapSynthError::Unauthorized,
     )]
@@ -1278,7 +1280,7 @@ pub struct RevealSecret<'info> {
 
     #[account(
         mut,
-        seeds = [MINT_REQUEST_SEED, mint_request.request_id.as_ref()],
+        seeds = [MINT_REQUEST_SEED, mint_request.initiator.as_ref(), mint_request.request_id.as_ref()],
         bump = mint_request.bump,
     )]
     pub mint_request: Box<Account<'info, MintRequest>>,
@@ -1307,7 +1309,7 @@ pub struct AbandonKeyProvidedMint<'info> {
 
     #[account(
         mut,
-        seeds = [MINT_REQUEST_SEED, mint_request.request_id.as_ref()],
+        seeds = [MINT_REQUEST_SEED, mint_request.initiator.as_ref(), mint_request.request_id.as_ref()],
         bump = mint_request.bump,
         constraint = mint_request.lp_vault == vault.key() @ WrapSynthError::Unauthorized,
     )]
@@ -1347,7 +1349,7 @@ pub struct ReclaimParkedDeposit<'info> {
 
     #[account(
         mut,
-        seeds = [MINT_REQUEST_SEED, mint_request.request_id.as_ref()],
+        seeds = [MINT_REQUEST_SEED, mint_request.initiator.as_ref(), mint_request.request_id.as_ref()],
         bump = mint_request.bump,
         constraint = mint_request.lp_vault == vault.key() @ WrapSynthError::InvalidMintRequest,
     )]
@@ -1407,7 +1409,7 @@ pub struct ClaimGriefingDeposit<'info> {
 
     #[account(
         mut,
-        seeds = [MINT_REQUEST_SEED, mint_request.request_id.as_ref()],
+        seeds = [MINT_REQUEST_SEED, mint_request.initiator.as_ref(), mint_request.request_id.as_ref()],
         bump = mint_request.bump,
         constraint = mint_request.lp_vault == vault.key() @ WrapSynthError::Unauthorized,
     )]
@@ -1447,7 +1449,7 @@ pub struct SweepUnclaimedExpiredMint<'info> {
 
     #[account(
         mut,
-        seeds = [MINT_REQUEST_SEED, mint_request.request_id.as_ref()],
+        seeds = [MINT_REQUEST_SEED, mint_request.initiator.as_ref(), mint_request.request_id.as_ref()],
         bump = mint_request.bump,
         constraint = mint_request.lp_vault == vault.key() @ WrapSynthError::InvalidMintRequest,
     )]
@@ -1512,7 +1514,7 @@ pub struct CancelMint<'info> {
 
     #[account(
         mut,
-        seeds = [MINT_REQUEST_SEED, mint_request.request_id.as_ref()],
+        seeds = [MINT_REQUEST_SEED, mint_request.initiator.as_ref(), mint_request.request_id.as_ref()],
         bump = mint_request.bump,
         constraint = mint_request.lp_vault == vault.key() @ WrapSynthError::InvalidMintRequest,
     )]
@@ -1526,15 +1528,6 @@ pub struct CancelMint<'info> {
         constraint = initiator_returns.owner == mint_request.initiator @ WrapSynthError::InvalidMintRequest,
     )]
     pub initiator_returns: Box<Account<'info, PendingReturns>>,
-
-    /// Pre-existing PendingReturns for vault LP.
-    #[account(
-        mut,
-        seeds = [PENDING_RETURNS_SEED, vault.lp_address.as_ref()],
-        bump = lp_returns.bump,
-        constraint = lp_returns.owner == vault.lp_address @ WrapSynthError::Unauthorized,
-    )]
-    pub lp_returns: Box<Account<'info, PendingReturns>>,
 
     // ── Accounts required only for the SECRET_REVEALED branch (inline finalize) ──
     #[account(

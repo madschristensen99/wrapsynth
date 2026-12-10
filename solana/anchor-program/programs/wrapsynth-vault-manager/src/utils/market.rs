@@ -100,7 +100,7 @@ pub fn accrue_market(pool: &mut MarketPool) -> Result<()> {
 /// Sample one fully elapsed window. Returns (time-weighted arithmetic price,
 /// time-weighted harmonic liquidity). Bucket-boundary integrals are prorated;
 /// boundary error is bounded to one bucket on each side, and bucket width is
-/// configured as long_window/128 so the effect is small and short-lived.
+/// configured as long_window/31 so the 32-bucket ring covers the longest window.
 pub fn sample_window(pool: &MarketPool, window: u32) -> (u128, u128) {
     if window == 0 || pool.bucket_width <= 0 {
         return (0, 0);

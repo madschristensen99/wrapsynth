@@ -66,7 +66,7 @@ pub const MINT_READY_EXTENSION: i64 = 90;
 #[cfg(not(feature = "test-lifecycle"))]
 pub const MINT_READY_EXTENSION: i64 = 7_200;
 #[cfg(feature = "test-lifecycle")]
-pub const BURN_COMMIT_TIMEOUT: i64 = 120;
+pub const BURN_COMMIT_TIMEOUT: i64 = 30;
 #[cfg(not(feature = "test-lifecycle"))]
 pub const BURN_COMMIT_TIMEOUT: i64 = 7_200;
 #[cfg(feature = "test-lifecycle")]
@@ -151,6 +151,22 @@ pub const INITIAL_DEBT_INDEX: u64 = 1_000_000_000_000_000_000; // 1e18
 pub const BOOTSTRAP_CAP_TIMELOCK_SECONDS: i64 = 5;
 #[cfg(not(feature = "test-lifecycle"))]
 pub const BOOTSTRAP_CAP_TIMELOCK_SECONDS: i64 = 86_400;
+/// Activation window for a timelocked cap proposal. A stale proposal cannot be
+/// activated indefinitely after market or exposure conditions have changed.
+#[cfg(feature = "test-lifecycle")]
+pub const BOOTSTRAP_CAP_PROPOSAL_TTL_SECONDS: i64 = 60;
+#[cfg(not(feature = "test-lifecycle"))]
+pub const BOOTSTRAP_CAP_PROPOSAL_TTL_SECONDS: i64 = 86_400;
+
+/// Two-step timelock for security-flag changes that weaken holder protection:
+/// enabling the endogenous oracle (re-prices every vault's liquidation
+/// threshold in one transaction) and disabling the vault-creator allowlist.
+/// The protective directions (oracle disable, allowlist enable) stay immediate
+/// so incident response is never delayed.
+#[cfg(feature = "test-lifecycle")]
+pub const SECURITY_FLAG_TIMELOCK_SECONDS: i64 = 5;
+#[cfg(not(feature = "test-lifecycle"))]
+pub const SECURITY_FLAG_TIMELOCK_SECONDS: i64 = 86_400;
 
 // PDA seeds
 pub const GLOBAL_STATE_SEED: &[u8] = b"global_state";

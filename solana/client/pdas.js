@@ -48,10 +48,10 @@ export const vaultAllowlistPda = (lp, pid) =>
 export const vaultCollateralAtaPda = vaultCollateralEscrowPda;
 export const pendingReturnsPda = (owner, pid) =>
   findPda([SEEDS.pendingReturns, owner.toBuffer()], pid);
-export const mintRequestPda = (requestId, pid) =>
-  findPda([SEEDS.mintRequest, requestId], pid);
-export const burnRequestPda = (requestId, pid) =>
-  findPda([SEEDS.burnRequest, requestId], pid);
+export const mintRequestPda = (requestId, initiator, pid) =>
+  findPda([SEEDS.mintRequest, initiator.toBuffer(), Buffer.from(requestId)], pid);
+export const burnRequestPda = (requestId, user, pid) =>
+  findPda([SEEDS.burnRequest, user.toBuffer(), Buffer.from(requestId)], pid);
 export const auctionPda = (vault, pid) =>
   findPda([SEEDS.auction, vault.toBuffer()], pid);
 export const auctionBondEscrowPda = (vault, pid) =>
@@ -114,8 +114,8 @@ export function coLpRequestId(user, vault, wsxmrAmount, minCollateralAmount, dea
   );
 }
 
-export const coLpRequestPda = (requestId, pid) =>
-  findPda([SEEDS.coLpRequest, Buffer.from(requestId)], pid);
+export const coLpRequestPda = (requestId, user, pid) =>
+  findPda([SEEDS.coLpRequest, user.toBuffer(), Buffer.from(requestId)], pid);
 export const coLpPositionPda = (vault, user, nonce, pid) =>
   findPda([SEEDS.coLpPosition, vault.toBuffer(), user.toBuffer(), le64(nonce)], pid);
 

@@ -82,8 +82,10 @@ below document only the fixes verified at review time.
   collateral principal leg goes to the vault and the remaining wsXMR principal
   leg goes to the user. Accrued fees in each token split 50/50, with odd units
   favoring the user. Vault collateral principal plus the vault collateral-fee
-  half returns to vault collateral; the vault wsXMR-fee half goes to the LP ATA.
-  The vault-owned wsXMR principal share is burned against vault debt during unwind (capped at outstanding debt); user-owned wsXMR principal is never burned.
+  half returns to vault collateral. The vault's wsXMR share (principal plus its
+  fee half) is canceled against vault debt up to the outstanding obligation;
+  any debtless excess is ordinary circulating wsXMR and is returned to the LP's
+  wsXMR account rather than burned. User-owned wsXMR principal is never burned.
 - E2b. Unclaimed exact input fees are tracked only as a conservative backing
   haircut ledger. Index/rounding dust may make that ledger slightly high (which
   is safe for backing); dust economically remains in reserves and can be
@@ -112,7 +114,9 @@ below document only the fixes verified at review time.
 - F5b. Holder exit during a kick/freeze is atomic `redeem_par`, paying
   `min(par(amount,T), amount × redeemable_collateral / actual_debt)`. It never
   pays a premium over the vault's pro-rata backing, so a self-inflicted kick
-  cannot drain collateral for dust wsXMR; after auction open it also shrinks
+  cannot drain collateral for dust wsXMR. Redemption opens only after
+  `open_auction` (or an equivalent post-grace auction state), so grace cures and
+  co-LP unwinds land before holder payouts; once open it also shrinks
   `offered_collateral` one-for-one.
 - F6. Kick bond can never be released to anyone except kicker (correct kick)
   or vault (wrongful kick / cancel paths).
@@ -158,7 +162,7 @@ haircut with a position-aware risk model or explicit LP underwriting limits.
 `total_shares` includes protocol co-LP shares, so vault-deployed collateral
 helps satisfy the activation floor of the very oracle that judges that vault
 (D3 mitigates withdrawal, not circularity). Concentration cap (E3) bounds one
-vault to 50% of the floor — but TWO colluding vaults (or one LP with two
+vault to 90% of the floor — but TWO colluding vaults (or one LP with two
 vaults) can jointly bootstrap activation with zero external liquidity. For
 beta: acceptable with curated LPs. Before scaling: require a minimum share of
 non-protocol (user-direct) liquidity or cap aggregate protocol share of total
@@ -166,7 +170,7 @@ liquidity, not just per-vault.
 
 ### R4 (MEDIUM, economics) — FIXED in beta hardening — static floor decouples from reality when oracle inactive
 If the market never activates, minting proceeds at LP-declared terms bounded
-only by the 630 floor (≈$420-XMR reference). If XMR trades above that, vaults
+only by the 12 SOL/wsXMR floor. If XMR trades above that, vaults
 can mint undercollateralized at inception. The LP is the first-loss party, but
 wsXMR holders and co-LP users share the tail risk. Beta hardening now implements
 the spec's bootstrap-cap behavior instead of treating the static floor as the
@@ -177,9 +181,11 @@ the global cap. Zero caps disable static-fallback minting. The caps bind in BOTH
 
 ### R5 (LOW-MEDIUM, mechanism) — permissionless unwind during kick
 `unwind_co_lp` allows ANY caller once `kick_active`. Required by F2 (auction
-needs deployed=0). Under asset-leg semantics unwind no longer burns debt; it
-returns the collateral leg to the vault and wsXMR principal to the position
-user. `offered_collateral` is snapshotted at open AFTER the unwind requirement,
+needs deployed=0). Unwind returns the vault-owned collateral value to the vault,
+cancels the vault-owned wsXMR value against vault debt up to the outstanding
+obligation, and returns only debtless excess wsXMR to the LP while user-owned
+wsXMR principal always goes to the position user. `offered_collateral` is
+snapshotted at open AFTER the unwind requirement,
 so the snapshot is clean — verified — but a keeper bot racing unwinds vs open
 affects auction timing. Acceptable; document.
 
@@ -234,6 +240,26 @@ A genuinely insolvent vault in a thin market might only receive a late bid
 vault: the honest kicker loses their bond for a correct kick. Not a solvency
 bug (the vault benefits), but it weakens keeper incentives exactly when the
 auction is slow — see keeper economics in the main report.
+
+### R11 (LOW, documented) — LP threshold decreases are unrestricted while debt is open
+`set_threshold` lets a vault LP lower its declared par rate to the 12 SOL floor
+at any time, including with debt outstanding. Lowering the threshold reduces
+holders' `redeem_par` payout rate and the static-mode kick bar in the same
+transaction. Beta mitigation: vault creation is allowlisted and LPs are
+curated, `redeem_par` is pro-rata capped so a lowered floor cannot pay out more
+than backing, and every threshold change is visible on-chain to the deadline
+alerter. Accepted for beta; before scaling, rate-limit decreases or gate them
+behind a notice period while debt is open.
+
+### R12 (LOW, documented) — co-LP unwind splits value at the 2h TWAP
+`unwind_co_lp` values the pool legs at the long-window TWAP, not spot. Either
+party can therefore choose to unwind when the TWAP lags spot in their favour
+(e.g. unwinding after a fast pump before the TWAP catches up). The split is
+symmetric and bounded by the window length; the vault's collateral leg always
+returns to vault backing regardless of pricing, so the bias only reallocates
+value between the LP and the user side of one position. Accepted for beta;
+candidates considered: min/max of TWAP and spot per side, or an unwind notice
+period.
 
 ### Open questions for the harness (item 2)
 - Q1. Cost to hold TWAP x% above market for the short window vs profit from

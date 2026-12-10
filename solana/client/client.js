@@ -28,6 +28,14 @@ export class WrapSynthClient {
     this.cfg = cfg;
     this.payer = payer;
     this.programId = program.programId;
+    // Fail fast on a stale IDL: anchor.Program silently targets idl.address,
+    // while every PDA in this client derives from cfg.programId. A mismatch
+    // would send transactions to the wrong program (or a nonexistent one).
+    if (cfg?.programId && !program.programId.equals(cfg.programId)) {
+      throw new Error(
+        `IDL/program mismatch: idl targets ${program.programId.toBase58()} but config programId is ${cfg.programId.toBase58()} — rebuild or sync the IDL`
+      );
+    }
   }
 
   /** Node convenience: build everything from devnet-config + a keypair file. */
@@ -47,9 +55,9 @@ export class WrapSynthClient {
   // Legacy alias — same PDA, pre-SOL naming
   vaultCollateralAta = (vault) => this.vaultCollateralEscrow(vault);
   pendingReturns = (owner) => pdas.pendingReturnsPda(owner, this.programId);
-  mintRequestPda = (id) => pdas.mintRequestPda(id, this.programId);
-  burnRequestPda = (id) => pdas.burnRequestPda(id, this.programId);
-  coLpRequestPda = (id) => pdas.coLpRequestPda(id, this.programId);
+  mintRequestPda = (id, initiator) => pdas.mintRequestPda(id, initiator, this.programId);
+  burnRequestPda = (id, user) => pdas.burnRequestPda(id, user, this.programId);
+  coLpRequestPda = (id, user) => pdas.coLpRequestPda(id, user, this.programId);
   coLpPositionPda = (vault, user, nonce) => pdas.coLpPositionPda(vault, user, nonce, this.programId);
   get globalState() { return this.cfg.globalState; }
   get wsxmrMint() { return this.cfg.wsxmrMint; }

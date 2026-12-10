@@ -136,7 +136,7 @@ const colpPositionOf = (vault, user, nonce) =>
     user.toBuffer(),
     le64(nonce),
   ]);
-const colpRequestOf = (id) => L.findPda([L.CO_LP_REQUEST_SEED, id]);
+const colpRequestOf = (id, owner) => L.findPda([L.CO_LP_REQUEST_SEED, owner.toBuffer(), id]);
 const send = L.sendAndConfirm;
 async function rpc(name, builder, signers, payer = admin) {
   const tx = await builder.transaction();
@@ -287,7 +287,7 @@ async function runMint(vault, lp, initiator, recipient, wsxmrAmount) {
     sec.commitment,
     n
   );
-  const req = L.findPda([L.MINT_REQUEST_SEED, id]);
+  const req = L.findPda([L.MINT_REQUEST_SEED, initiator.publicKey.toBuffer(), id]);
   await rpc(
     "mint_initiate",
     program.methods
@@ -655,6 +655,7 @@ async function main() {
         marketWsxmrVault,
         userCollateralAta: collAta(stale.account.user),
         userWsxmrAta: wsAta(stale.account.user),
+        lpWsxmrAta: stale.account.user.equals(coLpLp.publicKey) ? null : wsAta(coLpLp.publicKey),
         collateralTokenProgram: TOKEN_PROGRAM_ID,
         tokenProgram: TOKEN_2022_PROGRAM_ID,
       }),
@@ -723,7 +724,7 @@ async function main() {
     deadline,
     reqN
   );
-  const reqPda = colpRequestOf(rid);
+  const reqPda = colpRequestOf(rid, user.publicKey);
   await rpc(
     "colp_request",
     program.methods
@@ -885,6 +886,7 @@ async function main() {
       marketWsxmrVault,
       userCollateralAta: collAta(user.publicKey),
       userWsxmrAta: wsAta(user.publicKey),
+      lpWsxmrAta: user.publicKey.equals(coLpLp.publicKey) ? null : wsAta(coLpLp.publicKey),
       collateralTokenProgram: TOKEN_PROGRAM_ID,
       tokenProgram: TOKEN_2022_PROGRAM_ID,
     }),
@@ -902,6 +904,7 @@ async function main() {
       marketWsxmrVault,
       userCollateralAta: collAta(user.publicKey),
       userWsxmrAta: wsAta(user.publicKey),
+      lpWsxmrAta: user.publicKey.equals(coLpLp.publicKey) ? null : wsAta(coLpLp.publicKey),
       collateralTokenProgram: TOKEN_PROGRAM_ID,
       tokenProgram: TOKEN_2022_PROGRAM_ID,
     }),
@@ -941,6 +944,7 @@ async function main() {
       marketWsxmrVault,
       userCollateralAta: collAta(user.publicKey),
       userWsxmrAta: wsAta(user.publicKey),
+      lpWsxmrAta: user.publicKey.equals(coLpLp.publicKey) ? null : wsAta(coLpLp.publicKey),
       collateralTokenProgram: TOKEN_PROGRAM_ID,
       tokenProgram: TOKEN_2022_PROGRAM_ID,
     }),
@@ -1039,7 +1043,7 @@ async function main() {
     deadline,
     cancelN
   );
-  const cancelPda = colpRequestOf(cancelId);
+  const cancelPda = colpRequestOf(cancelId, user.publicKey);
   await rpc(
     "colp_cancel_request_create",
     program.methods
@@ -1099,6 +1103,7 @@ async function main() {
       marketWsxmrVault,
       userCollateralAta: collAta(coLpLp.publicKey),
       userWsxmrAta: wsAta(coLpLp.publicKey),
+      lpWsxmrAta: null,
       collateralTokenProgram: TOKEN_PROGRAM_ID,
       tokenProgram: TOKEN_2022_PROGRAM_ID,
     }),
@@ -1114,7 +1119,7 @@ async function main() {
   const burnAmount = 25_000_000n;
   const burnN = await nonce();
   const burnId = burnRequestId(user.publicKey, vault, burnAmount, burnN);
-  const burnPda = L.findPda([L.BURN_REQUEST_SEED, burnId]);
+  const burnPda = L.findPda([L.BURN_REQUEST_SEED, user.publicKey.toBuffer(), burnId]);
   const burnSec = makeSecret(),
     lpBurn = makeSecret();
   await rpc(

@@ -23,9 +23,10 @@
 //   KILL_SWITCH_HYSTERESIS_BPS  resume warning threshold below danger (default 500)
 //   WATCH_ONLY=1           report only, never pause (default for dry runs: act)
 //
-// NOTE: the payer must be GlobalState.authority. During beta that is the owner
-// hot wallet; once authority moves to a Squads multisig, run this with a
-// multisig-owned pause pipeline or keep a hot authority until then — see runbook §6.
+// NOTE: run this with the dedicated GlobalState.pauser key. The pauser can
+// pause but cannot unpause or manage caps/oracle/allowlist, so the authority
+// does not need to remain hot on the keeper machine. The authority key still
+// works as a backward-compatible emergency fallback.
 import { WrapSynthClient } from '../../client/client.js';
 import { accruePoolLocal, spotPriceRaw } from '../../client/marketMath.js';
 import { referenceXmrSol } from '../../client/referencePrice.js';
@@ -61,9 +62,15 @@ async function checkOnce() {
     `poolSpot=${(Number(poolSpot) / 1e9).toFixed(3)} paused=${paused} reserves=${accrued.wsxmrReserve.toString()}/${accrued.collateralReserve.toString()}`
   );
   if (!danger || paused || WATCH_ONLY) return;
-  if (c.payer.publicKey.toBase58() !== global.authority.toBase58()) {
-    console.error('[kill-switch] DANGER threshold crossed but payer is not GlobalState.authority — cannot pause. Page the owner NOW.');
+  const signer = c.payer.publicKey.toBase58();
+  const isAuthority = signer === global.authority.toBase58();
+  const isPauser = signer === global.pauser.toBase58();
+  if (!isAuthority && !isPauser) {
+    console.error('[kill-switch] DANGER threshold crossed but payer is neither GlobalState.pauser nor authority — cannot pause. Page the owner NOW.');
     return;
+  }
+  if (isAuthority && !isPauser) {
+    console.warn('[kill-switch] WARNING: using authority fallback; configure and use the least-privileged pauser key instead');
   }
   console.warn(`[kill-switch] spot crossed danger threshold — pausing new mints`);
   await c.rpcIx(

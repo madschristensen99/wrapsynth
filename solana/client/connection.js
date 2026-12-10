@@ -67,12 +67,54 @@ export async function confirm(conn, sig, timeoutMs = 60_000) {
   throw new Error('confirmation timeout: ' + sig);
 }
 
-export function priorityFeeMicroLamports() {
-  return Number(process.env.PRIORITY_FEE_MICROLAMPORTS || 1000);
+function envNumber(name, fallback) {
+  const n = Number(process.env[name]);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
-export function priorityFeeIx() {
-  const microLamports = priorityFeeMicroLamports();
+/** Backward-compatible configured floor (microlamports per CU). */
+export function priorityFeeMicroLamports() {
+  return envNumber('PRIORITY_FEE_MICROLAMPORTS', 1000);
+}
+
+function percentile(sortedValues, pct) {
+  if (!sortedValues.length) return 0;
+  const idx = Math.min(
+    sortedValues.length - 1,
+    Math.max(0, Math.ceil((pct / 100) * sortedValues.length) - 1)
+  );
+  return sortedValues[idx];
+}
+
+/**
+ * Dynamic priority fee from recent chain congestion. The legacy env var is a
+ * floor, not a fixed price: a static 1k/CU bid does not clear mainnet fee
+ * markets. Set PRIORITY_FEE_FIXED_MICROLAMPORTS only for local testing.
+ */
+export async function dynamicPriorityFeeMicroLamports(conn) {
+  const fixed = Number(process.env.PRIORITY_FEE_FIXED_MICROLAMPORTS || 0);
+  if (Number.isFinite(fixed) && fixed > 0) return Math.floor(fixed);
+  const floor = priorityFeeMicroLamports();
+  const cap = envNumber('PRIORITY_FEE_MAX_MICROLAMPORTS', 250_000);
+  const pct = envNumber('PRIORITY_FEE_PERCENTILE', 75);
+  const multiplier = envNumber('PRIORITY_FEE_MULTIPLIER', 1.25);
+  let recent = 0;
+  try {
+    const rows = await conn.getRecentPrioritizationFees();
+    const values = (rows || [])
+      .map((r) => Number(r.prioritizationFee))
+      .filter((n) => Number.isFinite(n) && n > 0)
+      .sort((a, b) => a - b);
+    recent = percentile(values, pct);
+  } catch (_) {
+    // Not every RPC/backend implements the fee API; fall back to the floor.
+  }
+  const dynamic = Math.ceil(recent * multiplier);
+  return Math.min(cap, Math.max(floor, dynamic));
+}
+
+export async function priorityFeeIx(conn) {
+  const microLamports = await dynamicPriorityFeeMicroLamports(conn);
   if (!Number.isFinite(microLamports) || microLamports <= 0) return null;
   return ComputeBudgetProgram.setComputeUnitPrice({ microLamports });
 }
@@ -83,15 +125,76 @@ function hasComputeUnitPrice(tx) {
   );
 }
 
-/** Send + confirm via HTTP polling (429-safe). */
+/** Send + confirm via HTTP polling (429-safe), rebroadcasting the same signed
+ * transaction until it lands or its blockhash expires. Congestion often drops
+ * the first propagation; rebroadcasting is cheaper than rebuilding and much
+ * safer than letting deadline transactions silently expire.
+ */
 export async function sendAndConfirm(conn, tx, signers, opts = {}) {
   if (!hasComputeUnitPrice(tx)) {
-    const ix = priorityFeeIx();
+    const ix = await priorityFeeIx(conn);
     if (ix) tx.instructions.unshift(ix);
   }
-  const sig = await conn.sendTransaction(tx, signers, opts);
-  await confirm(conn, sig, opts.timeoutMs);
-  return sig;
+
+  const uniqueSigners = [];
+  const seen = new Set();
+  for (const signer of signers) {
+    const key = signer.publicKey.toBase58();
+    if (!seen.has(key)) {
+      seen.add(key);
+      uniqueSigners.push(signer);
+    }
+  }
+  if (!tx.feePayer && uniqueSigners.length) tx.feePayer = uniqueSigners[0].publicKey;
+
+  let lastValidBlockHeight = null;
+  if (!tx.recentBlockhash) {
+    const latest = await conn.getLatestBlockhash(DEFAULT_COMMITMENT);
+    tx.recentBlockhash = latest.blockhash;
+    lastValidBlockHeight = latest.lastValidBlockHeight;
+  }
+  tx.partialSign(...uniqueSigners);
+  const raw = tx.serialize();
+  const sig = await conn.sendRawTransaction(raw, {
+    skipPreflight: opts.skipPreflight ?? false,
+    preflightCommitment: opts.preflightCommitment || DEFAULT_COMMITMENT,
+    maxRetries: opts.maxRetries ?? 0,
+  });
+
+  const timeoutMs = opts.timeoutMs || 60_000;
+  const rebroadcastMs = Number(process.env.TX_REBROADCAST_MS || 5000);
+  const t0 = Date.now();
+  let lastSend = Date.now();
+  for (;;) {
+    const st = await conn.getSignatureStatuses([sig]);
+    const v = st?.value?.[0];
+    if (v?.err) throw new Error('tx failed: ' + JSON.stringify(v.err));
+    if (
+      v?.confirmationStatus === 'confirmed' ||
+      v?.confirmationStatus === 'finalized'
+    )
+      return sig;
+    if (Date.now() - t0 >= timeoutMs) break;
+
+    const expired = lastValidBlockHeight != null &&
+      (await conn.getBlockHeight(DEFAULT_COMMITMENT).catch(() => 0)) > lastValidBlockHeight;
+    if (expired) {
+      throw new Error('blockhash expired before confirmation: ' + sig);
+    }
+    if (!expired && Date.now() - lastSend >= rebroadcastMs) {
+      try {
+        await conn.sendRawTransaction(raw, {
+          skipPreflight: true,
+          maxRetries: 0,
+        });
+        lastSend = Date.now();
+      } catch (_) {
+        // Rebroadcast best-effort; normal polling decides final success/expiry.
+      }
+    }
+    await sleep(2500);
+  }
+  throw new Error('confirmation timeout: ' + sig);
 }
 
 /**

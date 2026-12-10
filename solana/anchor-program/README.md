@@ -70,7 +70,7 @@ Permissionless bonded kick → Dutch collateral-offer auction, mirroring EVM sem
 ```
 kick(vault)                 # posts KICK_BOND; objectively coverage-gated when endogenous risk is active
   → GRACE window            # LP can cancel only by restoring effective coverage
-  → open_auction            # settles in-flight requests, unwinds co-LP, bumps nonces
+  → open_auction            # requires in-flight requests resolved + co-LP unwound; bumps nonces
   → ACTIVE auction          # bid burns full vault debt and receives X(t)% of offered collateral
                             # X(t) ascends linearly 5% → 100%
   → ENDED, no bid           # resolve_kick freezes; backstop_vault can rescue

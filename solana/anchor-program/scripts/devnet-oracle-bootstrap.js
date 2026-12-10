@@ -48,7 +48,7 @@ const wsAta = (owner) => getAssociatedTokenAddressSync(wsxmrMint, owner, true, T
 const vaultOf = (owner) => L.findPda([L.VAULT_SEED, owner.toBuffer()]);
 const vaultEscrowOf = (vault) => L.findPda([L.VAULT_COLLATERAL_SEED, vault.toBuffer()]);
 const colpPositionOf = (vault, user, nonce) => L.findPda([L.CO_LP_POSITION_SEED, vault.toBuffer(), user.toBuffer(), le64u(nonce)]);
-const colpRequestOf = (id) => L.findPda([L.CO_LP_REQUEST_SEED, id]);
+const colpRequestOf = (id, owner) => L.findPda([L.CO_LP_REQUEST_SEED, owner.toBuffer(), id]);
 function colpRequestId(user, vault, wsxmr, minColl, deadline, nonce) {
   return Buffer.from(keccak_256(Buffer.concat([
     user.toBuffer(), vault.toBuffer(), le64u(wsxmr), le64u(minColl), le64i(deadline), le64u(nonce),
@@ -151,7 +151,7 @@ async function openExternalPosition(user, lp, vault, vaultEscrow, shareTarget, e
   const n = await nonce();
   const deadline = BigInt(Math.floor(Date.now() / 1000) + 24 * 3600);
   const rid = colpRequestId(user.publicKey, vault, wsxmrAmount, 1n, deadline, n);
-  const reqPda = colpRequestOf(rid);
+  const reqPda = colpRequestOf(rid, user.publicKey);
   const posPda = colpPositionOf(vault, user.publicKey, n);
   await rpc(`oracle_request_${n}`, program.methods.requestCoLp(
     new BN(wsxmrAmount.toString()), new BN("1"), new BN(deadline.toString()), Array.from(rid)

@@ -130,4 +130,8 @@ pub enum WrapSynthError {
     InvalidAuthorityTransfer,
     #[msg("Bootstrap debt-cap increase is still timelocked")]
     CapIncreaseTimelocked,
+    #[msg("Par redemption is not open until the auction has opened")]
+    RedemptionNotOpen,
+    #[msg("Security-flag change is still timelocked")]
+    SecurityFlagTimelocked,
 }

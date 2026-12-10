@@ -46,6 +46,15 @@ pub fn request_burn(
         user_view_key != [0u8; 32],
         WrapSynthError::InvalidCommitment
     );
+    // Solana burn payouts use the same secret scalar as spend and view key.
+    // Binding the public keys here makes the later user_secret reveal (verified
+    // against user_public_key) sufficient for the LP to scan and sweep back a
+    // declined or slashed payout; an arbitrary unbound view key would break that
+    // recovery path.
+    require!(
+        user_view_key == user_public_key,
+        WrapSynthError::InvalidCommitment
+    );
     require!(wsxmr_amount > 0, WrapSynthError::ZeroAmount);
     require!(
         wsxmr_amount >= MIN_BURN_AMOUNT,
@@ -217,8 +226,10 @@ pub fn request_burn(
 /// Atomic par redemption for holders of a kicked or frozen vault. Unlike the
 /// interactive burn flow this leaves nothing in flight: the wsXMR burn, the par
 /// collateral payout and the debt reduction all happen in one transaction, so
-/// redemptions can never block open_auction/resolve_kick/backstop (N1). When the
-/// auction has already opened, the payout shrinks `offered_collateral` by the
+/// redemptions can never block open_auction/resolve_kick/backstop (N1). For a
+/// live kick, redemptions open only after `open_auction`, preserving the LP's
+/// grace cure and letting permissionless unwinds land first (M6). The payout
+/// then shrinks `offered_collateral` by the
 /// same amount so collateral is never promised to both a redeemer and a bidder
 /// (N2). Redemptions are first-come-first-served against the vault's free
 /// collateral; in-flight burn locks remain senior.
@@ -235,8 +246,13 @@ pub fn redeem_par(ctx: Context<RedeemPar>, wsxmr_amount: u64) -> Result<()> {
     let global_debt_index = ctx.accounts.global_state.load()?.global_debt_index;
     let actual_debt = get_actual_debt(vault.normalized_debt, global_debt_index);
     require!(actual_debt > 0, WrapSynthError::InsufficientDebt);
+    // In-flight interactive burns reserve the right to settle the same debt.
+    // Redemptions must not consume that reservation ahead of them; otherwise a
+    // burn can later settle into zero remaining debt while still paying its par
+    // collateral, making the LP pay for the same obligation twice.
+    let redeemable_debt = actual_debt.saturating_sub(vault.pending_burn_debt);
     require!(
-        wsxmr_amount <= actual_debt,
+        wsxmr_amount <= redeemable_debt,
         WrapSynthError::BurnExceedsVaultDebt
     );
 
@@ -265,10 +281,13 @@ pub fn redeem_par(ctx: Context<RedeemPar>, wsxmr_amount: u64) -> Result<()> {
             auction.vault == vault_key_for(vault),
             WrapSynthError::InvalidValue
         );
-        if auction.auction_opened {
-            redeemable_collateral = redeemable_collateral.min(auction.offered_collateral);
-        }
-        auction.auction_opened
+        // M6: the LP's cure window and the permissionless co-LP unwind must
+        // complete before holders can exit. Opening redemptions only after
+        // open_auction prevents a same-block kick+redeem from paying the LP's
+        // surplus to fast redeemers ahead of the cure/unwind ordering.
+        require!(auction.auction_opened, WrapSynthError::RedemptionNotOpen);
+        redeemable_collateral = redeemable_collateral.min(auction.offered_collateral);
+        true
     } else {
         false
     };
@@ -1108,7 +1127,7 @@ pub struct RequestBurn<'info> {
         init,
         payer = user,
         space = BurnRequest::LEN,
-        seeds = [BURN_REQUEST_SEED, request_id.as_ref()],
+        seeds = [BURN_REQUEST_SEED, user.key().as_ref(), request_id.as_ref()],
         bump,
     )]
     pub burn_request: Box<Account<'info, BurnRequest>>,
@@ -1213,7 +1232,7 @@ pub struct ProposeHash<'info> {
 
     #[account(
         mut,
-        seeds = [BURN_REQUEST_SEED, burn_request.request_id.as_ref()],
+        seeds = [BURN_REQUEST_SEED, burn_request.user.as_ref(), burn_request.request_id.as_ref()],
         bump = burn_request.bump,
         constraint = burn_request.lp_vault == vault.key() @ WrapSynthError::Unauthorized,
     )]
@@ -1226,7 +1245,7 @@ pub struct ConfirmMoneroLock<'info> {
 
     #[account(
         mut,
-        seeds = [BURN_REQUEST_SEED, burn_request.request_id.as_ref()],
+        seeds = [BURN_REQUEST_SEED, burn_request.user.as_ref(), burn_request.request_id.as_ref()],
         bump = burn_request.bump,
         constraint = burn_request.user == user.key() @ WrapSynthError::Unauthorized,
     )]
@@ -1241,7 +1260,7 @@ pub struct RevealBurnSecret<'info> {
 
     #[account(
         mut,
-        seeds = [BURN_REQUEST_SEED, burn_request.request_id.as_ref()],
+        seeds = [BURN_REQUEST_SEED, burn_request.user.as_ref(), burn_request.request_id.as_ref()],
         bump = burn_request.bump,
     )]
     pub burn_request: Box<Account<'info, BurnRequest>>,
@@ -1273,7 +1292,7 @@ pub struct SettleBurn<'info> {
 
     #[account(
         mut,
-        seeds = [BURN_REQUEST_SEED, burn_request.request_id.as_ref()],
+        seeds = [BURN_REQUEST_SEED, burn_request.user.as_ref(), burn_request.request_id.as_ref()],
         bump = burn_request.bump,
         constraint = burn_request.lp_vault == vault.key() @ WrapSynthError::Unauthorized,
     )]
@@ -1341,7 +1360,7 @@ pub struct FinalizeBurn<'info> {
 
     #[account(
         mut,
-        seeds = [BURN_REQUEST_SEED, burn_request.request_id.as_ref()],
+        seeds = [BURN_REQUEST_SEED, burn_request.user.as_ref(), burn_request.request_id.as_ref()],
         bump = burn_request.bump,
         constraint = burn_request.lp_vault == vault.key() @ WrapSynthError::Unauthorized,
     )]
@@ -1408,7 +1427,7 @@ pub struct ClaimSlashedCollateral<'info> {
 
     #[account(
         mut,
-        seeds = [BURN_REQUEST_SEED, burn_request.request_id.as_ref()],
+        seeds = [BURN_REQUEST_SEED, burn_request.user.as_ref(), burn_request.request_id.as_ref()],
         bump = burn_request.bump,
         constraint = burn_request.user == user.key() @ WrapSynthError::Unauthorized,
     )]
@@ -1470,7 +1489,7 @@ pub struct AbortBurn<'info> {
 
     #[account(
         mut,
-        seeds = [BURN_REQUEST_SEED, burn_request.request_id.as_ref()],
+        seeds = [BURN_REQUEST_SEED, burn_request.user.as_ref(), burn_request.request_id.as_ref()],
         bump = burn_request.bump,
     )]
     pub burn_request: Box<Account<'info, BurnRequest>>,
@@ -1514,7 +1533,7 @@ pub struct ForceSettleBurn<'info> {
 
     #[account(
         mut,
-        seeds = [BURN_REQUEST_SEED, burn_request.request_id.as_ref()],
+        seeds = [BURN_REQUEST_SEED, burn_request.user.as_ref(), burn_request.request_id.as_ref()],
         bump = burn_request.bump,
     )]
     pub burn_request: Box<Account<'info, BurnRequest>>,
@@ -1578,7 +1597,7 @@ pub struct ResolveDeclinedProposal<'info> {
 
     #[account(
         mut,
-        seeds = [BURN_REQUEST_SEED, burn_request.request_id.as_ref()],
+        seeds = [BURN_REQUEST_SEED, burn_request.user.as_ref(), burn_request.request_id.as_ref()],
         bump = burn_request.bump,
     )]
     pub burn_request: Box<Account<'info, BurnRequest>>,
@@ -1620,7 +1639,7 @@ pub struct AbandonProposedBurn<'info> {
 
     #[account(
         mut,
-        seeds = [BURN_REQUEST_SEED, burn_request.request_id.as_ref()],
+        seeds = [BURN_REQUEST_SEED, burn_request.user.as_ref(), burn_request.request_id.as_ref()],
         bump = burn_request.bump,
         constraint = burn_request.lp_vault == vault.key() @ WrapSynthError::Unauthorized,
     )]

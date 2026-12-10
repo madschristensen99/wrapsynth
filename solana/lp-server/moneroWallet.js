@@ -38,6 +38,40 @@ const DAEMON_URLS = (
     ? process.env.MONERO_DAEMON_URLS.split(',').map(s => s.trim()).filter(Boolean)
     : ['http://127.0.0.1:18081']
 );
+const MONERO_NETWORK = process.env.MONERO_NETWORK || '';
+// Static fallback only. The authoritative source is the daemon's own nettype
+// (queried lazily and cached): sweeping with a mainnet byte against a stagenet
+// payout scans the wrong address and reports zero balance.
+const MONERO_NET_BYTES = { mainnet: 0x12, testnet: 0x35, stagenet: 0x24 };
+const MONERO_NET_BYTE = MONERO_NET_BYTES[MONERO_NETWORK] ?? 0x12;
+let _daemonNetByte = MONERO_NETWORK ? MONERO_NET_BYTE : 0;
+
+export async function resolveNetByte() {
+  if (_daemonNetByte) return _daemonNetByte;
+  for (const daemonUrl of DAEMON_URLS) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
+    try {
+      const res = await fetch(`${daemonUrl}/json_rpc`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: '0', method: 'get_info', params: {} }),
+        signal: controller.signal,
+      });
+      const data = await res.json();
+      const r = data.result || {};
+      if (r.mainnet) _daemonNetByte = 0x12;
+      else if (r.stagenet) _daemonNetByte = 0x24;
+      else if (r.testnet) _daemonNetByte = 0x35;
+      if (_daemonNetByte) return _daemonNetByte;
+    } catch {} finally {
+      clearTimeout(timeout);
+    }
+  }
+  // Fall back to the configured/env byte rather than blocking recovery paths.
+  _daemonNetByte = MONERO_NET_BYTE;
+  return _daemonNetByte;
+}
 
 // ─── Wallet Mutex ───────────────────────────────────────────────────────────
 // monero-wallet-rpc only supports one open wallet at a time.
@@ -881,7 +915,7 @@ async function _sweepMintDeposit({ userSecretHex, lpSecretHex, lpMainAddress, re
   const pubViewBytes = Buffer.from(pubView.toRawBytes());
 
   // Compute Monero address
-  const netByte = 0x12;
+  const netByte = await resolveNetByte();
   const addrData = Buffer.concat([Buffer.from([netByte]), pubSpendBytes, pubViewBytes]);
   const checksum = Buffer.from(keccak_256(addrData)).slice(0, 4);
 
@@ -1083,21 +1117,19 @@ async function _sweepBurnShared({ userSecretHex, lpSecretHex, lpMainAddress, res
   const combinedSpendBytes = Buffer.from(combinedSpendLe, 'hex').reverse();
   const combinedSpendHex = combinedSpendBytes.toString('hex');
 
-  // Derive the user's private view key from their revealed spend key
-  // (same derivation as seedManager.js: keccak256(LE(spendKey)) reversed, mod L)
-  const userSpendHex = userSecretBigInt.toString(16).padStart(64, '0');
-  const userSpendBytesBE = Buffer.from(userSpendHex, 'hex');
-  const userSpendBytesLE = Buffer.from(userSpendBytesBE).reverse();
-  const userViewHash = '0x' + Buffer.from(keccak_256(userSpendBytesLE)).toString('hex');
-  const userViewBytesLE = Buffer.from(userViewHash.slice(2), 'hex').reverse();
-  const userPrivateViewKey = BigInt('0x' + userViewBytesLE.toString('hex')) % ED25519_L;
+  // Solana burn addresses deliberately use the user's spend key as the view
+  // key as well (the program binds user_view_key == user_public_key). Therefore
+  // the revealed user spend secret IS the private view key. Do not apply the
+  // EVM keccak-derived-view-key convention here — that derives a different key
+  // and makes the sweep wallet scan the wrong address.
+  const userPrivateViewKey = userSecretBigInt;
 
   // Derive public keys
   const pubSpendBytes = Buffer.from(G.multiply(combinedSpendScalar).toRawBytes());
   const pubViewBytes = Buffer.from(G.multiply(userPrivateViewKey).toRawBytes());
 
   // Compute Monero address
-  const netByte = 0x12;
+  const netByte = await resolveNetByte();
   const addrData = Buffer.concat([Buffer.from([netByte]), pubSpendBytes, pubViewBytes]);
   const checksum = Buffer.from(keccak_256(addrData)).slice(0, 4);
 
@@ -1119,8 +1151,11 @@ async function _sweepBurnShared({ userSecretHex, lpSecretHex, lpMainAddress, res
   }
   const sharedAddress = base58Encode(Buffer.concat([addrData, checksum]));
 
-  // User's private view key in LE hex for wallet creation
-  const userViewKeyLeHex = userPrivateViewKey.toString(16).padStart(64, '0');
+  // User's private view key in little-endian hex for wallet creation.
+  const userViewKeyLeHex = Buffer.from(
+    userPrivateViewKey.toString(16).padStart(64, '0'),
+    'hex'
+  ).reverse().toString('hex');
 
   console.log(`[Monero] Burn Sweep: shared address ${sharedAddress}`);
   console.log(`[Monero] Burn Sweep: combined spend key derived (redacted)`);
@@ -1479,7 +1514,7 @@ async function _ensureWalletOpen() {
       const viewLe = BigInt('0x' + viewBytes.toString('hex')) % ED25519_L;
       const pubView = ed.ExtendedPoint.BASE.multiply(viewLe);
       const pubViewBytes = Buffer.from(pubView.toRawBytes());
-          const netByte = 0x12;
+          const netByte = await resolveNetByte();
       const addrData = Buffer.concat([Buffer.from([netByte]), pubSpendBytes, pubViewBytes]);
       const checksum = Buffer.from(keccak_256(addrData)).slice(0, 4);
       const ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
@@ -1582,7 +1617,7 @@ async function _ensureWalletOpen() {
     for (let i = 0; i < data.length; i += 8) result += encodeBlock(data.slice(i, i + 8));
     return result;
   }
-  const netByte = 0x12;
+  const netByte = await resolveNetByte();
   const addrData = Buffer.concat([Buffer.from([netByte]), pubSpend, pubView]);
   const checksum = Buffer.from(keccak_256(addrData)).slice(0, 4);
   const address = base58Encode(Buffer.concat([addrData, checksum]));

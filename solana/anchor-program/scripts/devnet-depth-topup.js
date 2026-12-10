@@ -44,7 +44,7 @@ const vaultOf = (o) => L.findPda([L.VAULT_SEED, o.toBuffer()]);
 const vaultEscrowOf = (v) => L.findPda([L.VAULT_COLLATERAL_SEED, v.toBuffer()]);
 const colpPositionOf = (vault, user, nonce) =>
   L.findPda([L.CO_LP_POSITION_SEED, vault.toBuffer(), user.toBuffer(), le64(nonce)]);
-const colpRequestOf = (id) => L.findPda([L.CO_LP_REQUEST_SEED, id]);
+const colpRequestOf = (id, owner) => L.findPda([L.CO_LP_REQUEST_SEED, owner.toBuffer(), id]);
 async function rpc(name, builder, signers, payer = admin) {
   const tx = await builder.transaction();
   tx.instructions.unshift(CU());
@@ -126,7 +126,7 @@ async function main() {
     const n = await nonce();
     const deadline = BigInt(Math.floor(Date.now() / 1000) + 24 * 3600);
     const rid = colpRequestId(user.publicKey, vault, POS_WS, 1n, deadline, n);
-    const reqPda = colpRequestOf(rid);
+    const reqPda = colpRequestOf(rid, user.publicKey);
     const posPda = colpPositionOf(vault, user.publicKey, n);
     await rpc(`colp_request_${idx}`, program.methods.requestCoLp(
       new BN(POS_WS.toString()), new BN("1"), new BN(deadline.toString()), Array.from(rid)

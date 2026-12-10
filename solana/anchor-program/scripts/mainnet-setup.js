@@ -147,6 +147,11 @@ async function main() {
   const idl = JSON.parse(
     fs.readFileSync(path.join(ROOT, "target/idl/wrapsynth_vault_manager.json"), "utf8")
   );
+  if (idl.address !== PROGRAM_ID.toBase58()) {
+    throw new Error(
+      `stale IDL: idl.address ${idl.address} != program ${PROGRAM_ID.toBase58()} — rebuild with the correct declare_id! before deploying`
+    );
+  }
   const provider = new anchor.AnchorProvider(conn, new anchor.Wallet(admin), { commitment: "confirmed" });
   const program = new anchor.Program(idl, provider);
 

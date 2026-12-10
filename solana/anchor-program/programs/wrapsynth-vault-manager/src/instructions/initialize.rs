@@ -91,6 +91,7 @@ pub fn handler(ctx: Context<Initialize>) -> Result<()> {
     // explicitly allowlists that LP. This prevents Sybil vaults from bypassing
     // per-vault caps or manufacturing oracle activation credit.
     global.vault_allowlist_enabled = 1;
+    global.allowlist_disable_after = 0;
     global._reserved = [0u8; 5];
 
     // Manual Token-2022 mint allocation/initialization. Anchor 0.30/0.31's
@@ -236,7 +237,11 @@ pub fn set_mint_paused(ctx: Context<UpdateGlobalAuthority>, paused: bool) -> Res
     Ok(())
 }
 
-/// Enable or disable the capped-beta vault creator allowlist.
+/// Enable or disable the capped-beta vault creator allowlist. Enabling is
+/// immediate (protective direction). Disabling opens vault creation to
+/// arbitrary keys and therefore goes through the same two-step timelock as
+/// cap increases: the first call schedules the change, a matching call at or
+/// after `allowlist_disable_after` applies it.
 pub fn set_vault_allowlist_enabled(
     ctx: Context<UpdateGlobalAuthority>,
     enabled: bool,
@@ -246,8 +251,31 @@ pub fn set_vault_allowlist_enabled(
         ctx.accounts.authority.key() == global.authority,
         WrapSynthError::OnlyDeployer
     );
-    global.vault_allowlist_enabled = u8::from(enabled);
-    msg!("Vault allowlist enabled set to {}", enabled);
+    if enabled {
+        global.vault_allowlist_enabled = 1;
+        global.allowlist_disable_after = 0;
+        msg!("Vault allowlist enabled");
+        return Ok(());
+    }
+    if global.vault_allowlist_enabled == 0 {
+        return Ok(());
+    }
+    let now = Clock::get()?.unix_timestamp;
+    if global.allowlist_disable_after == 0 {
+        global.allowlist_disable_after = now + SECURITY_FLAG_TIMELOCK_SECONDS;
+        msg!(
+            "Vault allowlist disable scheduled for {}",
+            global.allowlist_disable_after
+        );
+        return Ok(());
+    }
+    require!(
+        now >= global.allowlist_disable_after,
+        WrapSynthError::SecurityFlagTimelocked
+    );
+    global.vault_allowlist_enabled = 0;
+    global.allowlist_disable_after = 0;
+    msg!("Vault allowlist disabled");
     Ok(())
 }
 
@@ -297,7 +325,7 @@ pub struct Initialize<'info> {
     /// CHECK: allocated and initialized as a Token-2022 mint inside the handler
     pub wsxmr_mint: UncheckedAccount<'info>,
 
-    /// Existing 6-decimal collateral mint. Not created by the program: devnet
+    /// Existing collateral mint (canonical 9-decimal WSOL in beta). Not created by the program: devnet
     /// uses a labelled substitute minted by the deployment script.
     pub collateral_mint: Box<Account<'info, CollateralMint>>,
 

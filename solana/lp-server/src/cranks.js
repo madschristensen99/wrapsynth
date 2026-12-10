@@ -26,6 +26,7 @@ import {
 import { accounts } from '../../client/client.js';
 import { cfg } from './config.js';
 import { sendAndConfirm } from '../../client/connection.js';
+import { Alerter } from './alerts.js';
 
 const CU = (u) => ComputeBudgetProgram.setComputeUnitLimit({ units: u });
 const hex = (arr) => Buffer.from(arr).toString('hex');
@@ -40,6 +41,21 @@ export class Cranks {
     this.tickCount = 0;
     this.missingSecretWarned = new Set();
     this.coLpFloorBlockedLogAt = new Map();
+    this.alerter = new Alerter({
+      log,
+      webhookUrl: cfg.alertWebhookUrl,
+      repeatMs: cfg.alertRepeatMs,
+    });
+  }
+
+  async deadlineAlert(kind, id, deadline, now, action) {
+    const remaining = deadline - now;
+    if (remaining <= 0 || remaining > cfg.deadlineAlertSeconds) return;
+    await this.alerter.alert(
+      `${kind}:${id}:${deadline}`,
+      `CRITICAL: ${kind} ${id} deadline in ${remaining}s — ${action}`,
+      { kind, id, deadline, remaining, action }
+    );
   }
 
   wsxmrAta = (owner) =>
@@ -74,6 +90,17 @@ export class Cranks {
       const status = accounts.statusName(req.status);
       const timeout = Number(req.timeout.toString());
       try {
+        if (status === 'keyCancelled') {
+          await this.deadlineAlert(
+            'mint-claim-window', id, timeout, now,
+            'publish lpSecret/abandon the keyed mint before the user can reclaim the parked deposit'
+          );
+        } else if (status === 'expiredReady') {
+          await this.deadlineAlert(
+            'expired-ready-claim-window', id, timeout, now,
+            'claim the griefing deposit before sweep_unclaimed_expired_mint pays it away'
+          );
+        }
         if (['pending', 'keyProvided', 'ready', 'secretRevealed'].includes(status) && now >= timeout) {
           await this.cancelMint(id, pubkey, req);
         } else if (status === 'keyCancelled' && now < timeout) {
@@ -118,13 +145,27 @@ export class Cranks {
 
     // ── Burn settlement: committed with revealed secret → settle_burn ──────
     const burns = await this.client.fetchRetry(() =>
-      this.client.scanBurnRequests(this.vault, new Set(['committed']))
+      this.client.scanBurnRequests(this.vault, new Set(['requested', 'proposed', 'committed']))
     ).catch((e) => {
       this.log(`[crank] burn scan failed: ${e.message}`);
       return [];
     });
     for (const { pubkey, request: req } of burns) {
       const id = hex(req.requestId).slice(0, 8);
+      const status = accounts.statusName(req.status);
+      const deadline = Number(req.deadline.toString());
+      if (status === 'requested') {
+        await this.deadlineAlert(
+          'burn-propose-deadline', id, deadline, now,
+          'propose the burn hash/keys before force_settle_burn pays par to the user'
+        );
+      } else if (status === 'proposed') {
+        await this.deadlineAlert(
+          'burn-user-confirm-window', id, deadline, now,
+          'watch the shared address and be ready to abandon/reclaim after the user confirm window'
+        );
+      }
+      if (status !== 'committed') continue;
       const hasSecret = Buffer.from(req.revealedSecret).some((b) => b !== 0);
       if (!hasSecret) continue;
       try {
@@ -260,14 +301,11 @@ export class Cranks {
 
   async cancelMint(id, pda, req) {
     const initiatorReturns = this.client.pendingReturns(req.initiator);
-    const lpReturns = this.client.pendingReturns(this.client.payer.publicKey);
-    for (const pr of [initiatorReturns, lpReturns]) {
-      if (!(await this.client.conn.getAccountInfo(pr))) {
-        // PendingReturns must exist — user init is required before initiate, so
-        // a missing account means this request is malformed; skip.
-        this.log(`[crank] mint ${id}: pending-returns missing, skipping cancel`);
-        return;
-      }
+    if (!(await this.client.conn.getAccountInfo(initiatorReturns))) {
+      // PendingReturns must exist — user init is required before initiate, so
+      // a missing account means this request is malformed; skip.
+      this.log(`[crank] mint ${id}: initiator pending-returns missing, skipping cancel`);
+      return;
     }
     // Both wsXMR ATAs are required accounts regardless of status branch.
     const recipientAta = await this.ensureAta(req.recipient);
@@ -280,7 +318,6 @@ export class Cranks {
         marketPool: this.client.marketPool,
         mintRequest: pda,
         initiatorReturns,
-        lpReturns,
         wsxmrMint: this.client.wsxmrMint,
         recipientWsxmrAta: recipientAta,
         lpWsxmrAta: lpAta,

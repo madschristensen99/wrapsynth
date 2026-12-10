@@ -133,11 +133,10 @@ are always exactly the user-credited amounts.
   frozen vaults use atomic `redeem_par` — a single transaction that burns
   wsXMR, pays the lesser of par and pro-rata backing and reduces debt with nothing left in flight
   (N1/N2/C1/H1).
-- `reconcile_global_debt` accepts any subset of vaults and can therefore LOWER
-  global_total_debt, loosening the bootstrap caps. It must only ever be called
-  with the complete current vault set; the multisig policy is to treat partial
-  reconciliation calls as a red-flag governance event requiring public
-  justification (L5).
+- `reconcile_global_debt` requires exactly `vault_count` unique canonical vault
+  PDAs, so partial reconciliation cannot lower `global_total_debt` or loosen the
+  bootstrap caps. The transaction-size/account-load limit still makes very large
+  vault counts a scaling risk, but beta's allowlist bounds that count (L4/L5).
 
 ## 5. Operations (always-on)
 
@@ -196,4 +195,14 @@ Halt new mints (deactivate vaults) and notify users to burn+exit if ANY:
    post-beta work.
 5. Monero bridge operational security is process, not code.
 6. Whole-debt auctions only — large vaults may fail to clear.
+7. M5 economics (mandatory user disclosure): with the oracle disabled, every
+   vault is judged only against its own declared par floor of 12 SOL/wsXMR —
+   roughly 2x a typical XMR market price (1.63x the 30-day high of 7.37 SOL at
+   writing, more whenever XMR trades lower). If XMR/SOL rises toward 12, floor
+   vaults stay unkickable while their backing falls below the debt's market
+   value; solvency in that regime rests on the external-price kill switch and
+   manual threshold management, both off-chain actions. Users must understand:
+   (a) every LP failure path pays holders the SOL par floor, not market value;
+   (b) the beta debt caps bound total exposure, not individual loss; (c) if the
+   kill switch fires, in-flight mints are frozen but burns/redemptions stay open.
 Users must be told explicitly: only deposit what you can lose entirely.

@@ -88,6 +88,7 @@ pub fn initialize_market(
     // objectively satisfied. Beta deployments keep this disabled so caps and
     // static terms cannot be switched off by Sybil liquidity.
     pool.oracle_enabled = 0;
+    pool.oracle_enable_after = 0;
     pool.pending_bootstrap_debt_cap = 0;
     pool.pending_bootstrap_vault_debt_cap = 0;
     pool.bootstrap_cap_update_after = 0;
@@ -119,8 +120,9 @@ pub fn initialize_market(
 /// oracle-active modes; oracle activation is a pricing change, never a stealthy
 /// removal of the beta exposure limit. Zero disables minting. Increases are
 /// two-step and timelocked: the first call records a matching pending proposal,
-/// and the same call after the delay activates it. Decreases apply immediately
-/// and cancel any pending increase.
+/// and the same call inside a bounded activation window after the delay
+/// activates it. Expired proposals must be re-proposed from current conditions.
+/// Decreases apply immediately and cancel any pending increase.
 pub fn set_bootstrap_debt_caps(
     ctx: Context<SetBootstrapDebtCaps>,
     global_cap: u64,
@@ -165,7 +167,10 @@ pub fn set_bootstrap_debt_caps(
         return Ok(());
     }
 
-    let matching_pending = pool.pending_bootstrap_debt_cap == global_cap
+    let proposal_expired = pool.bootstrap_cap_update_after > 0
+        && now > pool.bootstrap_cap_update_after + BOOTSTRAP_CAP_PROPOSAL_TTL_SECONDS;
+    let matching_pending = !proposal_expired
+        && pool.pending_bootstrap_debt_cap == global_cap
         && pool.pending_bootstrap_vault_debt_cap == vault_cap
         && pool.bootstrap_cap_update_after > 0;
     if matching_pending {
@@ -211,8 +216,36 @@ pub fn set_oracle_enabled(ctx: Context<SetOracleEnabled>, enabled: bool) -> Resu
         WrapSynthError::InvalidMarketPool
     );
     drop(global);
-    ctx.accounts.market_pool.oracle_enabled = u8::from(enabled);
-    msg!("Endogenous oracle enabled set to {}", enabled);
+    let pool = &mut ctx.accounts.market_pool;
+    if !enabled {
+        // Protective direction: oracle failure must be instant so a thin or
+        // manipulated pool can never keep re-pricing liquidations.
+        pool.oracle_enabled = 0;
+    pool.oracle_enable_after = 0;
+        pool.oracle_enable_after = 0;
+        msg!("Endogenous oracle disabled");
+        return Ok(());
+    }
+    if pool.oracle_enabled != 0 {
+        return Ok(());
+    }
+    // Risk-increasing direction: activation re-prices every vault's liquidation
+    // threshold in one transaction, so it goes through the same two-step
+    // timelock as cap increases. This gives keepers and the pause pipeline a
+    // full day to review market depth before the new terms go live.
+    let now = Clock::get()?.unix_timestamp;
+    if pool.oracle_enable_after == 0 {
+        pool.oracle_enable_after = now + SECURITY_FLAG_TIMELOCK_SECONDS;
+        msg!("Oracle enable scheduled for {}", pool.oracle_enable_after);
+        return Ok(());
+    }
+    require!(
+        now >= pool.oracle_enable_after,
+        WrapSynthError::SecurityFlagTimelocked
+    );
+    pool.oracle_enabled = 1;
+    pool.oracle_enable_after = 0;
+    msg!("Endogenous oracle enabled");
     Ok(())
 }
 
@@ -1001,14 +1034,17 @@ pub fn unwind_co_lp(ctx: Context<UnwindCoLP>) -> Result<()> {
         user_collateral_total,
         ctx.accounts.collateral_mint.decimals,
     )?;
-    // M3 fix: the vault's wsXMR share never leaves protocol custody. Instead of
-    // paying it to the LP's personal token account (where it would stop backing
-    // the vault and — during a permissionless liquidation unwind — could be
-    // shifted out of the estate by price manipulation), it is burned directly
-    // against the vault's debt. Burning X wsXMR reduces the vault's obligation
-    // by the same amount, so the value stays inside the system exactly as if it
-    // had been repaid, while remaining manipulation-independent.
-    if vault_wsxmr_total > 0 {
+    // M3/L1: burn the vault's wsXMR share only up to the vault's outstanding
+    // debt. Burning X wsXMR reduces the vault's obligation by the same amount,
+    // so that portion stays inside the system exactly as if it had been repaid
+    // and remains manipulation-independent. Any excess is ordinary circulating
+    // wsXMR backed by the rest of the system rather than a claim on this vault;
+    // on a debt-free (or nearly repaid) vault, burning it would destroy LP
+    // value without reducing any obligation, so return only that excess to the
+    // LP's wsXMR account.
+    let actual_debt_before_burn = get_actual_debt(vault.normalized_debt, global_debt_index);
+    let vault_wsxmr_burn = vault_wsxmr_total.min(actual_debt_before_burn);
+    if vault_wsxmr_burn > 0 {
         let seeds: &[&[u8]] = &[MARKET_POOL_SEED, &[market_bump]];
         burn_wsxmr(
             CpiContext::new_with_signer(
@@ -1020,15 +1056,39 @@ pub fn unwind_co_lp(ctx: Context<UnwindCoLP>) -> Result<()> {
                 },
                 &[seeds],
             ),
-            vault_wsxmr_total,
+            vault_wsxmr_burn,
         )?;
         let mut global = ctx.accounts.global_state.load_mut()?;
         let normalized_burn =
-            normalize_debt(vault_wsxmr_total, global.global_debt_index).min(vault.normalized_debt);
+            normalize_debt(vault_wsxmr_burn, global.global_debt_index).min(vault.normalized_debt);
         vault.normalized_debt = vault.normalized_debt.saturating_sub(normalized_burn);
         global.global_total_debt = global
             .global_total_debt
             .saturating_sub(get_actual_debt(normalized_burn, global.global_debt_index));
+    }
+    let lp_wsxmr_excess = vault_wsxmr_total.saturating_sub(vault_wsxmr_burn);
+    if lp_wsxmr_excess > 0 {
+        // Direct LP positions already have an LP-owned user ATA in the
+        // instruction, so callers may pass `lp_wsxmr_ata = null` in that case.
+        // External-user positions must supply the LP-owned account explicitly.
+        let lp_destination = if pos.user == vault.lp_address {
+            ctx.accounts.user_wsxmr_ata.to_account_info()
+        } else {
+            ctx.accounts
+                .lp_wsxmr_ata
+                .as_ref()
+                .ok_or(WrapSynthError::InvalidValue)?
+                .to_account_info()
+        };
+        transfer_wsxmr_from_market(
+            &ctx.accounts.token_program,
+            &ctx.accounts.market_wsxmr_vault.to_account_info(),
+            &ctx.accounts.wsxmr_mint.to_account_info(),
+            &lp_destination,
+            &market_authority_info,
+            market_bump,
+            lp_wsxmr_excess,
+        )?;
     }
     transfer_wsxmr_from_market(
         &ctx.accounts.token_program,
@@ -1043,8 +1103,8 @@ pub fn unwind_co_lp(ctx: Context<UnwindCoLP>) -> Result<()> {
     // The vault's collateral fee share is retained in vault collateral together
     // with its principal leg. This is economically equivalent to an LP pending
     // return, while also making the asset immediately visible to conservative
-    // backing accounting. The vault's wsXMR share was burned against vault debt
-    // above, so no part of the vault's half ever leaves protocol custody.
+    // backing accounting. The vault's wsXMR share was canceled against vault debt
+    // up to the outstanding obligation; only debtless excess is returned to the LP.
     vault.collateral_amount = vault
         .collateral_amount
         .checked_add(vault_collateral_total)
@@ -1349,7 +1409,7 @@ pub struct RequestCoLP<'info> {
         init,
         payer = user,
         space = CoLPRequest::LEN,
-        seeds = [CO_LP_REQUEST_SEED, request_id.as_ref()],
+        seeds = [CO_LP_REQUEST_SEED, user.key().as_ref(), request_id.as_ref()],
         bump,
     )]
     pub co_lp_request: Box<Account<'info, CoLPRequest>>,
@@ -1378,7 +1438,7 @@ pub struct FulfillCoLP<'info> {
     pub global_state: AccountLoader<'info, GlobalState>,
     #[account(mut, seeds = [MARKET_POOL_SEED], bump = market_pool.bump)]
     pub market_pool: Box<Account<'info, MarketPool>>,
-    #[account(mut, seeds = [CO_LP_REQUEST_SEED, co_lp_request.request_id.as_ref()], bump = co_lp_request.bump)]
+    #[account(mut, seeds = [CO_LP_REQUEST_SEED, co_lp_request.user.as_ref(), co_lp_request.request_id.as_ref()], bump = co_lp_request.bump)]
     pub co_lp_request: Box<Account<'info, CoLPRequest>>,
     #[account(
         init,
@@ -1410,7 +1470,7 @@ pub struct CancelCoLPRequest<'info> {
     pub caller: Signer<'info>,
     #[account(seeds = [VAULT_SEED, vault.lp_address.as_ref()], bump = vault.bump)]
     pub vault: Box<Account<'info, Vault>>,
-    #[account(mut, seeds = [CO_LP_REQUEST_SEED, co_lp_request.request_id.as_ref()], bump = co_lp_request.bump, constraint = co_lp_request.vault == vault.key() @ WrapSynthError::InvalidCoLPRequest)]
+    #[account(mut, seeds = [CO_LP_REQUEST_SEED, co_lp_request.user.as_ref(), co_lp_request.request_id.as_ref()], bump = co_lp_request.bump, constraint = co_lp_request.vault == vault.key() @ WrapSynthError::InvalidCoLPRequest)]
     pub co_lp_request: Box<Account<'info, CoLPRequest>>,
     #[account(seeds = [MARKET_POOL_SEED], bump = market_pool.bump)]
     pub market_pool: Box<Account<'info, MarketPool>>,
@@ -1449,6 +1509,11 @@ pub struct UnwindCoLP<'info> {
     pub user_collateral_ata: Box<Account<'info, CollateralTokenAccount>>,
     #[account(mut, constraint = user_wsxmr_ata.mint == wsxmr_mint.key() @ WrapSynthError::InvalidMarketPool, constraint = user_wsxmr_ata.owner == co_lp_position.user @ WrapSynthError::Unauthorized)]
     pub user_wsxmr_ata: Box<InterfaceAccount<'info, TokenAccount>>,
+    /// LP-owned wsXMR account used only when the vault's share exceeds its
+    /// outstanding debt. Optional for direct LP positions, where user_wsxmr_ata
+    /// is already LP-owned; required for external-user positions with excess.
+    #[account(mut, constraint = lp_wsxmr_ata.mint == wsxmr_mint.key() @ WrapSynthError::InvalidMarketPool, constraint = lp_wsxmr_ata.owner == vault.lp_address @ WrapSynthError::Unauthorized)]
+    pub lp_wsxmr_ata: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
     pub collateral_token_program: Program<'info, Token>,
     pub token_program: Program<'info, Token2022>,
 }

@@ -166,7 +166,7 @@ $('mintBtn').onclick = async () => {
 
   const secret = secrets.makeSecret();
   const id = pdas.mintRequestId(wallet.publicKey, vpda, xmrAmt, secret.commitment, await nextNonce());
-  const pda = pdas.mintRequestPda(id, program.programId);
+  const pda = pdas.mintRequestPda(id, wallet.publicKey, program.programId);
   const idHex = Buffer.from(id).toString('hex');
 
   // pendingReturns must exist before settle paths credit it
@@ -253,7 +253,7 @@ $('burnBtn').onclick = async () => {
 
   const secret = secrets.makeSecret();
   const id = pdas.burnRequestId(wallet.publicKey, vpda, wsxmrAmt, await nextNonce());
-  const pda = pdas.burnRequestPda(id, program.programId);
+  const pda = pdas.burnRequestPda(id, wallet.publicKey, program.programId);
   const idHex = Buffer.from(id).toString('hex');
 
   log(`requesting burn: ${$('burnAmt').value} wsXMR → req ${idHex.slice(0, 8)}…`);
@@ -277,7 +277,7 @@ $('burnBtn').onclick = async () => {
     // nonce raced another tx — retry once with a fresh nonce
     log('nonce raced — retrying with fresh request id');
     const id2 = pdas.burnRequestId(wallet.publicKey, vpda, wsxmrAmt, await nextNonce());
-    const pda2 = pdas.burnRequestPda(id2, program.programId);
+    const pda2 = pdas.burnRequestPda(id2, wallet.publicKey, program.programId);
     try {
       await walletTx(program.methods.requestBurn(
         new BN(wsxmrAmt.toString()), Array.from(secret.commitment),

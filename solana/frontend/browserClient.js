@@ -279,7 +279,7 @@ export const marketCollateralVault = new PublicKey(cfgJson.market.collateralVaul
 export const marketWsxmrVault = new PublicKey(cfgJson.market.wsxmrVault);
 export const coLpRequestEscrow = new PublicKey(cfgJson.market.coLpRequestEscrow);
 export const coLpPositionPda = (vault, user, nonce) => pdas.coLpPositionPda(vault, user, nonce, programId);
-export const coLpRequestPda = (id) => pdas.coLpRequestPda(id, programId);
+export const coLpRequestPda = (id, user) => pdas.coLpRequestPda(id, user, programId);
 export const collateralAccounts = (v) => ({
   collateralMint: cfg.collateralMint,
   vaultCollateralEscrow: vaultCollateralAta(v),

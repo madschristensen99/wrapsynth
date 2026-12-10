@@ -67,6 +67,7 @@ fn make_global() -> GlobalState {
         bump: 0,
         mint_paused: 0,
         vault_allowlist_enabled: 1,
+        allowlist_disable_after: 0,
         _reserved: [0u8; 5],
     }
 }
@@ -138,6 +139,7 @@ fn empty_market_pool() -> MarketPool {
         pending_bootstrap_debt_cap: 0,
         pending_bootstrap_vault_debt_cap: 0,
         bootstrap_cap_update_after: 0,
+        oracle_enable_after: 0,
     }
 }
 

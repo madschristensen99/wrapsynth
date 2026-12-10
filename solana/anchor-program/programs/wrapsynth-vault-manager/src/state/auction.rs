@@ -21,8 +21,9 @@ use anchor_lang::prelude::*;
 ///      `HAIRCUT_START_BPS` (100%) over `AUCTION_DURATION_SECONDS`. First bid
 ///      wins: bidder burns the vault's full actual debt in wsXMR and receives
 ///      `X(t)%` of `offered_collateral`. Kicker receives `CHIP_BPS` of the
-///      surplus; on a wrongful kick (clearing `X* <= KICK_SANE_BPS`) the bond
-///      is forfeited to the vault instead of returned to the kicker.
+///      surplus and their bond back: kicks are objectively coverage-gated, so
+///      a low clearing fraction is a consequence of beta's high par floor
+///      rather than evidence of a wrongful kick.
 ///   5. ENDED with no bid → `resolve_kick()` freezes the vault and forfeits the
 ///      bond to the vault. `reauction()` retries discovery once; `backstop_vault()`
 ///      lets a healthy LP absorb a frozen vault's debt and free collateral.

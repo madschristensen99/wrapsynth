@@ -105,6 +105,10 @@ pub struct MarketPool {
     pub pending_bootstrap_debt_cap: u64,
     pub pending_bootstrap_vault_debt_cap: u64,
     pub bootstrap_cap_update_after: i64,
+    /// Timelocked oracle-enable proposal. Zero means no proposal pending; the
+    /// first set_oracle_enabled(true) call schedules activation at this time
+    /// and a second call at or after it flips the flag.
+    pub oracle_enable_after: i64,
 }
 
 impl MarketPool {
@@ -125,5 +129,6 @@ impl MarketPool {
         + 8 * 3        // unclaimed input-fee backing ledgers + last swap slot
         + 1            // oracle_enabled
         + 8 * 2        // pending bootstrap caps
-        + 8; // bootstrap cap timelock timestamp
+        + 8            // bootstrap cap timelock timestamp
+        + 8; // oracle-enable timelock timestamp
 }

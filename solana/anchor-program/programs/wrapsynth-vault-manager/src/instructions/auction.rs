@@ -93,12 +93,14 @@ pub fn kick(ctx: Context<Kick>) -> Result<()> {
     } else {
         vault.threshold_lamports_per_wsxmr
     };
-    // Pending mint reservations are deliberately excluded, matching the mint
-    // engagement rule: every engaged mint has a 110% key bond locked in the
-    // vault, and that bond is also excluded from free backing. Counting both
-    // sides consistently prevents a healthy vault at its mint limit from
-    // becoming kickable merely because a handshake is in flight (M1).
-    let obligations = debt;
+    // Pending mint and burn reservations are deliberately excluded. Engaged
+    // mints have a 110% key bond locked, and every burn has a par-plus lock
+    // reserved; both lock types are already excluded from free backing. Counting
+    // either side asymmetrically would let an in-flight handshake make a healthy
+    // vault kickable. In particular a holder must not be able to open a small
+    // burn, immediately kick on the collateral it locked, and redeem the rest in
+    // the same transaction.
+    let obligations = debt.saturating_sub(vault.pending_burn_debt);
     require!(
         !market_liquidation_coverage_ok(
             &ctx.accounts.market_pool,
@@ -296,6 +298,18 @@ pub fn resolve_burn_for_auction(ctx: Context<ResolveBurnForAuction>) -> Result<(
         }
         BurnStatus::Committed => {
             let lp_revealed = request.revealed_secret != [0u8; 32];
+            // A committed burn keeps its own reveal deadline even when the
+            // vault's grace period ends first. Force-slashing it early can make
+            // an honest LP pay par after it already sent the XMR, and a reveal
+            // racing the slash would publish the LP secret in a reverting
+            // transaction. Once the LP has revealed, settlement is safe at any
+            // time because the user can already spend the shared output.
+            if !lp_revealed {
+                require!(
+                    now >= request.deadline + BURN_FINALIZE_GRACE,
+                    WrapSynthError::DeadlineNotExpired
+                );
+            }
             let payout = if lp_revealed {
                 request.reward_collateral.min(vault.collateral_amount)
             } else {
@@ -468,32 +482,21 @@ pub fn bid(ctx: Context<Bid>) -> Result<()> {
         .checked_sub(total_out)
         .ok_or(WrapSynthError::InsufficientCollateral)?;
 
-    let wrongful = x_bps <= KICK_SANE_BPS;
-    if wrongful {
-        move_bond_collateral(
-            &auction.vault,
-            auction,
-            &ctx.accounts.bond_escrow.to_account_info(),
-            &ctx.accounts.collateral_mint.to_account_info(),
-            &ctx.accounts.vault_collateral_escrow.to_account_info(),
-            &ctx.accounts.collateral_token_program,
-            auction.bond,
-        )?;
-        vault.collateral_amount = vault
-            .collateral_amount
-            .checked_add(auction.bond)
-            .ok_or(WrapSynthError::MathOverflow)?;
-    } else {
-        move_bond_collateral(
-            &auction.vault,
-            auction,
-            &ctx.accounts.bond_escrow.to_account_info(),
-            &ctx.accounts.collateral_mint.to_account_info(),
-            &ctx.accounts.kicker_collateral_ata.to_account_info(),
-            &ctx.accounts.collateral_token_program,
-            auction.bond,
-        )?;
-    }
+    // Kick is objectively coverage-gated. A bid therefore resolves a kick that
+    // already proved undercoverage at kick time, regardless of how small the
+    // clearing collateral fraction is: at beta's high static par floor, correct
+    // liquidations are expected to clear far below the old fixed 80% "sane"
+    // bound. Refund the bond on every bid; only an inconclusive freeze remains
+    // costly to the kicker.
+    move_bond_collateral(
+        &auction.vault,
+        auction,
+        &ctx.accounts.bond_escrow.to_account_info(),
+        &ctx.accounts.collateral_mint.to_account_info(),
+        &ctx.accounts.kicker_collateral_ata.to_account_info(),
+        &ctx.accounts.collateral_token_program,
+        auction.bond,
+    )?;
 
     transfer_from_vault_collateral(
         vault,
@@ -537,11 +540,10 @@ pub fn bid(ctx: Context<Bid>) -> Result<()> {
         debt,
     )?;
     msg!(
-        "Auction settled: debt {}, X {}bps, payout {}, wrongful {}",
+        "Auction settled: debt {}, X {}bps, payout {}",
         debt,
         x_bps,
-        bidder_payout,
-        wrongful
+        bidder_payout
     );
     Ok(())
 }
@@ -859,7 +861,7 @@ pub struct ResolveBurnForAuction<'info> {
     pub auction: Box<Account<'info, Auction>>,
     #[account(mut, seeds = [GLOBAL_STATE_SEED], bump)]
     pub global_state: AccountLoader<'info, GlobalState>,
-    #[account(mut, seeds = [BURN_REQUEST_SEED, burn_request.request_id.as_ref()], bump = burn_request.bump)]
+    #[account(mut, seeds = [BURN_REQUEST_SEED, burn_request.user.as_ref(), burn_request.request_id.as_ref()], bump = burn_request.bump)]
     pub burn_request: Box<Account<'info, BurnRequest>>,
     #[account(init_if_needed, payer = caller, space = PendingReturns::LEN, seeds = [PENDING_RETURNS_SEED, burn_request.user.as_ref()], bump)]
     pub user_pending_returns: Box<Account<'info, PendingReturns>>,

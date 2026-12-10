@@ -1281,7 +1281,7 @@ async function doMint() {
 
     const secret = secrets.makeSecret();
     const id = pdas.mintRequestId(wallet.publicKey, vpda, xmrAmt, secret.commitment, await nextNonce());
-    const pda = pdas.mintRequestPda(id, program.programId);
+    const pda = pdas.mintRequestPda(id, wallet.publicKey, program.programId);
     const idHex = Buffer.from(id).toString('hex');
 
     // pendingReturns must exist before settle paths credit it
@@ -1555,7 +1555,6 @@ $('sol-cancel-mint')?.addEventListener('click', async () => {
             marketPool: cfg.marketPool,
             mintRequest: st.pda,
             initiatorReturns: pendingReturns(req.initiator),
-            lpReturns: pendingReturns(lp),
             wsxmrMint: cfg.wsxmrMint,
             recipientWsxmrAta: ataOf(cfg.wsxmrMint, req.recipient),
             lpWsxmrAta: ataOf(cfg.wsxmrMint, lp),
@@ -2199,7 +2198,7 @@ async function doBurnInner() {
     const secret = secrets.makeSecret();
     const tryRequest = async (nonce) => {
         const id = pdas.burnRequestId(wallet.publicKey, vpda, wsxmrAmt, nonce);
-        const pda = pdas.burnRequestPda(id, program.programId);
+        const pda = pdas.burnRequestPda(id, wallet.publicKey, program.programId);
         await walletTx(program.methods.requestBurn(
             new BN(wsxmrAmt.toString()), Array.from(secret.commitment),
             Array.from(secret.pubKey), Array.from(secret.pubKey), Array.from(id),
@@ -2808,7 +2807,7 @@ async function openColpRequest() {
         const deadline = BigInt(Math.floor(Date.now() / 1000) + 3600);
         const nonce = await nextNonce();
         const rid = pdas.coLpRequestId(wallet.publicKey, myVault.pda, wsxmrAmt, floor, deadline, nonce);
-        const reqPda = pdas.coLpRequestPda(rid, program.programId);
+        const reqPda = pdas.coLpRequestPda(rid, wallet.publicKey, program.programId);
         const userWsxmrAta = await ensureAta(cfg.wsxmrMint, wallet.publicKey);
         await walletTx(program.methods.requestCoLp(
             new BN(wsxmrAmt.toString()), new BN(floor.toString()), new BN(deadline.toString()), Array.from(rid)
@@ -2911,6 +2910,7 @@ async function unwindColpPosition(entry) {
             marketWsxmrVault: marketKey('wsxmrVault'),
             userCollateralAta,
             userWsxmrAta,
+            lpWsxmrAta: p.user.equals(vaultAcc.lpAddress) ? null : lpWsxmrAta,
             collateralTokenProgram: TOKEN_PROGRAM_ID,
             tokenProgram: TOKEN_2022_PROGRAM_ID,
         }), wallet);

@@ -128,6 +128,16 @@ export class BurnPipeline {
     const lpPub = secrets.computePublicKey(secret);
     const commitment = secrets.computeCommitment(secret);
 
+    // Solana burn payouts are recoverable only when the user's view key is the
+    // same key as their spend key: the later user_secret reveal is then also the
+    // private view key. The program enforces this for new requests; refuse to
+    // pay any legacy/non-conforming request rather than stranding LP XMR.
+    if (!Buffer.from(req.userViewKey).equals(Buffer.from(req.userPublicKey))) {
+      meta.autoProcessError = 'non-conforming burn view key';
+      this.log(`[burn ${id.slice(0, 8)}] FATAL: user_view_key != user_public_key — refusing XMR payout`);
+      return;
+    }
+
     const chainSpend = Buffer.from(req.lpPublicSpendKey);
     if (!chainSpend.equals(ZERO32) && !chainSpend.equals(lpPub)) {
       meta.autoProcessError = 'on-chain lp spend key != persisted secret';
@@ -199,11 +209,15 @@ export class BurnPipeline {
     }
 
     try {
+      const payoutScanHeight = await moneroWallet.getDaemonHeight().catch(() => 0);
       const res = await moneroWallet.sendXmr({
         destination: meta.sharedAddress,
         amountAtomic: BigInt(req.xmrAmount.toString()),
       });
-      this.store.set(id, { moneroTxHash: res.txHash });
+      this.store.set(id, {
+        moneroTxHash: res.txHash,
+        payoutScanHeight,
+      });
       meta.moneroTxHash = res.txHash;
       meta.autoProcessError = null;
       this.log(`[burn ${id.slice(0, 8)}] XMR sent: ${res.txHash}`);
@@ -323,13 +337,19 @@ export class BurnPipeline {
       return;
     }
     try {
+      let payoutHeight = Number(entry.moneroTxHeight || 0);
+      if (!payoutHeight && entry.moneroTxHash) {
+        payoutHeight = await moneroWallet.getTxHeight(entry.moneroTxHash).catch(() => 0);
+        if (payoutHeight) this.store.set(id, { moneroTxHeight: payoutHeight });
+      }
+      const restoreHeight = payoutHeight || Number(entry.payoutScanHeight || 0);
       const res = await moneroWallet.sweepBurnShared({
         userSecretHex: leToBeHex(userSecret),
         lpSecretHex: entry.lpSecret.replace(/^0x/, ''),
         lpMainAddress: cfg.lpMoneroAddress,
-        restoreHeight: 0,
+        restoreHeight,
       });
-      this.store.set(id, { sweptBack: res.swept, sweepTxs: res.txHashes });
+      this.store.set(id, { sweptBack: res.swept, sweepTxs: res.txHashes, moneroTxHeight: payoutHeight || undefined });
       this.log(`[burn ${id.slice(0, 8)}] sweep-back: ${res.swept ? `recovered ${res.amount}` : 'nothing found'}`);
     } catch (e) {
       this.log(`[burn ${id.slice(0, 8)}] sweep-back failed: ${e.message} — retry next tick`);

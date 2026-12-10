@@ -40,6 +40,11 @@ pub struct GlobalState {
     /// Number of vault PDAs ever created. Debt reconciliation must include all
     /// of them; otherwise a partial vault subset could artificially lower the cap.
     pub vault_count: u64,
+    /// Timelocked allowlist-disable proposal. Zero means no proposal pending;
+    /// the first set_vault_allowlist_enabled(false) call schedules the change
+    /// and a matching call at or after this time applies it. Enabling the
+    /// allowlist is always immediate (protective direction).
+    pub allowlist_disable_after: i64,
     pub bump: u8,
     /// Non-zero pauses new mint initiation while keeping burns/exits/liquidations live
     pub mint_paused: u8,
@@ -53,8 +58,8 @@ pub struct GlobalState {
 impl GlobalState {
     /// Account discriminator + all fields (zero-copy, no implicit padding).
     /// Pubkeys: 6 * 32 = 192
-    /// u64s: 8 * 8 = 64
+    /// u64/i64s: 9 * 8 = 72
     /// u8 flags/padding: 8
-    /// Total data: 8 + 192 + 64 + 8 = 272
-    pub const LEN: usize = 8 + 192 + 64 + 8;
+    /// Total data: 8 + 192 + 72 + 8 = 280
+    pub const LEN: usize = 8 + 192 + 72 + 8;
 }

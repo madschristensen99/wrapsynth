@@ -273,11 +273,14 @@ async function unwindVaultPositions(vaultKey) {
   console.log(`    unwinding ${active.length} co-LP position(s)`);
   for (const { pubkey, position: pos } of active) {
     try {
+      const vaultAcc = await c.program.account.vault.fetch(vaultKey);
       const userCollAta = collAta(pos.user);
       const userWsxmrAta = wsxmrAta(pos.user);
+      const lpWsxmrAta = wsxmrAta(vaultAcc.lpAddress);
       const pre = await ataCreations([
         { ata: userCollAta, owner: pos.user, mint: c.collateralMint, programId: TOKEN_PROGRAM_ID },
         { ata: userWsxmrAta, owner: pos.user, mint: c.wsxmrMint, programId: TOKEN_2022_PROGRAM_ID },
+        ...(pos.user.equals(vaultAcc.lpAddress) ? [] : [{ ata: lpWsxmrAta, owner: vaultAcc.lpAddress, mint: c.wsxmrMint, programId: TOKEN_2022_PROGRAM_ID }]),
       ]);
       const sig = await c.rpcIx(
         c.program.methods.unwindCoLp().accounts({
@@ -293,6 +296,7 @@ async function unwindVaultPositions(vaultKey) {
           marketWsxmrVault: c.marketWsxmrVault,
           userCollateralAta: userCollAta,
           userWsxmrAta,
+          lpWsxmrAta: pos.user.equals(vaultAcc.lpAddress) ? null : lpWsxmrAta,
           collateralTokenProgram: TOKEN_PROGRAM_ID,
           tokenProgram: TOKEN_2022_PROGRAM_ID,
         }).preInstructions(pre),
@@ -374,12 +378,18 @@ async function pass() {
   for (const { publicKey: vaultKey, account: v } of vaults) {
     const debt =
       (BigInt(v.normalizedDebt.toString()) * debtIndex) / 10n ** 18n;
-    const pending = BigInt(v.pendingDebt.toString());
+    // Mirror the program's kick obligations exactly (post-C1 fix): in-flight
+    // burn debt is backed by its own excluded lock, and engaged mint debt by
+    // the mint key bond, so neither side enters coverage. Using debt+pending
+    // here made the keeper kick vaults the program would then reject as
+    // healthy, burning keeper fees on every false positive.
+    const pendingBurn = BigInt(v.pendingBurnDebt?.toString() || 0);
+    const obligations = debt > pendingBurn ? debt - pendingBurn : 0n;
     const threshold = BigInt(v.thresholdLamportsPerWsxmr.toString());
     const free =
       BigInt(v.collateralAmount.toString()) -
       BigInt(v.lockedCollateral.toString());
-    const needed = required(debt + pending, threshold);
+    const needed = required(obligations, threshold);
     const tag = vaultKey.toBase58().slice(0, 8);
     console.log(
       `  vault ${tag} (lp ${v.lpAddress.toBase58().slice(0, 8)}): ` +
@@ -538,7 +548,7 @@ async function pass() {
     } catch {}
     const deployedRisk = pool ? conservativeDeployedBacking(pool, v) : 0n;
     const backing = free + deployedRisk;
-    const neededLiq = required(debt + pending, liqThreshold);
+    const neededLiq = required(obligations, liqThreshold);
     if (backing >= neededLiq) continue;
     console.log(`    undercovered at ${oracleNote} terms: backing ${backing} < required ${neededLiq}`);
     try {

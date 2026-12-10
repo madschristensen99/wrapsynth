@@ -210,7 +210,7 @@ async function phaseMint() {
   const sec = makeSecret(), lpSec = makeSecret();
   const xmrAmount = WSXMR_UNIT * 10_000n;
   const id = mintRequestId(user.publicKey, vault, xmrAmount, sec.commitment, n);
-  const req = L.findPda([L.MINT_REQUEST_SEED, id]);
+  const req = L.findPda([L.MINT_REQUEST_SEED, user.publicKey.toBuffer(), id]);
   await rpc("mint_initiate", program.methods.initiateMint(
     new BN(xmrAmount.toString()), Array.from(sec.commitment), Array.from(sec.pubKey), Array.from(id), 1000, new BN('18446744073709551615')
   ).accounts({
@@ -242,7 +242,7 @@ async function phaseMint() {
   const sec2 = makeSecret();
   const xmrSmall = WSXMR_UNIT * 2_000n; // 0.2 wsxmr — fits remaining capacity
   const id2 = mintRequestId(user.publicKey, vault, xmrSmall, sec2.commitment, n2);
-  const req2 = L.findPda([L.MINT_REQUEST_SEED, id2]);
+  const req2 = L.findPda([L.MINT_REQUEST_SEED, user.publicKey.toBuffer(), id2]);
   await rpc("abandon_mint_initiate", program.methods.initiateMint(
     new BN(xmrSmall.toString()), Array.from(sec2.commitment), Array.from(sec2.pubKey), Array.from(id2), 1000, new BN('18446744073709551615')
   ).accounts({
@@ -270,7 +270,6 @@ async function phaseTimeoutWait() {
   const r = await program.methods.cancelMint().accounts({
     caller: admin.publicKey, vault, globalState, marketPool, mintRequest: req2,
     initiatorReturns: pendingOf(user.publicKey),
-    lpReturns: pendingOf(lp.publicKey),
     wsxmrMint, recipientWsxmrAta: wsAta(user.publicKey),
     lpWsxmrAta: wsAta(lp.publicKey),
     collateralMint, vaultCollateralEscrow: vaultEscrowOf(vault),

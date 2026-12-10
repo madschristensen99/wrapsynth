@@ -128,7 +128,7 @@ const lpWsxmrBefore = await tokenBal(lpWsxmrAta).catch(() => 0n);
 const mintId = mintRequestId(
   user.publicKey, vaultPda, XMR_AMOUNT, userSecret.commitment,
   await c.nextNonce());
-const mintPda = mintRequestPda(mintId, c.programId);
+const mintPda = mintRequestPda(mintId, user.publicKey, c.programId);
 console.log('\n[mint] initiating 4 XMR →', mintPda.toBase58());
 await rpcIx(c.program.methods.initiateMint(
   new BN(XMR_AMOUNT.toString()), Array.from(userSecret.commitment),
@@ -178,7 +178,7 @@ console.log(`\n[mint] DONE — user received ${Number(bal) / 1e8} wsXMR and LP f
 // ── 5. Burn handshake: request → server proposes → user confirms → finalize ─
 const BURN_WSXMR = 1n * 10n ** 8n;
 const burnId = burnRequestId(user.publicKey, vaultPda, BURN_WSXMR, await c.nextNonce());
-const burnPda = burnRequestPda(burnId, c.programId);
+const burnPda = burnRequestPda(burnId, user.publicKey, c.programId);
 const burnStatusOf = async () =>
   accounts.statusName((await c.fetchRetry(() => c.program.account.burnRequest.fetch(burnPda))).status);
 const waitBurnStatus = async (want, timeoutS) => {

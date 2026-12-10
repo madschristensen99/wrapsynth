@@ -131,7 +131,7 @@ const vaultEscrowOf = (vault) => L.findPda([L.VAULT_COLLATERAL_SEED, vault.toBuf
 const pendingOf = (owner) => L.findPda([L.PENDING_RETURNS_SEED, owner.toBuffer()]);
 const colpPositionOf = (vault, user, nonce) =>
   L.findPda([L.CO_LP_POSITION_SEED, vault.toBuffer(), user.toBuffer(), le64(nonce)]);
-const colpRequestOf = (id) => L.findPda([L.CO_LP_REQUEST_SEED, id]);
+const colpRequestOf = (id, owner) => L.findPda([L.CO_LP_REQUEST_SEED, owner.toBuffer(), id]);
 
 const evidence = { startedAt: new Date().toISOString(), transactions: {}, positions: [], notes: [] };
 async function rpc(name, builder, signers, payer = admin) {
@@ -188,7 +188,7 @@ async function runMintSelf(vault, lp, wsxmrAmount) {
   const lpSec = makeSecret();
   const xmrAmount = wsxmrAmount * 10_000n;
   const id = mintRequestId(lp.publicKey, vault, xmrAmount, sec.commitment, n);
-  const req = L.findPda([L.MINT_REQUEST_SEED, id]);
+  const req = L.findPda([L.MINT_REQUEST_SEED, lp.publicKey.toBuffer(), id]);
   await rpc(
     "mint_initiate",
     program.methods
@@ -343,7 +343,7 @@ async function openUserPosition(user, lp, vault, vaultEscrow, wsxmrAmount, tag) 
   const n = await nonce();
   const deadline = BigInt(Math.floor(Date.now() / 1000) + 24 * 3600);
   const rid = colpRequestId(user.publicKey, vault, wsxmrAmount, 1n, deadline, n);
-  const reqPda = colpRequestOf(rid);
+  const reqPda = colpRequestOf(rid, user.publicKey);
   const posPda = colpPositionOf(vault, user.publicKey, n);
   if (await conn.getAccountInfo(posPda)) {
     console.log(`[skip] position ${tag} already exists`);
