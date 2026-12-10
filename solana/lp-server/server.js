@@ -19,6 +19,7 @@ import { JsonStore } from './src/store.js';
 import { MintPipeline } from './src/mintPipeline.js';
 import { BurnPipeline } from './src/burnPipeline.js';
 import { Cranks } from './src/cranks.js';
+import { KickDefense } from './src/kickDefense.js';
 import * as moneroWallet from './moneroWallet.js';
 
 // @solana/web3.js logs every internal 429 retry directly to console.error.
@@ -66,6 +67,9 @@ if (client.cfg.cluster === 'mainnet-beta' || client.cfg.cluster === 'mainnet') {
   if (!cfg.lpMoneroAddress) {
     fatal.push('LP_MONERO_ADDRESS missing — swept mint deposits have no destination');
   }
+  if (!process.env.LP_STORE_KEY && !process.env.LP_STORE_KEY_FILE) {
+    fatal.push('LP_STORE_KEY/LP_STORE_KEY_FILE missing — hot mint/burn secret ledgers would be plaintext');
+  }
   if (fatal.length) {
     console.error('REFUSING to start mainnet LP node:');
     for (const f of fatal) console.error(`  - ${f}`);
@@ -83,6 +87,7 @@ const burnSecrets = new JsonStore(cfg.burnSecretsFile);
 const mints = new MintPipeline({ client, vault, store: mintSecrets });
 const burns = new BurnPipeline({ client, vault, store: burnSecrets });
 const cranks = new Cranks({ client, vault, mintStore: mintSecrets });
+const kickDefense = new KickDefense({ client, vault });
 
 const state = {
   startedAt: Date.now(),
@@ -239,3 +244,4 @@ startLpNode().catch((err) => console.error('[Startup] fatal startup error:', err
 startScanLoop('mints', () => mints.tick());
 startScanLoop('burns', () => burns.tick());
 startScanLoop('cranks', () => cranks.tick());
+startScanLoop('kick-defense', () => kickDefense.tick());

@@ -20,36 +20,72 @@ import * as wsol from '../client/wsol.js';
 import idl from './idl.json';
 import cfgJson from './devnet-config.json';
 
-// Public-browser RPC policy: prefer the official devnet RPC for normal
-// reads/writes, then fail over to OnFinality with short cooldowns when one
-// provider rate-limits or is unreachable. Tatum's unauthenticated devnet
-// gateway is deliberately excluded: several ordinary methods (including
-// getBalance) are paid-plan-only there.
+// Public-browser RPC policy is cluster-scoped. Mainnet must never silently
+// fall back to devnet endpoints (or vice versa): besides leaking user activity
+// to the wrong infrastructure, cross-cluster failover produces confusingly
+// empty account state. Endpoint validity is proven against the cluster genesis
+// hash before an endpoint is used.
+const DEVNET_GENESIS = 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG';
+const MAINNET_GENESIS = '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d';
 const OFFICIAL_DEVNET_RPC = 'https://api.devnet.solana.com';
-const PUBLIC_DEVNET_RPC = 'https://solana-devnet.gateway.tatum.io';
 const PUBLIC_DEVNET_GPA_RPC = 'https://solana-devnet.api.onfinality.io/public';
-const browserRpc = [OFFICIAL_DEVNET_RPC, PUBLIC_DEVNET_RPC].includes(cfgJson.rpc) ? OFFICIAL_DEVNET_RPC : cfgJson.rpc;
-const browserGpaRpc = cfgJson.gpaRpc || PUBLIC_DEVNET_GPA_RPC;
+const OFFICIAL_MAINNET_RPC = 'https://api.mainnet-beta.solana.com';
+const isDevnet = (cfgJson.cluster || 'devnet') === 'devnet';
+const clusterGenesis = isDevnet ? DEVNET_GENESIS : MAINNET_GENESIS;
+const clusterDefaultRpc = isDevnet ? OFFICIAL_DEVNET_RPC : OFFICIAL_MAINNET_RPC;
+const clusterDefaultGpaRpc = isDevnet ? PUBLIC_DEVNET_GPA_RPC : OFFICIAL_MAINNET_RPC;
+
+const asArray = (v) => Array.isArray(v) ? v.filter((x) => typeof x === 'string' && x) : [];
+const configuredRpcFallbacks = asArray(cfgJson.rpcFallbacks);
 const browserRpcEndpoints = [...new Set([
-  browserRpc,
-  PUBLIC_DEVNET_GPA_RPC,
-  OFFICIAL_DEVNET_RPC,
+  cfgJson.rpc || clusterDefaultRpc,
+  ...configuredRpcFallbacks,
+  // Devnet retains the two known public GPA-capable providers as resilience.
+  // On mainnet only explicitly configured same-cluster fallbacks are used —
+  // never hardcoded devnet infrastructure.
+  ...(isDevnet ? [OFFICIAL_DEVNET_RPC, PUBLIC_DEVNET_GPA_RPC] : []),
 ])];
-const configuredGpaRpc = browserGpaRpc !== PUBLIC_DEVNET_GPA_RPC ? browserGpaRpc : OFFICIAL_DEVNET_RPC;
 const browserGpaEndpoints = [...new Set([
-  configuredGpaRpc,
-  OFFICIAL_DEVNET_RPC,
-  PUBLIC_DEVNET_GPA_RPC,
+  cfgJson.gpaRpc || clusterDefaultGpaRpc,
+  ...asArray(cfgJson.gpaRpcFallbacks),
+  ...(isDevnet ? [OFFICIAL_DEVNET_RPC, PUBLIC_DEVNET_GPA_RPC] : [OFFICIAL_MAINNET_RPC]),
 ])].filter((url) => !url.includes('gateway.tatum.io'));
+const browserRpc = browserRpcEndpoints[0];
 
 // web3.js normally retries a 429 against the same endpoint five times, which
 // turns one busy public RPC into a visible retry cascade. This fetch adapter
-// instead fails over across independent devnet providers and remembers short
-// per-endpoint cooldowns. Reusing the same signed transaction body across
+// instead fails over across independent same-cluster providers and remembers
+// short per-endpoint cooldowns. Reusing the same signed transaction body across
 // endpoints is safe: transaction inclusion is idempotent by signature.
-function makeFailoverFetch(endpoints) {
+function makeFailoverFetch(endpoints, expectedGenesis) {
   const cooldownUntil = new Map();
+  const genesis = new Map(); // url -> Promise<boolean> | boolean
   let preferred = endpoints[0];
+
+  async function validForCluster(endpoint) {
+    if (!expectedGenesis) return true;
+    if (genesis.get(endpoint) === true) return true;
+    if (genesis.get(endpoint) === false) return false;
+    if (!genesis.has(endpoint)) {
+      genesis.set(endpoint, (async () => {
+        try {
+          const res = await fetch(endpoint, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ jsonrpc: '2.0', id: 'genesis-check', method: 'getGenesisHash', params: [] }),
+          });
+          const body = await res.json().catch(() => null);
+          return body?.result === expectedGenesis;
+        } catch {
+          return false;
+        }
+      })());
+    }
+    const ok = await genesis.get(endpoint);
+    genesis.set(endpoint, !!ok);
+    return !!ok;
+  }
+
   return async (_url, options) => {
     const now = Date.now();
     const ready = endpoints.filter((url) => (cooldownUntil.get(url) || 0) <= now);
@@ -59,7 +95,12 @@ function makeFailoverFetch(endpoints) {
     // doubling public-RPC pressure before even reaching the fallback.
     const ordered = [...candidates].sort((a, b) => (a === preferred ? -1 : b === preferred ? 1 : 0));
     let lastError = null;
+    let skippedWrongCluster = 0;
     for (const endpoint of ordered) {
+      if (!(await validForCluster(endpoint))) {
+        skippedWrongCluster += 1;
+        continue;
+      }
       try {
         const res = await fetch(endpoint, options);
         if (res.status === 429 || res.status >= 500) {
@@ -85,11 +126,20 @@ function makeFailoverFetch(endpoints) {
         lastError = e;
       }
     }
+    if (skippedWrongCluster === ordered.length && skippedWrongCluster > 0) {
+      throw new Error(`no Solana RPC endpoint matches the ${cfgJson.cluster || 'unknown'} genesis hash`);
+    }
     if (lastError && typeof lastError === 'object' && 'status' in lastError) return lastError;
     throw lastError || new Error('all Solana RPC endpoints unavailable');
   };
 }
 
+export const rpcEndpointPolicy = {
+  cluster: cfgJson.cluster || 'devnet',
+  genesis: clusterGenesis,
+  endpoints: [...browserRpcEndpoints],
+  gpaEndpoints: [...browserGpaEndpoints],
+};
 export { pdas, accounts, secrets, events, conn_, wsol };
 export {
   accruePoolLocal,
@@ -117,7 +167,7 @@ export const cfg = {
 
 export const conn = new Connection(cfg.rpc, {
   commitment: 'confirmed',
-  fetch: makeFailoverFetch(browserRpcEndpoints),
+  fetch: makeFailoverFetch(browserRpcEndpoints, clusterGenesis),
   disableRetryOnRateLimit: true,
 });
 
@@ -125,7 +175,7 @@ export const conn = new Connection(cfg.rpc, {
 // that support them; normal reads/writes stay on the failover pool above.
 const gpaConn = new Connection(browserGpaEndpoints[0], {
   commitment: 'confirmed',
-  fetch: makeFailoverFetch(browserGpaEndpoints),
+  fetch: makeFailoverFetch(browserGpaEndpoints, clusterGenesis),
   disableRetryOnRateLimit: true,
 });
 conn.getProgramAccounts = gpaConn.getProgramAccounts.bind(gpaConn);

@@ -21,11 +21,14 @@ import {
 } from '@solana/spl-token';
 import { Transaction } from '@solana/web3.js';
 import { keccak_256 } from '@noble/hashes/sha3';
+import crypto from 'crypto';
 import { secrets, accounts } from '../../client/client.js';
 import * as moneroCrypto from '../moneroCrypto.js';
 import * as moneroWallet from '../moneroWallet.js';
 import { cfg } from './config.js';
+import { Alerter } from './alerts.js';
 import { sendAndConfirm } from '../../client/connection.js';
+import { bigintSqrt, deployedBackingTwap } from '../../client/marketMath.js';
 
 const ACTIVE = new Set(['pending', 'keyProvided', 'ready', 'secretRevealed']);
 // Terminal mints are scanned too: completed does not imply swept. The user can
@@ -48,6 +51,11 @@ export class MintPipeline {
     this.log = log;
     this.inFlight = new Map(); // requestIdHex → Promise
     this.tracked = new Map();  // requestIdHex → metadata for /mints endpoint
+    this.alerter = new Alerter({
+      log,
+      webhookUrl: cfg.alertWebhookUrl,
+      repeatMs: cfg.alertRepeatMs,
+    });
   }
 
   async tick() {
@@ -143,6 +151,43 @@ export class MintPipeline {
     return Number(global.mintPaused) !== 0;
   }
 
+
+  async mintCoverageGuard(req) {
+    // Mirror the LP engagement policy, not the chain gate: measure the vault as
+    // if this mint succeeds, at declared par terms, with the deployed co-LP leg
+    // stressed by another configured XMR/collateral fall. Deployed backing is a
+    // collateral-leg value proportional to sqrt(price), so a fall of stressBps
+    // multiplies that leg by sqrt(1 - stressBps/10000).
+    const [vault, pool, global] = await Promise.all([
+      this.client.fetchRetry(() => this.client.program.account.vault.fetch(this.vault)),
+      this.client.fetchRetry(() => this.client.program.account.marketPool.fetch(this.client.marketPool)),
+      this.client.fetchRetry(() => this.client.program.account.globalState.fetch(this.client.globalState)),
+    ]);
+    const now = Math.floor(Date.now() / 1000);
+    const debtIndex = BigInt(global.globalDebtIndex.toString());
+    const actualDebt = BigInt(vault.normalizedDebt.toString()) * debtIndex / 10n ** 18n;
+    const debtAfter = actualDebt + BigInt(vault.pendingDebt.toString()) + BigInt(req.wsxmrAmount.toString());
+    const declared = BigInt(vault.thresholdLamportsPerWsxmr.toString());
+    const free = BigInt(vault.collateralAmount.toString()) - BigInt(vault.lockedCollateral.toString());
+    const deployed = deployedBackingTwap(pool, vault, now);
+    const stress = BigInt(cfg.lpCoLpStressBps);
+    const scale = 1_000_000n;
+    const remainingBps = 10_000n - (stress < 10_000n ? stress : 10_000n);
+    const multiplier = bigintSqrt(remainingBps * scale * scale / 10_000n);
+    const stressedDeployed = deployed * multiplier / scale;
+    const backing = free + stressedDeployed;
+    const requiredAtDeclared = debtAfter * declared / 100_000_000n;
+    const requiredWithBuffer = requiredAtDeclared * BigInt(cfg.lpMinCoverageBps) / 10_000n;
+    return {
+      ok: backing >= requiredWithBuffer,
+      backing,
+      requiredWithBuffer,
+      debtAfter,
+      deployed,
+      stressedDeployed,
+    };
+  }
+
   // ── Stage 1: provide_lp_key ────────────────────────────────────────────
   async provideKeys(id, pda, req, meta) {
     const lp = this.client.payer;
@@ -170,6 +215,18 @@ export class MintPipeline {
       return;
     }
 
+    const coverage = await this.mintCoverageGuard(req).catch((e) => ({ ok: false, error: e.message }));
+    if (!coverage.ok) {
+      meta.autoProcessError = 'coverage-guard';
+      this.log(`[mint ${id.slice(0, 8)}] REFUSED: stressed post-mint coverage below policy (${coverage.backing ?? '?'} < ${coverage.requiredWithBuffer ?? '?'})`);
+      await this.alerter.alert(
+        `mint-coverage-refused:${id}`,
+        `WARNING: mint ${id} refused by LP coverage guard; vault needs collateral before more mints can be engaged`,
+        { mint: id, backing: coverage.backing?.toString(), required: coverage.requiredWithBuffer?.toString(), error: coverage.error }
+      );
+      return;
+    }
+
     // Recover or generate the LP secret — persisted BEFORE broadcast.
     let entry = this.store.get(id);
     let lpSecret;
@@ -183,11 +240,27 @@ export class MintPipeline {
         lpSecret: '0x' + lpSecret.toString('hex'),
         lpCommitment: '0x' + s.commitment.toString('hex'),
         lpPublicKey: '0x' + s.pubKey.toString('hex'),
+        depositWalletPassword: crypto.randomBytes(24).toString('base64url'),
         createdAt: Date.now(),
         xmrAmount: req.xmrAmount.toString(),
       });
       entry = this.store.get(id);
       this.log(`[mint ${id.slice(0, 8)}] generated + persisted new lpSecret`);
+    }
+
+    // Persist the deposit scan restore height BEFORE broadcasting provide_lp_key.
+    // Recomputing it after a restart can skip a deposit that mined while the LP
+    // was offline; the persisted value is the crash-recovery cursor.
+    entry = this.store.get(id);
+    if (entry?.depositRestoreHeight == null) {
+      const daemonHeight = await moneroWallet.getDaemonHeight().catch(() => 0);
+      const restoreHeight = daemonHeight > 0
+        ? Math.max(0, daemonHeight - cfg.depositRestoreBlocks)
+        : 0;
+      this.store.set(id, { depositRestoreHeight: restoreHeight });
+      if (!daemonHeight) {
+        this.log(`[mint ${id.slice(0, 8)}] WARNING: daemon height unavailable; deposit restore height persisted as 0`);
+      }
     }
 
     const lpPub = secrets.computePublicKey(lpSecret);
@@ -233,10 +306,16 @@ export class MintPipeline {
 
   // ── Stage 2: deposit scan → set_mint_ready ─────────────────────────────
   async awaitDepositAndReady(id, pda, req, meta) {
-    const entry = this.store.get(id);
+    let entry = this.store.get(id);
     if (!entry?.lpSecret) {
       this.log(`[mint ${id.slice(0, 8)}] no persisted lpSecret — cannot verify deposit`);
       return;
+    }
+    if (!entry.depositWalletPassword) {
+      // Legacy ledger entries predate per-wallet random passwords. Generate and
+      // persist one now; never reuse the historical shared static password.
+      this.store.set(id, { depositWalletPassword: crypto.randomBytes(24).toString('base64url') });
+      entry = this.store.get(id);
     }
     let depositAddress = meta.depositAddress || entry.depositAddress;
     if (!depositAddress) {
@@ -260,8 +339,20 @@ export class MintPipeline {
       const expected = BigInt(req.xmrAmount.toString());
       this.log(`[mint ${id.slice(0, 8)}] scanning for ${expected} XMR atomic → ${depositAddress}`);
       try {
-        const height = await moneroWallet.getDaemonHeight().catch(() => 0);
-        const restoreHeight = Math.max(0, height - cfg.depositRestoreBlocks);
+        let restoreHeight = entry.depositRestoreHeight;
+        if (restoreHeight == null) {
+          const height = await moneroWallet.getDaemonHeight().catch(() => 0);
+          restoreHeight = Math.max(0, height - cfg.depositRestoreBlocks);
+          this.store.set(id, {
+            depositRestoreHeight: restoreHeight,
+            depositRestoreHeightRecomputed: true,
+          });
+          await this.alerter.alert(
+            `mint-restore-height-recomputed:${id}`,
+            `WARNING: mint ${id} deposit restore height was missing and had to be recomputed; check for deposits made while the LP was offline`,
+            { mint: id, restoreHeight }
+          );
+        }
         const depositTx = await moneroWallet.pollForDeposit(expected, {
           depositAddress,
           viewKeyHex: entry.lpSecret.replace(/^0x/, ''),
@@ -271,6 +362,7 @@ export class MintPipeline {
           intervalMs: cfg.depositPollIntervalMs,
           daemonScanIntervalMs: cfg.daemonScanIntervalMs,
           maxWaitMs: cfg.depositMaxWaitMs,
+          walletPass: entry.depositWalletPassword,
           shouldAbort: async () => {
             const r = await this.refreshReq(pda).catch(() => null);
             if (!r) return false;
@@ -383,10 +475,22 @@ export class MintPipeline {
   // restart must be able to reconstruct everything from chain + persistent
   // secrets. It is the Solana equivalent of EVM startupSweepFinalizedMints.
   async recoverCompleted(id, pda, req, meta) {
-    const entry = this.store.get(id);
+    let entry = this.store.get(id);
+    if (!entry?.completedAt) {
+      this.store.set(id, { completedAt: Date.now() });
+      entry = this.store.get(id);
+    }
     if (entry?.swept || entry?.sweepStatus === 'swept') {
       meta.finalStatus = 'completed';
       return;
+    }
+    const unsweptMs = Date.now() - Number(entry.completedAt || Date.now());
+    if (unsweptMs > 2 * 60 * 60 * 1000) {
+      await this.alerter.alert(
+        `mint-unswept:${id}`,
+        `CRITICAL: completed mint ${id} has remained unswept for ${Math.round(unsweptMs / 60000)} minutes; lp_secret + revealed user secret are a full spend key until swept`,
+        { mint: id, unsweptMs }
+      );
     }
     await this.sweepIfNeeded(id, pda, req, meta, { terminal: true });
     meta.finalStatus = 'completed';
@@ -458,6 +562,13 @@ export class MintPipeline {
           sweepNextAttemptAt: null,
         });
         this.log(`[mint ${id.slice(0, 8)}] sweep complete: ${res.amount} atomic, txs=${res.txHashes.length}`);
+        if (entry.depositAddress && entry.lpSecret) {
+          const deleted = await moneroWallet.deleteDepositScanWallet(
+            entry.depositAddress,
+            entry.lpSecret.replace(/^0x/, ''),
+          ).catch(() => false);
+          if (deleted) this.log(`[mint ${id.slice(0, 8)}] deleted disposable deposit-scan wallet`);
+        }
       } else {
         const backoff = Math.min(cfg.sweepRetryMaxMs, cfg.sweepRetryBaseMs * (2 ** Math.min(attempts, 8)));
         this.store.set(id, {

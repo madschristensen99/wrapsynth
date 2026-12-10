@@ -8,7 +8,7 @@ pub mod utils;
 
 use instructions::*;
 
-declare_id!("DtHeijz8eBf3WfqmRHSTaZ9cMwqwfrzWJpycERnWRHHE");
+declare_id!("DanLmaHtXQrhYPS9bCqiTxXbyPcPuTfQK3aDGFmGXt7d");
 
 #[program]
 pub mod wrapsynth_vault_manager {
@@ -275,6 +275,14 @@ pub mod wrapsynth_vault_manager {
 
     pub fn abandon_proposed_burn(ctx: Context<AbandonProposedBurn>) -> Result<()> {
         burn_flow::abandon_proposed_burn(ctx)
+    }
+
+    /// Permissionless expiry of an abandoned burn claim. Once the user claim
+    /// window has elapsed, the supply burned at request time is matched by
+    /// extinguishing the same amount of vault debt instead of leaving permanent
+    /// unburnable debt in the system.
+    pub fn expire_abandoned_burn(ctx: Context<ExpireAbandonedBurn>) -> Result<()> {
+        burn_flow::expire_abandoned_burn(ctx)
     }
 
     // ── Auction Liquidation (permissionless kick → Dutch auction) ────────────

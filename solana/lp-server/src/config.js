@@ -41,6 +41,13 @@ export const cfg = {
   depositRestoreBlocks: Number(process.env.DEPOSIT_RESTORE_BLOCKS || 16),
   daemonScanIntervalMs: Number(process.env.DAEMON_SCAN_INTERVAL_MS || 60000),
 
+  // LP-side mint engagement coverage guard. Even when the program would accept
+  // the key bond, the LP refuses business that would leave its vault too close
+  // to liquidation after the mint succeeds. The co-LP leg is stressed by an
+  // additional XMR/collateral price fall before measuring coverage.
+  lpMinCoverageBps: Number(process.env.LP_MIN_COVERAGE_BPS || 11500),
+  lpCoLpStressBps: Number(process.env.LP_COLP_STRESS_BPS || 3000),
+
   // Terminal sweep recovery retries. Sweep attempts are expensive because they
   // create/refresh a temporary Monero wallet, so failures back off instead of
   // running on every scan tick.

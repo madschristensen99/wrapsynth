@@ -105,6 +105,10 @@ if (vaultCfgAfter.mintFeeBps !== Number(MINT_FEE_BPS) || vaultCfgAfter.burnRewar
 // ── 2. User + mint initiation ──────────────────────────────────────────────
 const user = Keypair.generate();
 console.log('user:', user.publicKey.toBase58());
+if (process.env.E2E_USER_KEY_OUT) {
+  const fs = await import('fs');
+  fs.writeFileSync(process.env.E2E_USER_KEY_OUT, JSON.stringify(Array.from(user.secretKey)));
+}
 await send(new Transaction().add(SystemProgram.transfer({
   fromPubkey: lp.publicKey, toPubkey: user.publicKey, lamports: 0.05 * 1e9 })), [lp]);
 
@@ -119,7 +123,7 @@ await rpcIx(c.program.methods.setMinterWhitelist(user.publicKey, true).accounts(
   lp: lp.publicKey, vault: vaultPda }), []);
 
 const userSecret = secrets.makeSecret();
-const XMR_AMOUNT = 3n * 10n ** 11n; // 0.3 XMR — fits the 12 SOL/wsXMR floor on a 6 SOL vault
+const XMR_AMOUNT = BigInt(process.env.E2E_XMR_ATOMIC || (10n ** 11n).toString()); // default 0.1 XMR — sized for the current 3 SOL devnet vault
 const MINT_WSXMR = XMR_AMOUNT / 10_000n;
 const EXPECTED_MINT_FEE = MINT_WSXMR * MINT_FEE_BPS / 10_000n;
 const EXPECTED_MINT_NET = MINT_WSXMR - EXPECTED_MINT_FEE;
@@ -129,7 +133,7 @@ const mintId = mintRequestId(
   user.publicKey, vaultPda, XMR_AMOUNT, userSecret.commitment,
   await c.nextNonce());
 const mintPda = mintRequestPda(mintId, user.publicKey, c.programId);
-console.log('\n[mint] initiating 4 XMR →', mintPda.toBase58());
+console.log(`\n[mint] initiating ${Number(XMR_AMOUNT) / 1e12} XMR →`, mintPda.toBase58());
 await rpcIx(c.program.methods.initiateMint(
   new BN(XMR_AMOUNT.toString()), Array.from(userSecret.commitment),
   Array.from(userSecret.pubKey), Array.from(mintId), 1000, new BN('18446744073709551615')
@@ -176,7 +180,7 @@ if (lpWsxmrAfter - lpWsxmrBefore !== EXPECTED_MINT_FEE) {
 console.log(`\n[mint] DONE — user received ${Number(bal) / 1e8} wsXMR and LP fee delta was ${Number(lpWsxmrAfter - lpWsxmrBefore) / 1e8} wsXMR`);
 
 // ── 5. Burn handshake: request → server proposes → user confirms → finalize ─
-const BURN_WSXMR = 1n * 10n ** 8n;
+const BURN_WSXMR = BigInt(process.env.E2E_BURN_WSXMR_RAW || '5000000'); // default 0.05 wsXMR
 const burnId = burnRequestId(user.publicKey, vaultPda, BURN_WSXMR, await c.nextNonce());
 const burnPda = burnRequestPda(burnId, user.publicKey, c.programId);
 const burnStatusOf = async () =>
@@ -193,7 +197,7 @@ const waitBurnStatus = async (want, timeoutS) => {
   throw new Error(`timeout waiting for burn status ${want}`);
 };
 
-console.log('\n[burn] requesting 1 wsXMR burn');
+console.log(`\n[burn] requesting ${Number(BURN_WSXMR) / 1e8} wsXMR burn`);
 const userBurn = secrets.makeSecret();
 const pendingCollateralBeforeBurn = BigInt((await c.fetchRetry(() => c.program.account.pendingReturns.fetch(pr))).collateralAmount.toString());
 await rpcIx(c.program.methods.requestBurn(

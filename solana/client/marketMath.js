@@ -153,10 +153,29 @@ export function deployedBackingTwap(pool, vault, now) {
   return conservative * DEPLOYED_COLP_COLLATERAL_HAIRCUT_BPS / BPS_DENOMINATOR;
 }
 
+export const STATIC_LIQUIDATION_BPS = 8_000n;
+
+/// Mirror of utils/math.rs kick_backing: idle free collateral plus the exact
+/// collateral reserve of in-flight burns (their debt remains in obligations)
+/// plus the conservative deployed co-LP collateral leg.
+export function kickBacking(pool, vault, now) {
+  const free = toBig(vault.collateralAmount) - toBig(vault.lockedCollateral);
+  const burnLock = toBig(vault.burnLockedCollateral) < toBig(vault.lockedCollateral)
+    ? toBig(vault.burnLockedCollateral)
+    : toBig(vault.lockedCollateral);
+  return free + burnLock + deployedBackingTwap(pool, vault, now);
+}
+
+/// Static-mode liquidation threshold: 80% of the vault's declared par terms.
+export function staticLiquidationThreshold(declaredThreshold) {
+  return toBig(declaredThreshold) * STATIC_LIQUIDATION_BPS / BPS_DENOMINATOR;
+}
+
 export const marketMathConstants = {
   Q64,
   WSXMR_UNIT,
   BPS_DENOMINATOR,
   DEPLOYED_COLP_COLLATERAL_HAIRCUT_BPS,
   RISK_BUCKET_COUNT,
+  STATIC_LIQUIDATION_BPS,
 };

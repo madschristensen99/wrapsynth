@@ -11,7 +11,7 @@ use crate::state::{Auction, GlobalState, KickPhase, PendingReturns, Vault, Vault
 use crate::utils::market::coverage_threshold;
 use crate::utils::math::{
     deployed_collateral_backing, free_collateral, get_actual_debt, required_collateral,
-    total_backing_with_market,
+    kick_backing,
 };
 
 // ─── create_vault ────────────────────────────────────────────────────────────
@@ -56,6 +56,7 @@ pub fn create_vault(ctx: Context<CreateVault>) -> Result<()> {
     vault.lp_address = ctx.accounts.lp.key();
     vault.collateral_amount = 0;
     vault.locked_collateral = 0;
+    vault.burn_locked_collateral = 0;
     vault.normalized_debt = 0;
     vault.pending_debt = 0;
     vault.pending_burn_debt = 0;
@@ -190,14 +191,14 @@ pub fn deposit_collateral(ctx: Context<DepositCollateral>, amount: u64) -> Resul
         if let Some(auction) = ctx.accounts.auction.as_mut() {
             if auction.active && kick_phase(auction) == KickPhase::Grace {
                 let threshold = coverage_threshold(&mut ctx.accounts.market_pool, vault)?;
-                // Match kick coverage accounting (M1): pending mint debt is
-                // backed by excluded key bonds, so neither side enters the cure check.
+                // Cures are stricter than kicks: burn debt remains fully in
+                // obligations while its exact reserve is added back to backing,
+                // and the LP must restore coverage at the mint/coverage threshold.
                 let obligations = get_actual_debt(
                     vault.normalized_debt,
                     ctx.accounts.global_state.load()?.global_debt_index,
-                )
-                .saturating_sub(vault.pending_burn_debt);
-                if total_backing_with_market(&ctx.accounts.market_pool, vault)
+                );
+                if kick_backing(&ctx.accounts.market_pool, vault)
                     >= required_collateral(obligations, threshold)
                 {
                     // M5: the refund accounts are mandatory — the LP cannot cure
@@ -422,6 +423,11 @@ pub fn repay_debt(ctx: Context<RepayDebt>, wsxmr_amount: u64) -> Result<()> {
     let global_debt_index = ctx.accounts.global_state.load()?.global_debt_index;
     let debt = get_actual_debt(vault.normalized_debt, global_debt_index);
     require!(debt > 0, WrapSynthError::InsufficientDebt);
+    // In-flight burns already reserve the right to settle this much debt. The LP
+    // cannot repay that portion too — doing so burns LP wsXMR without reducing a
+    // real remaining obligation once the burn settles.
+    let repayable = debt.saturating_sub(vault.pending_burn_debt);
+    require!(repayable > 0, WrapSynthError::InsufficientDebt);
 
     let had_active_kick = vault.kick_active;
     if had_active_kick {
@@ -447,11 +453,11 @@ pub fn repay_debt(ctx: Context<RepayDebt>, wsxmr_amount: u64) -> Result<()> {
             WrapSynthError::InvalidCollateralAccount
         );
         if kick_phase(auction) != KickPhase::Grace {
-            require!(wsxmr_amount == debt, WrapSynthError::InsufficientDebt);
+            require!(wsxmr_amount >= repayable, WrapSynthError::InsufficientDebt);
         }
     }
 
-    let repay_amount = wsxmr_amount.min(debt);
+    let repay_amount = wsxmr_amount.min(repayable);
     burn_tokens(
         CpiContext::new(
             ctx.accounts.token_program.to_account_info(),
@@ -482,10 +488,10 @@ pub fn repay_debt(ctx: Context<RepayDebt>, wsxmr_amount: u64) -> Result<()> {
     if had_active_kick {
         let threshold = coverage_threshold(&mut ctx.accounts.market_pool, vault)?;
         let post_debt = get_actual_debt(vault.normalized_debt, global_debt_index);
-        // Match kick coverage accounting (M1): pending mint debt is backed by
-        // excluded key bonds, so neither side enters the cure check.
-        let obligations = post_debt.saturating_sub(vault.pending_burn_debt);
-        if total_backing_with_market(&ctx.accounts.market_pool, vault)
+        // Match deposit-cure accounting: full debt is the obligation and only
+        // the exact in-flight burn reserve is added back to backing.
+        let obligations = post_debt;
+        if kick_backing(&ctx.accounts.market_pool, vault)
             >= required_collateral(obligations, threshold)
         {
             // M5: the refund accounts are mandatory — the LP cannot cure

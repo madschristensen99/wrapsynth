@@ -425,7 +425,7 @@ export async function scanDepositViaDaemon(depositAddress, viewKeyHex, fromHeigh
             try { txJson = JSON.parse(t.as_json); } catch { continue; }
             const matches = _matchTxOutputs(txJson, viewKeyScalar, spendPubPoint);
             for (const m of matches) {
-              found.push({ txid: t.tx_hash, amount: m.amount, height: heightByHash.get(t.tx_hash) ?? 0, outputIndex: m.index });
+              found.push({ txid: t.tx_hash, amount: m.amount, height: heightByHash.get(t.tx_hash) ?? 0, outputIndex: m.index, unlockTime: Number(txJson.unlock_time || 0) });
             }
           }
           if (found.length > 0) break scanLoop; // deposit found — stop early
@@ -482,6 +482,21 @@ export async function scanMempoolViaDaemon(depositAddress, viewKeyHex) {
     }
   }
   return found; // mempool failures are non-fatal — empty is fine
+}
+
+
+async function securityAlert(message, fields = {}) {
+  console.error(`[Monero SECURITY] ${message}`);
+  const webhook = process.env.ALERT_WEBHOOK_URL;
+  if (!webhook) return;
+  try {
+    await fetch(webhook, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: `[Monero SECURITY] ${message}`, message, ...fields }),
+      signal: AbortSignal.timeout(5000),
+    });
+  } catch {}
 }
 
 // ─── Dedicated deposit-scan wallet-rpc ──────────────────────────────────────
@@ -574,8 +589,14 @@ async function _pollDepositRpcOnce(depositAddress, lpViewKey, expectedAmountAtom
     }
   }
 
+  const confirmedMatches = [];
   for (const t of (res.in || [])) {
     if (restoreHeight && t.height < restoreHeight) continue;
+    if (t.locked === true || Number(t.unlock_time || 0) !== 0 || t.double_spend_seen) {
+      console.warn(`[Monero] Ignoring locked/suspicious deposit-rpc transfer: txid=${t.txid} locked=${t.locked} unlock_time=${t.unlock_time || 0} double_spend=${!!t.double_spend_seen}`);
+      await securityAlert('locked/suspicious deposit-rpc transfer ignored', { txid: t.txid, locked: t.locked, unlockTime: t.unlock_time || 0 });
+      continue;
+    }
     const amt = BigInt(t.amount);
     const confirmations = Number(t.confirmations ?? Math.max(0, walletHeight - Number(t.height || 0)));
     console.log(`[Monero] deposit-rpc transfer: txid=${t.txid} amount=${amt} height=${t.height} confirmations=${confirmations}/${minConfirmations}`);
@@ -590,10 +611,55 @@ async function _pollDepositRpcOnce(depositAddress, lpViewKey, expectedAmountAtom
       console.log(`[Monero] Deposit awaiting confirmations: txid=${t.txid} ${confirmations}/${minConfirmations}`);
       continue;
     }
-    console.log(`[Monero] Deposit found via deposit-rpc: txid=${t.txid} amount=${amt} height=${t.height} confirmations=${confirmations}`);
-    return { txid: t.txid, amount: amt, height: t.height, confirmations };
+    confirmedMatches.push({ txid: t.txid, amount: amt, height: t.height, confirmations });
+  }
+  if (confirmedMatches.length > 1) {
+    console.warn(`[Monero] Multiple matching deposit outputs detected — manual reconciliation required; refusing automatic set_mint_ready: ${confirmedMatches.map((t) => t.txid).join(',')}`);
+    await securityAlert('multiple matching deposit outputs require manual reconciliation', { txids: confirmedMatches.map((t) => t.txid) });
+    throw new Error('multiple matching deposit outputs require manual reconciliation');
+  }
+  if (confirmedMatches.length === 1) {
+    const t = confirmedMatches[0];
+    console.log(`[Monero] Deposit found via deposit-rpc: txid=${t.txid} amount=${t.amount} height=${t.height} confirmations=${t.confirmations}`);
+    return t;
   }
   return null;
+}
+
+
+export function depositScanWalletName(depositAddress, viewKeyHex) {
+  const { createHash } = require_crypto;
+  const keyFingerprint = createHash('sha256').update(depositAddress + ':' + viewKeyHex).digest('hex').slice(0, 8);
+  return 'deposit-' + depositAddress.slice(0, 12).replace(/[^a-zA-Z0-9]/g, '') + '-' + keyFingerprint;
+}
+
+// ESM-friendly cached crypto import used by helpers that are called from hot paths.
+const require_crypto = await import('crypto');
+
+/** Close and delete a disposable deposit-scan wallet. These wallets contain
+ * only watch-only scan state; deleting them after terminal mints reduces the
+ * amount of hot-wallet material retained on the LP host. */
+export async function deleteDepositScanWallet(depositAddress, viewKeyHex) {
+  if (!depositAddress || !viewKeyHex) return false;
+  const walletName = depositScanWalletName(depositAddress, viewKeyHex);
+  try {
+    if (_depositRpcCurrentWallet === walletName) {
+      await depositRpc('close_wallet', {}, 30000).catch(() => null);
+      _depositRpcCurrentWallet = null;
+    }
+  } catch {}
+  const fs = await import('fs');
+  let deleted = false;
+  for (const ext of ['', '.keys', '.address.txt']) {
+    const p = `${DEPOSIT_WALLET_DIR}/${walletName}${ext}`;
+    try {
+      if (fs.existsSync(p)) {
+        fs.unlinkSync(p);
+        deleted = true;
+      }
+    } catch {}
+  }
+  return deleted;
 }
 
 /**
@@ -640,10 +706,8 @@ export async function pollForDeposit(expectedAmountAtomic, opts = {}) {
   // Wallet name must be unique per (address, viewkey) pair — legacy mints can
   // share an address prefix with a different view key, and reusing a wallet file
   // created for different keys causes 'does not correspond to .keys' corruption.
-  const { createHash: _walletNameHash } = await import('crypto');
-  const keyFingerprint = _walletNameHash('sha256').update(depositAddress + ':' + lpViewKey).digest('hex').slice(0, 8);
-  const walletName = 'deposit-' + depositAddress.slice(0, 12).replace(/[^a-zA-Z0-9]/g, '') + '-' + keyFingerprint;
-  const walletPass = 'deposit-scan-password';
+  const walletName = depositScanWalletName(depositAddress, lpViewKey);
+  const walletPass = opts.walletPass || process.env.DEPOSIT_WALLET_PASSWORD || 'deposit-scan-password';
 
   // depositRpcOk: disable the deposit-rpc path after a failure so a dead
   // instance doesn't cost a timeout every cycle. poolLogged: one-shot
@@ -715,17 +779,39 @@ export async function pollForDeposit(expectedAmountAtomic, opts = {}) {
               const daemonTxs = await scanDepositViaDaemon(depositAddress, lpViewKey, scanFrom, tip);
               console.log(`[Monero] daemon-scan done: ${daemonTxs.length} match(es)`);
               daemonScannedUpTo = tip + 1;
+              const outputsByTx = new Map();
+              for (const tx of daemonTxs) {
+                if (!outputsByTx.has(tx.txid)) outputsByTx.set(tx.txid, []);
+                outputsByTx.get(tx.txid).push(tx);
+              }
               for (const tx of daemonTxs) {
                 if (tx.amount == null) continue;
-                console.log(`[Monero] daemon-scan transfer: txid=${tx.txid} amount=${tx.amount} height=${tx.height}`);
+                console.log(`[Monero] daemon-scan transfer: txid=${tx.txid} amount=${tx.amount} height=${tx.height} unlock_time=${tx.unlockTime || 0}`);
+                if (Number(tx.unlockTime || 0) !== 0) {
+                  console.warn(`[Monero] Ignoring time-locked deposit: txid=${tx.txid} unlock_time=${tx.unlockTime}`);
+                  await securityAlert('time-locked deposit ignored', { txid: tx.txid, unlockTime: tx.unlockTime });
+                  continue;
+                }
+                if ((outputsByTx.get(tx.txid) || []).length !== 1) {
+                  console.warn(`[Monero] Ignoring deposit tx with multiple matching outputs — manual reconciliation required: txid=${tx.txid}`);
+                  continue;
+                }
                 if (tx.amount < expectedAmountAtomic) {
                   console.warn(`[Monero] Ignoring underpaid deposit: txid=${tx.txid} amount=${tx.amount} expected=${expectedAmountAtomic}`);
                   continue;
                 }
+                if (depositCandidate && depositCandidate.txid !== tx.txid) {
+                  console.warn(`[Monero] Multiple deposit transactions match one address — manual reconciliation required; refusing automatic acceptance: ${depositCandidate.txid},${tx.txid}`);
+                  await securityAlert('multiple deposit transactions require manual reconciliation', { txids: [depositCandidate.txid, tx.txid] });
+                  depositCandidate = { ambiguous: true };
+                  break;
+                }
                 depositCandidate = tx;
-                break;
               }
-              if (depositCandidate) {
+              if (depositCandidate?.ambiguous) {
+                // Keep scanning in future cycles, but never automatically ready a mint
+                // while the deposit address has ambiguous multiple funding transactions.
+              } else if (depositCandidate) {
                 const confirmations = Math.max(0, tip - Number(depositCandidate.height || 0));
                 if (confirmations >= minConfirmations) {
                   console.log(`[Monero] Deposit found via daemon scan: txid=${depositCandidate.txid} amount=${depositCandidate.amount} height=${depositCandidate.height} confirmations=${confirmations}`);
@@ -757,6 +843,86 @@ export async function pollForDeposit(expectedAmountAtomic, opts = {}) {
   if (found) return found;
   if (shouldAbort && await shouldAbort()) return null; // aborted, not timed out
   throw new Error(`Deposit not found within ${maxWaitMs}ms (expected ~${expectedAmountAtomic} atomic units)`);
+}
+
+// ─── Idempotent burn payouts ────────────────────────────────────────────────
+// Burn payouts must be crash-safe. `transfer` without do_not_relay both creates
+// and broadcasts a transaction; retrying it after a timeout can therefore create
+// a second distinct payment. These helpers separate local transaction construction
+// from relaying. Rebuilding after a lost build response is safe because nothing
+// was relayed; re-relaying saved metadata is safe because it is the same tx.
+
+export async function buildPayout({ destination, amountAtomic, priority = 1, accountIndex = 0 }) {
+  if (!WALLET_RPC_URL) throw new Error('MONERO_WALLET_RPC_URL not configured');
+  return withWalletLock(async () => {
+    const balRes = await walletRpc('get_balance', { account_index: accountIndex }, 1, 30000);
+    const unlockedBalance = BigInt(balRes.unlocked_balance || 0);
+    const needed = BigInt(amountAtomic);
+    if (unlockedBalance < needed) {
+      throw new Error(`Insufficient unlocked XMR: have ${unlockedBalance}, need ${needed}`);
+    }
+    const r = await walletRpc('transfer', {
+      destinations: [{ address: destination, amount: Number(amountAtomic) }],
+      account_index: accountIndex,
+      priority,
+      get_tx_key: true,
+      get_tx_metadata: true,
+      do_not_relay: true,
+    }, 1, 300000);
+    if (!r.tx_hash || !r.tx_key || !r.tx_metadata) {
+      throw new Error('wallet-rpc transfer did not return tx_hash/tx_key/tx_metadata');
+    }
+    return {
+      txHash: r.tx_hash,
+      txKey: r.tx_key,
+      txMetadata: r.tx_metadata,
+      fee: String(r.fee || 0),
+    };
+  });
+}
+
+/** Relay previously-built transaction metadata. Repeating this call relays the
+ * same transaction, never a new payment, so timeout recovery is idempotent. */
+export async function relayPayout(txMetadata) {
+  if (!txMetadata) throw new Error('missing payout tx metadata');
+  return withWalletLock(() => walletRpc('relay_tx', { hex: txMetadata }, 1, 120000));
+}
+
+/** All outgoing/pending/pool transfers paying `amountAtomic` to `destination`. */
+export async function findOutgoingTransfersTo(destination, amountAtomic, minHeight = 0) {
+  return withWalletLock(async () => {
+    const params = { out: true, pending: true, pool: true };
+    if (minHeight > 0) {
+      params.filter_by_height = true;
+      params.min_height = Math.max(0, Math.floor(minHeight));
+    }
+    const r = await walletRpc('get_transfers', params, 1, 60000);
+    const rows = [...(r.out || []), ...(r.pending || []), ...(r.pool || [])];
+    const want = BigInt(amountAtomic);
+    const seen = new Set();
+    return rows.filter((t) => {
+      const txid = t.txid || t.tx_hash;
+      if (!txid || seen.has(txid)) return false;
+      const match = (t.destinations || []).some((d) =>
+        d.address === destination && BigInt(d.amount ?? t.amount ?? 0) === want
+      ) || (!t.destinations && t.address === destination && BigInt(t.amount || 0) === want);
+      if (!match) return false;
+      seen.add(txid);
+      return true;
+    }).map((t) => ({
+      txid: t.txid || t.tx_hash,
+      amount: BigInt(t.amount || amountAtomic),
+      height: Number(t.height || 0),
+      confirmations: Number(t.confirmations || 0),
+      locked: !!t.locked,
+      unlockTime: Number(t.unlock_time || 0),
+      doubleSpendSeen: !!t.double_spend_seen,
+    }));
+  });
+}
+
+export async function findOutgoingTo(destination, amountAtomic, minHeight = 0) {
+  return (await findOutgoingTransfersTo(destination, amountAtomic, minHeight))[0] || null;
 }
 
 // ─── Sending XMR ────────────────────────────────────────────────────────────

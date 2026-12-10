@@ -66,11 +66,11 @@ const send = L.sendAndConfirm;
 // Pool wsXMR total ~0.415: 0.02 direct seed + 9 × 0.0438 user-requested.
 const RATIO_NUM = BigInt(process.env.SEED_RATIO_NUM || "6500000000"); // lamports per 1 wsXMR
 const DEPOSIT = BigInt(process.env.SEED_DEPOSIT_LAMPORTS || "7600000000"); // seed-vault backing deposit
-const MINT_WS = 55_000_000n; // 0.55 wsXMR gross — backing 6.6 SOL at the 12 SOL floor
-const DIRECT_WS = 2_000_000n; // 0.02 wsXMR direct seed leg (stays under share cap)
+const MINT_WS = BigInt(process.env.SEED_MINT_WSXMR_RAW || "55000000"); // default 0.55 wsXMR gross — backing 6.6 SOL at the 12 SOL floor
+const DIRECT_WS = BigInt(process.env.SEED_DIRECT_WSXMR_RAW || "2000000"); // default 0.02 wsXMR direct seed leg (stays under share cap)
 const N_DIST_VAULTS = Number(process.env.SEED_DIST_VAULTS || "9");
-const DIST_POS_WS = 4_380_000n; // 0.0438 wsXMR per distribution position (~35M shares < 40M cap)
-const USER_TRANSFER_WS = 42_000_000n; // 0.42 wsXMR LP -> user (covers 9 × 0.0438 + dust)
+const DIST_POS_WS = BigInt(process.env.SEED_DIST_POS_WSXMR_RAW || "4380000"); // default 0.0438 wsXMR per distribution position (~35M shares < 40M cap)
+const USER_TRANSFER_WS = BigInt(process.env.SEED_USER_TRANSFER_WSXMR_RAW || "42000000"); // default 0.42 wsXMR LP -> user (covers 9 × 0.0438 + dust)
 const directCollateral = (DIRECT_WS * RATIO_NUM + WSXMR_UNIT - 1n) / WSXMR_UNIT;
 
 const ED25519_L = 2n ** 252n + 27742317777372353535851937790883648493n;
@@ -410,7 +410,9 @@ async function openUserPosition(user, lp, vault, vaultEscrow, wsxmrAmount, tag) 
 }
 
 async function main() {
-  const seedLp = L.keypairOrNew("oracle-lp-1.json");
+  const seedLp = process.env.SEED_LP_KEYPAIR
+    ? L.loadKeypair(path.resolve(process.env.SEED_LP_KEYPAIR))
+    : L.keypairOrNew("oracle-lp-1.json");
   const user = L.keypairOrNew("smoke-user.json");
   console.log("seed lp:", seedLp.publicKey.toBase58());
   console.log("seed user:", user.publicKey.toBase58());
@@ -457,7 +459,8 @@ async function main() {
   const alreadyMinted = BigInt(svNow.normalizedDebt.toString()) > 0n;
   const lpWs = await wsBalance(seedLp.publicKey);
   const userWs0 = await wsBalance(user.publicKey);
-  if (!alreadyMinted && lpWs + userWs0 < MINT_WS - 2_000_000n) {
+  const forceMint = process.env.SEED_FORCE_MINT === "1";
+  if ((forceMint || !alreadyMinted) && lpWs + userWs0 < MINT_WS - 2_000_000n) {
     console.log("minting", MINT_WS.toString(), "raw wsXMR to seed lp...");
     await runMintSelf(seedVault, seedLp, MINT_WS);
   } else {
@@ -570,10 +573,15 @@ async function main() {
   fs.writeFileSync(out, JSON.stringify(evidence, null, 2));
   console.log("\nwrote", out);
   console.log(JSON.stringify(evidence.final, null, 2));
-  if (!evidence.final.meetsDepthFloor || !evidence.final.meetsShareFloor || !evidence.final.meetsExternalCredit) {
+  const requireFloors = process.env.SEED_REQUIRE_FLOORS !== "0";
+  if (requireFloors && (!evidence.final.meetsDepthFloor || !evidence.final.meetsShareFloor || !evidence.final.meetsExternalCredit)) {
     throw new Error("seed did not reach oracle floors — check sizing");
   }
-  console.log("\nseed complete — oracle accumulation clock is now running (24h longest window)");
+  if (requireFloors) {
+    console.log("\nseed complete — oracle accumulation clock is now running (24h longest window)");
+  } else {
+    console.log("\nminimal seed complete — oracle floors intentionally not required (static/oracle-off launch config)");
+  }
 }
 
 main().catch((e) => {

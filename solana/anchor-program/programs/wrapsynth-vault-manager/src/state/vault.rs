@@ -11,6 +11,10 @@ pub struct Vault {
     pub collateral_amount: u64,
     /// Collateral reserved for pending burns/mints (still inside collateral_amount)
     pub locked_collateral: u64,
+    /// Portion of locked_collateral reserved specifically for in-flight burn
+    /// requests. Kick/cure accounting counts this reserve as backing because the
+    /// corresponding debt remains in obligations until the burn resolves.
+    pub burn_locked_collateral: u64,
     /// Normalized debt: actual_debt = normalized_debt * global_debt_index / 1e18
     pub normalized_debt: u64,
     /// Reserved capacity for pending mints (not liquidatable)
@@ -74,7 +78,7 @@ pub struct Vault {
 }
 
 impl Vault {
-    /// 8 disc + 32 + 8*5 + 16 (threshold) + 2*2 + 3*4 + 2*8 (timeouts)
+    /// 8 disc + 32 + 8*6 + 16 (threshold) + 2*2 + 3*4 + 2*8 (timeouts)
     /// + 32*32 (whitelist) + 8+8+16 (deployed/shares) + 2 (max range)
     /// + flags + slack
     pub const LEN: usize = 1280;

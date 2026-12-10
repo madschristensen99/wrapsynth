@@ -189,12 +189,22 @@ function backingInfo(v) {
         const accrued = accruePoolLocal(marketPoolState, now);
         deployedRisk = deployedBackingTwap(accrued, v, now);
     }
+    // Kick/cure backing is deliberately different from mint capacity backing:
+    // in-flight burn debt remains in liquidation obligations, so the exact
+    // collateral reserve for those burns must be added back. Mint capacity still
+    // uses `backing` below, which excludes every handshake lock conservatively.
+    const burnLock0 = toBig(v.burnLockedCollateral);
+    const locked = toBig(v.lockedCollateral);
+    const burnLock = burnLock0 < locked ? burnLock0 : locked;
     return {
         idleFree,
         deployed,
         deployedRisk,
         backing: idleFree + deployedRisk,
         nominalBacking: idleFree + deployed,
+        burnLock,
+        kickBacking: idleFree + burnLock + deployedRisk,
+        nominalKickBacking: idleFree + burnLock + deployed,
     };
 }
 
@@ -2999,8 +3009,8 @@ function renderLpPanel(vaults) {
         );
 
         const backing = backingInfo(v);
-        const nominalBacking = collHuman(backing.nominalBacking);
-        const riskBacking = collHuman(backing.backing);
+        const nominalBacking = collHuman(backing.nominalKickBacking);
+        const riskBacking = collHuman(backing.kickBacking);
         const obligationColl = (actualDebt + pendingDebt) * thresholdHuman;
         const coverage = obligationColl > 0 ? (nominalBacking / obligationColl) * 100 : null;
         const riskCoverage = obligationColl > 0 ? (riskBacking / obligationColl) * 100 : null;

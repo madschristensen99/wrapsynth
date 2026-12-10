@@ -221,7 +221,6 @@ pub fn set_oracle_enabled(ctx: Context<SetOracleEnabled>, enabled: bool) -> Resu
         // Protective direction: oracle failure must be instant so a thin or
         // manipulated pool can never keep re-pricing liquidations.
         pool.oracle_enabled = 0;
-    pool.oracle_enable_after = 0;
         pool.oracle_enable_after = 0;
         msg!("Endogenous oracle disabled");
         return Ok(());
@@ -865,9 +864,10 @@ pub fn cancel_co_lp_request(ctx: Context<CancelCoLPRequest>) -> Result<()> {
 }
 
 // ─── unwind ─────────────────────────────────────────────────────────────────
-/// Close a full-range co-LP position using asset-leg principal ownership:
-/// collateral principal returns to the vault, wsXMR principal returns to the
-/// position user, and accrued fees in both input tokens split 50/50. During an
+/// Close a full-range co-LP position using value-at-TWAP principal ownership:
+/// each party receives half the withdrawn principal value, with collateral used
+/// first and wsXMR covering any imbalance; accrued fees in both input tokens
+/// split 50/50. During an
 /// active kick this instruction is permissionless so liquidation cannot be griefed
 /// by a passive co-LP participant.
 pub fn unwind_co_lp(ctx: Context<UnwindCoLP>) -> Result<()> {
@@ -1043,7 +1043,8 @@ pub fn unwind_co_lp(ctx: Context<UnwindCoLP>) -> Result<()> {
     // value without reducing any obligation, so return only that excess to the
     // LP's wsXMR account.
     let actual_debt_before_burn = get_actual_debt(vault.normalized_debt, global_debt_index);
-    let vault_wsxmr_burn = vault_wsxmr_total.min(actual_debt_before_burn);
+    let burnable_debt = actual_debt_before_burn.saturating_sub(vault.pending_burn_debt);
+    let vault_wsxmr_burn = vault_wsxmr_total.min(burnable_debt);
     if vault_wsxmr_burn > 0 {
         let seeds: &[&[u8]] = &[MARKET_POOL_SEED, &[market_bump]];
         burn_wsxmr(

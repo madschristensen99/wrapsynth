@@ -4,20 +4,88 @@
 // that depends on them) — if the process dies between provide_lp_key and the
 // deposit sweep, the lpSecret is the only thing that can recover the XMR.
 // Writes are atomic (tmp + rename) so a crash mid-write can't corrupt the map.
+//
+// Encryption at rest: set LP_STORE_KEY (preferred; inject through systemd
+// credentials/Environment) or LP_STORE_KEY_FILE (for example a file under
+// $CREDENTIALS_DIRECTORY). Legacy plaintext ledgers are migrated transparently
+// on the first write. Development environments may run unencrypted, but the LP
+// server refuses plaintext hot-secret storage for mainnet clusters.
 
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
+
+const FORMAT = 'wrapsynth-lp-store-v1';
+
+function loadKey(file) {
+  let raw = process.env.LP_STORE_KEY || null;
+  const keyFile = process.env.LP_STORE_KEY_FILE;
+  if (!raw && keyFile) {
+    try { raw = fs.readFileSync(keyFile, 'utf8').trim(); } catch {}
+  }
+  if (!raw) return null;
+  if (/^[0-9a-fA-F]{64}$/.test(raw)) return Buffer.from(raw, 'hex');
+  // Treat any other operator-provided value as a passphrase. A random per-store
+  // salt is stored in the encrypted header, so passphrase use does not produce
+  // repeated keys across burn/mint ledgers.
+  return raw;
+}
+
+function encryptJson(obj, key) {
+  const salt = crypto.randomBytes(16);
+  const iv = crypto.randomBytes(12);
+  const rawKey = Buffer.isBuffer(key) ? key : crypto.scryptSync(String(key), salt, 32);
+  const cipher = crypto.createCipheriv('aes-256-gcm', rawKey, iv);
+  const plaintext = Buffer.from(JSON.stringify(obj), 'utf8');
+  const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  return {
+    format: FORMAT,
+    encrypted: true,
+    kdf: Buffer.isBuffer(key) ? 'raw-hex' : 'scrypt',
+    salt: salt.toString('base64'),
+    iv: iv.toString('base64'),
+    tag: cipher.getAuthTag().toString('base64'),
+    data: ciphertext.toString('base64'),
+  };
+}
+
+function decryptJson(wrapper, key) {
+  if (!key) throw new Error('encrypted LP secret ledger present but LP_STORE_KEY/LP_STORE_KEY_FILE is not configured');
+  const salt = Buffer.from(wrapper.salt, 'base64');
+  const iv = Buffer.from(wrapper.iv, 'base64');
+  const tag = Buffer.from(wrapper.tag, 'base64');
+  const data = Buffer.from(wrapper.data, 'base64');
+  const rawKey = Buffer.isBuffer(key) ? key : crypto.scryptSync(String(key), salt, 32);
+  const decipher = crypto.createDecipheriv('aes-256-gcm', rawKey, iv);
+  decipher.setAuthTag(tag);
+  return JSON.parse(Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8'));
+}
 
 export class JsonStore {
   constructor(file) {
     this.file = file;
+    this.key = loadKey(file);
+    this.encrypted = !!this.key;
     this.data = {};
     try {
-      this.data = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (parsed?.format === FORMAT && parsed.encrypted) {
+        this.data = decryptJson(parsed, this.key);
+      } else {
+        this.data = parsed;
+        if (this.encrypted) {
+          // Transparent migration: do not rewrite immediately if the process is
+          // only reading, but the first normal set()/flush() encrypts the file.
+          console.warn(`[store] migrating plaintext secret ledger ${path.basename(file)} to encrypted-at-rest format`);
+        } else {
+          console.warn(`[store] WARNING: ${path.basename(file)} is plaintext; configure LP_STORE_KEY or LP_STORE_KEY_FILE for encryption at rest`);
+        }
+      }
       // Secret-bearing ledgers must not be world-readable. tmp+rename recreates
       // the file on every flush, so enforce this both here and in flush().
       try { fs.chmodSync(file, 0o600); } catch {}
-    } catch {
+    } catch (e) {
+      if (e?.message?.includes('encrypted LP secret ledger')) throw e;
       /* first run / corrupt file — start empty but keep a backup */
       if (fs.existsSync(file)) {
         try {
@@ -46,7 +114,8 @@ export class JsonStore {
     const dir = path.dirname(this.file);
     fs.mkdirSync(dir, { recursive: true });
     const tmp = this.file + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2), { mode: 0o600 });
+    const payload = this.encrypted ? encryptJson(this.data, this.key) : this.data;
+    fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), { mode: 0o600 });
     fs.renameSync(tmp, this.file);
     try { fs.chmodSync(this.file, 0o600); } catch {}
   }

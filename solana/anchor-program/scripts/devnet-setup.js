@@ -13,6 +13,7 @@
 const fs = require("fs");
 const path = require("path");
 const {
+  PublicKey,
   SystemProgram,
   SYSVAR_RENT_PUBKEY,
   LAMPORTS_PER_SOL,

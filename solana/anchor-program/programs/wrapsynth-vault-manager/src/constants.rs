@@ -55,6 +55,16 @@ pub const HAIRCUT_START_BPS: u64 = 10_000;
 pub const HAIRCUT_FLOOR_BPS: u64 = 500;
 pub const CHIP_BPS: u64 = 50;
 pub const KICK_SANE_BPS: u64 = 8_000;
+/// Static-mode liquidation threshold as a fraction of the vault's declared par
+/// terms. Minting is allowed at 100% of declared backing, but a kick requires
+/// backing below 80% — mirroring the endogenous 150/120 mint/liquidation spread
+/// and preventing ordinary in-flight handshakes or small market drift from
+/// making an at-capacity vault kickable.
+pub const STATIC_LIQUIDATION_BPS: u64 = 8_000;
+/// Permissionless expiry window for abandoned burn proposals. After this window
+/// the unclaimed wsXMR restoration is closed and the corresponding vault debt is
+/// extinguished, bounding the declined-proposal griefing vector.
+pub const ABANDONED_CLAIM_WINDOW: i64 = 30 * 86_400;
 
 // Timeouts (seconds)
 #[cfg(feature = "test-lifecycle")]

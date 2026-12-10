@@ -15,5 +15,8 @@
   },
   "devDependencies": {
     "esbuild": "^0.28.2"
+  },
+  "scripts": {
+    "test:manifest": "node test-manifest-lint.mjs"
   }
 }

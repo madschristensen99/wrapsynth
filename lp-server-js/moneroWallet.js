@@ -802,6 +802,75 @@ export async function pollForDeposit(expectedAmountAtomic, opts = {}) {
   throw new Error(`Deposit not found within ${maxWaitMs}ms (expected ~${expectedAmountAtomic} atomic units)`);
 }
 
+// ─── Idempotent burn payouts (build locally, persist, then relay) ──────────
+// A relaying `transfer` response can be lost after wallet-rpc has already
+// broadcast. Retrying that call creates a second distinct payment. Burn flows
+// therefore use do_not_relay construction plus relay_tx of the persisted tx
+// metadata: repeating relay_tx is safe because it is always the same transaction.
+export async function buildPayout({ destination, amountAtomic, priority = 1, accountIndex = 0 }) {
+  if (!WALLET_RPC_URL) throw new Error('MONERO_WALLET_RPC_URL not configured');
+  return withWalletLock(async () => {
+    const balRes = await walletRpc('get_balance', { account_index: accountIndex }, 1, 30000);
+    const unlockedBalance = BigInt(balRes.unlocked_balance || 0);
+    const needed = BigInt(amountAtomic);
+    if (unlockedBalance < needed) {
+      throw new Error(`Insufficient unlocked XMR: have ${unlockedBalance}, need ${needed}`);
+    }
+    const r = await walletRpc('transfer', {
+      destinations: [{ address: destination, amount: Number(amountAtomic) }],
+      account_index: accountIndex,
+      priority,
+      get_tx_key: true,
+      get_tx_metadata: true,
+      do_not_relay: true,
+    }, 1, Number(process.env.MONERO_TRANSFER_TIMEOUT_MS || 300000));
+    if (!r.tx_hash || !r.tx_key || !r.tx_metadata) {
+      throw new Error('wallet-rpc transfer did not return tx_hash/tx_key/tx_metadata');
+    }
+    return { txHash: r.tx_hash, txKey: r.tx_key, txMetadata: r.tx_metadata, fee: String(r.fee || 0) };
+  });
+}
+
+/** Relay a previously built payout. Repeating this call is idempotent because
+ * the metadata commits to one transaction body/hash. */
+export async function relayPayout(txMetadata) {
+  if (!txMetadata) throw new Error('missing payout tx metadata');
+  return withWalletLock(() => walletRpc('relay_tx', { hex: txMetadata }, 1, 120000));
+}
+
+/** All outgoing/pending/pool transfers paying `amountAtomic` to `destination`. */
+export async function findOutgoingTransfersTo(destination, amountAtomic, minHeight = 0) {
+  return withWalletLock(async () => {
+    const params = { out: true, pending: true, pool: true };
+    if (minHeight > 0) {
+      params.filter_by_height = true;
+      params.min_height = Math.max(0, Math.floor(minHeight));
+    }
+    const r = await walletRpc('get_transfers', params, 1, 60000);
+    const rows = [...(r.out || []), ...(r.pending || []), ...(r.pool || [])];
+    const want = BigInt(amountAtomic);
+    const seen = new Set();
+    return rows.filter((t) => {
+      const txid = t.txid || t.tx_hash;
+      if (!txid || seen.has(txid)) return false;
+      const match = (t.destinations || []).some((d) =>
+        d.address === destination && BigInt(d.amount ?? t.amount ?? 0) === want
+      ) || (!t.destinations && t.address === destination && BigInt(t.amount || 0) === want);
+      if (!match) return false;
+      seen.add(txid);
+      return true;
+    }).map((t) => ({
+      txid: t.txid || t.tx_hash,
+      amount: BigInt(t.amount || amountAtomic),
+      height: Number(t.height || 0),
+      confirmations: Number(t.confirmations || 0),
+      locked: !!t.locked,
+      unlockTime: Number(t.unlock_time || 0),
+      doubleSpendSeen: !!t.double_spend_seen,
+    }));
+  });
+}
+
 // ─── Sending XMR ────────────────────────────────────────────────────────────
 
 /**

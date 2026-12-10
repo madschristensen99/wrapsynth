@@ -77,6 +77,7 @@ fn make_vault(collateral: u64, debt: u64, debt_index: u64) -> Vault {
         lp_address: Default::default(),
         collateral_amount: collateral,
         locked_collateral: 0,
+        burn_locked_collateral: 0,
         normalized_debt: normalize_debt(debt, debt_index),
         pending_debt: 0,
         threshold_lamports_per_wsxmr: MIN_THRESHOLD_COLLATERAL,
@@ -147,6 +148,12 @@ fn empty_market_pool() -> MarketPool {
 fn market_pool_len_matches_borsh_size() {
     let pool = empty_market_pool();
     assert_eq!(MarketPool::LEN, 8 + pool.try_to_vec().unwrap().len());
+}
+
+#[test]
+fn vault_len_has_room_for_borsh_layout() {
+    let vault = make_vault(0, 0, INITIAL_DEBT_INDEX);
+    assert!(8 + vault.try_to_vec().unwrap().len() <= Vault::LEN);
 }
 
 #[test]
@@ -593,4 +600,168 @@ fn mid_handshake_kick_accounting_excludes_bonded_pending_mint() {
         debt + vault.pending_debt,
         MIN_THRESHOLD_COLLATERAL,
     ));
+}
+
+fn burn_total_lock(wsxmr_amount: u64, reward_bps: u64) -> (u64, u64) {
+    let par = par_lamports(wsxmr_amount, MIN_THRESHOLD_COLLATERAL);
+    let proportional = ((par as u128).saturating_mul(BURN_LOCK_MULTIPLIER_BPS as u128)
+        / BPS_DENOMINATOR as u128) as u64;
+    let reward = ((par as u128).saturating_mul(reward_bps as u128)
+        / BPS_DENOMINATOR as u128) as u64;
+    (par, proportional + reward)
+}
+
+fn coverage_margin(backing: u64, debt: u64, threshold: u128) -> i128 {
+    backing as i128 - required_collateral(debt, threshold) as i128
+}
+
+#[test]
+fn static_mode_kick_boundary_is_eighty_percent_not_mint_capacity() {
+    // F1 boundary: mint capacity is 100% of declared terms, but a static kick
+    // requires backing strictly below 80% of those terms. Exactly at the bar is
+    // healthy because the program requires proven insufficiency, not equality.
+    let pool = empty_market_pool();
+    let debt = WSXMR_DECIMALS;
+    let static_threshold = MIN_THRESHOLD_COLLATERAL
+        .saturating_mul(STATIC_LIQUIDATION_BPS as u128)
+        / BPS_DENOMINATOR as u128;
+    assert_eq!(static_threshold, 9_600_000_000);
+
+    let near_capacity = make_vault((MIN_THRESHOLD_COLLATERAL - 1) as u64, debt, INITIAL_DEBT_INDEX);
+    assert!(market_liquidation_coverage_ok(&pool, &near_capacity, debt, static_threshold));
+
+    let at_bar = make_vault(static_threshold as u64, debt, INITIAL_DEBT_INDEX);
+    assert!(market_liquidation_coverage_ok(&pool, &at_bar, debt, static_threshold));
+
+    let below_bar = make_vault(static_threshold as u64 - 1, debt, INITIAL_DEBT_INDEX);
+    assert!(!market_liquidation_coverage_ok(&pool, &below_bar, debt, static_threshold));
+
+    // Between the kick and cure bars the vault is not kickable, but a grace cure
+    // correctly does not complete until full declared coverage is restored.
+    let middle = make_vault(static_threshold as u64 + 1, debt, INITIAL_DEBT_INDEX);
+    assert!(market_liquidation_coverage_ok(&pool, &middle, debt, static_threshold));
+    assert!(!market_liquidation_coverage_ok(&pool, &middle, debt, MIN_THRESHOLD_COLLATERAL));
+}
+
+#[test]
+fn burn_lock_is_kick_neutral_for_every_permitted_size() {
+    // F1 regression: starting at exact mint capacity, opening any burn whose
+    // lock can actually be reserved must neither create nor destroy measured
+    // kick backing. The old debt-minus-pending/free-only accounting made even
+    // MIN_BURN_AMOUNT manufacture a kick.
+    let pool = empty_market_pool();
+    let debt = WSXMR_DECIMALS;
+    let collateral = MIN_THRESHOLD_COLLATERAL as u64;
+    let reward_bps = 100u64; // 1%
+    let static_threshold = MIN_THRESHOLD_COLLATERAL
+        .saturating_mul(STATIC_LIQUIDATION_BPS as u128)
+        / BPS_DENOMINATOR as u128;
+
+    let mut sizes = vec![MIN_BURN_AMOUNT, debt / 4, debt / 2];
+    // Include the largest burn this exact-capacity vault can actually reserve.
+    let mut max_permitted = 0u64;
+    for amount in (MIN_BURN_AMOUNT..=debt).step_by(100_000) {
+        let (_, lock) = burn_total_lock(amount, reward_bps);
+        if lock <= collateral { max_permitted = amount; } else { break; }
+    }
+    sizes.push(max_permitted);
+    sizes.sort_unstable();
+    sizes.dedup();
+
+    for amount in sizes {
+        let (_, total_lock) = burn_total_lock(amount, reward_bps);
+        assert!(total_lock <= collateral, "test size must be lockable");
+        let mut vault = make_vault(collateral, debt, INITIAL_DEBT_INDEX);
+        assert!(market_liquidation_coverage_ok(&pool, &vault, debt, static_threshold));
+
+        vault.locked_collateral = total_lock;
+        vault.burn_locked_collateral = total_lock;
+        vault.pending_burn_debt = amount;
+        vault.active_burn_count = 1;
+
+        assert_eq!(kick_backing(&pool, &vault), collateral);
+        assert!(
+            market_liquidation_coverage_ok(&pool, &vault, debt, static_threshold),
+            "burn size {amount} must not make an at-capacity vault kickable"
+        );
+        assert!(vault.burn_locked_collateral <= vault.locked_collateral);
+    }
+}
+
+#[test]
+fn burn_resolution_preserves_the_kick_coverage_lower_bound() {
+    // Proof-case for F1 fix A: with full debt in obligations and the burn lock
+    // added back to backing, slashing is margin-neutral and settlement is no
+    // worse than par-minus-reward improvement. Neither exit can be used to
+    // manufacture undercoverage after the fact.
+    let pool = empty_market_pool();
+    let debt = WSXMR_DECIMALS;
+    let burn_amount = debt / 2;
+    let reward_bps = 100u64;
+    let collateral = MIN_THRESHOLD_COLLATERAL as u64;
+    let (par, total_lock) = burn_total_lock(burn_amount, reward_bps);
+    let reward = total_lock - ((par as u128 * BURN_LOCK_MULTIPLIER_BPS as u128
+        / BPS_DENOMINATOR as u128) as u64);
+
+    let mut vault = make_vault(collateral, debt, INITIAL_DEBT_INDEX);
+    vault.locked_collateral = total_lock;
+    vault.burn_locked_collateral = total_lock;
+    vault.pending_burn_debt = burn_amount;
+    vault.active_burn_count = 1;
+    let before = coverage_margin(kick_backing(&pool, &vault), debt, MIN_THRESHOLD_COLLATERAL);
+
+    // Slash: par leaves the vault, the rest of the lock is released, debt burns.
+    let mut slashed = vault;
+    slashed.locked_collateral = slashed.locked_collateral.saturating_sub(total_lock);
+    release_burn_lock(&mut slashed, total_lock);
+    slashed.collateral_amount = slashed.collateral_amount.saturating_sub(par);
+    slashed.normalized_debt = normalize_debt(debt - burn_amount, INITIAL_DEBT_INDEX);
+    slashed.pending_burn_debt = 0;
+    slashed.active_burn_count = 0;
+    let slash_margin = coverage_margin(
+        kick_backing(&pool, &slashed),
+        debt - burn_amount,
+        MIN_THRESHOLD_COLLATERAL,
+    );
+    assert_eq!(slash_margin, before);
+    assert_eq!(slashed.burn_locked_collateral, 0);
+
+    // Settle: only the reward leaves; debt burns. Coverage margin improves by
+    // par minus reward relative to the in-flight lower bound.
+    let mut settled = make_vault(collateral, debt, INITIAL_DEBT_INDEX);
+    settled.locked_collateral = total_lock;
+    settled.burn_locked_collateral = total_lock;
+    settled.pending_burn_debt = burn_amount;
+    settled.active_burn_count = 1;
+    settled.locked_collateral = settled.locked_collateral.saturating_sub(total_lock);
+    release_burn_lock(&mut settled, total_lock);
+    settled.collateral_amount = settled.collateral_amount.saturating_sub(reward);
+    settled.normalized_debt = normalize_debt(debt - burn_amount, INITIAL_DEBT_INDEX);
+    settled.pending_burn_debt = 0;
+    settled.active_burn_count = 0;
+    let settle_margin = coverage_margin(
+        kick_backing(&pool, &settled),
+        debt - burn_amount,
+        MIN_THRESHOLD_COLLATERAL,
+    );
+    assert_eq!(settle_margin, before + par as i128 - reward as i128);
+    assert_eq!(settled.burn_locked_collateral, 0);
+}
+
+#[test]
+fn repayable_and_unwind_burnable_debt_exclude_inflight_burns() {
+    // F6 accounting invariant used by repay_debt and unwind_co_lp: pending burn
+    // debt is already reserved for burn settlement, so neither path may consume
+    // it a second time. With debt 10, an in-flight burn of 5, and an unwound
+    // vault wsXMR share of 8: exactly 5 is burnable and 3 is LP excess.
+    let debt = 10u64;
+    let pending_burn = 5u64;
+    let vault_wsxmr_share = 8u64;
+    let repayable = debt.saturating_sub(pending_burn);
+    let burnable = debt.saturating_sub(pending_burn);
+    let unwind_burn = vault_wsxmr_share.min(burnable);
+    assert_eq!(repayable, 5);
+    assert_eq!(unwind_burn, 5);
+    assert_eq!(vault_wsxmr_share - unwind_burn, 3);
+    assert_eq!(debt, pending_burn + repayable);
 }

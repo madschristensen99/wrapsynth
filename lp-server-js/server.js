@@ -1580,6 +1580,17 @@ setInterval(async () => {
 }, 60000);
 
 setInterval(async () => {
+  try {
+    const r = await ctx.burns.reconcileBurnPayouts();
+    if (r.duplicates > 0 || r.missing > 0) {
+      console.error(`[${ctx.key}][Burn Reconcile] CRITICAL reconciliation result: duplicates=${r.duplicates} missing=${r.missing}`);
+    }
+  } catch (err) {
+    console.warn(`[${ctx.key}][Burn Reconcile] reconciliation failed:`, err.message);
+  }
+}, 6 * 60 * 60 * 1000); // 6 hours; also cheap enough to catch corruption early
+
+setInterval(async () => {
   for (const [reqIdHex, mint] of ctx.pendingMints.entries()) {
     if (!mint.autoProcessError) continue;
     if (mint.processing) continue;

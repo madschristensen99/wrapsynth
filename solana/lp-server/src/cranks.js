@@ -145,7 +145,7 @@ export class Cranks {
 
     // ── Burn settlement: committed with revealed secret → settle_burn ──────
     const burns = await this.client.fetchRetry(() =>
-      this.client.scanBurnRequests(this.vault, new Set(['requested', 'proposed', 'committed']))
+      this.client.scanBurnRequests(this.vault, new Set(['requested', 'proposed', 'committed', 'cancelled']))
     ).catch((e) => {
       this.log(`[crank] burn scan failed: ${e.message}`);
       return [];
@@ -164,6 +164,33 @@ export class Cranks {
           'burn-user-confirm-window', id, deadline, now,
           'watch the shared address and be ready to abandon/reclaim after the user confirm window'
         );
+      }
+      if (status === 'cancelled') {
+        // F8: an abandoned proposed burn leaves the originally burned wsXMR
+        // supply unmatched by vault debt only until the late-claim window ends.
+        // After that, anyone may close the claim and extinguish the debt. The
+        // LP crank performs that finalizer so debt cannot become permanently
+        // unburnable merely because nobody else notices the expiry.
+        const abandoned = !!req.abandoned;
+        const ABANDONED_CLAIM_WINDOW = 30 * 86400;
+        if (abandoned && now >= deadline + ABANDONED_CLAIM_WINDOW) {
+          try {
+            await this.client.rpcIx(
+              this.client.program.methods.expireAbandonedBurn().accounts({
+                caller: this.client.payer.publicKey,
+                vault: this.vault,
+                globalState: this.client.globalState,
+                burnRequest: pubkey,
+                systemProgram: SystemProgram.programId,
+              }),
+              []
+            );
+            this.log(`[crank] expired abandoned burn ${id}; extinguished stranded debt`);
+          } catch (e) {
+            this.log(`[crank] expire_abandoned_burn ${id} failed: ${e.message}`);
+          }
+        }
+        continue;
       }
       if (status !== 'committed') continue;
       const hasSecret = Buffer.from(req.revealedSecret).some((b) => b !== 0);

@@ -4,6 +4,7 @@ import { ComputeBudgetProgram } from '@solana/web3.js';
 import { getAccount, getAssociatedTokenAddressSync, TOKEN_PROGRAM_ID } from '@solana/spl-token';
 import BN from 'bn.js';
 import { WrapSynthClient, wsol } from '../../client/client.js';
+import { auctionPda, auctionBondEscrowPda, pendingReturnsPda } from '../../client/pdas.js';
 
 const CU = (u) => ComputeBudgetProgram.setComputeUnitLimit({ units: u });
 const c = WrapSynthClient.fromDevnet(process.env.LP_KEYPAIR || new URL('../lp-devnet-keypair.json', import.meta.url).pathname);
@@ -28,9 +29,19 @@ const existingWsol = c.isNativeWsol
   : 0n;
 const pre = [CU(200_000), ...wsol.wrapSolInstructions(lp.publicKey, rawAmount, c.collateralMint, existingWsol)];
 
+// Cure-aware account wiring (post-round-2 program rule): a deposit made while
+// the vault is in GRACE must carry the auction, bond escrow, kicker pending
+// returns, and program collateral pool. Passing nulls would still deposit but
+// could never execute the cure/refund path — exactly the failure this script is
+// often used to avoid during operations.
+let auctionAcc = null;
+const auctionKey = auctionPda(vaultPda, c.programId);
+if (v.kickActive) {
+  auctionAcc = await c.fetchRetry(() => c.program.account.auction.fetch(auctionKey)).catch(() => null);
+}
 await c.rpcIx(c.program.methods.depositCollateral(new BN(rawAmount.toString())).accounts({
-  kickerPendingReturns: null,
-    programCollateralPool: null,
+  kickerPendingReturns: auctionAcc ? pendingReturnsPda(auctionAcc.kicker, c.programId) : null,
+  programCollateralPool: auctionAcc ? c.programCollateralVault : null,
   lp: lp.publicKey,
   vault: vaultPda,
   globalState: c.globalState,
@@ -38,10 +49,11 @@ await c.rpcIx(c.program.methods.depositCollateral(new BN(rawAmount.toString())).
   collateralMint: c.collateralMint,
   lpCollateralAta,
   vaultCollateralEscrow: escrow,
-  auction: null,
-  bondEscrow: null,
+  auction: auctionAcc ? auctionKey : null,
+  bondEscrow: auctionAcc ? auctionBondEscrowPda(vaultPda, c.programId) : null,
   collateralTokenProgram: TOKEN_PROGRAM_ID,
 }).preInstructions(pre), []);
 console.log(`deposited ${amt} ${symbol}`);
 const v2 = await c.fetchRetry(() => c.program.account.vault.fetch(vaultPda));
 console.log(`new collateral: ${(Number(v2.collateralAmount) / scale).toFixed(4)} ${symbol}`);
+console.log(v.kickActive ? (v2.kickActive ? 'kick still active (deposit was insufficient or grace expired)' : 'kick cured — bond refund path executed') : 'no active kick');

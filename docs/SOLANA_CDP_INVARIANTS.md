@@ -47,16 +47,19 @@ below document only the fixes verified at review time.
 - C1. No state transition may leave `total_backing < required(obligations, threshold)`
   where solvency-transition `obligations = actual_debt + pending_debt` and `threshold =
   max(vault_declared, endogenous_mint_threshold)`. Enforced at: deposit (n/a),
-  withdraw, co-LP open/unwind, config change, mint finalize. Kick/cure accounting is
-  consistent with mint engagement instead: in-flight mint debt and its excluded
-  110% key bond are both left out, so a healthy vault cannot become kickable merely
-  because a handshake is in flight (M1).
+  withdraw, co-LP open/unwind, config change, mint finalize. Kick/cure accounting
+  counts full actual debt as the obligation and adds `burn_locked_collateral`
+  back to backing, making an in-flight burn coverage-neutral; mint debt remains
+  outside liquidation because its 110% key bond is separately reserved.
 - C2. When co-LP is deployed, ≥40% of required backing stays idle
   (`MIN_IDLE_REDEMPTION_BPS`) so par redemption is always partially serviceable.
 - C3. The static floor `MIN_THRESHOLD_COLLATERAL = 12_000_000_000` WSOL lamports per
   wsXMR (12 SOL/wsXMR) applies even when the endogenous oracle is inactive.
-- C4. Liquidation trigger: `backing < required(debt, liquidation_threshold)`
-  where `liquidation_threshold = 1.2 × min_window_price` when active.
+- C4. Liquidation trigger: `kick_backing < required(actual_debt, liquidation_threshold)`
+  where `kick_backing = idle_free + burn_locked_collateral + conservative_coLP_backing`.
+  When the endogenous oracle is active, `liquidation_threshold = 1.2 × min_window_price`;
+  when inactive, the static trigger is 80% of the vault's declared terms so the
+  kick bar is strictly below the 100%-of-declared mint bar.
 
 ### D. Endogenous oracle correctness
 - D1. Bucket accrual is exact: pre-transition state is integrated over elapsed
@@ -78,14 +81,15 @@ below document only the fixes verified at review time.
   integer-rounding dust.
 - E2. The market maintains cumulative collateral/wsXMR fee-per-share indices.
   Positions checkpoint both indices at open. On unwind, fee entitlement since
-  open is first subtracted from the pro-rata reserve withdrawal; the remaining
-  collateral principal leg goes to the vault and the remaining wsXMR principal
-  leg goes to the user. Accrued fees in each token split 50/50, with odd units
-  favoring the user. Vault collateral principal plus the vault collateral-fee
-  half returns to vault collateral. The vault's wsXMR share (principal plus its
-  fee half) is canceled against vault debt up to the outstanding obligation;
-  any debtless excess is ordinary circulating wsXMR and is returned to the LP's
-  wsXMR account rather than burned. User-owned wsXMR principal is never burned.
+  open is first subtracted from the pro-rata reserve withdrawal. Principal is
+  then split by value at the short-window TWAP (not asset-leg identity), using
+  collateral first and wsXMR for any imbalance. Accrued fees in each token split
+  50/50, with odd units favoring the user. Vault collateral principal plus the
+  vault collateral-fee half returns to vault collateral. The vault's wsXMR share
+  is canceled against debt only up to debt excluding `pending_burn_debt`;
+  in-flight burns already own the right to settle that portion. Any non-burnable
+  excess is returned to the LP's wsXMR account. User-owned wsXMR principal is
+  never burned.
 - E2b. Unclaimed exact input fees are tracked only as a conservative backing
   haircut ledger. Index/rounding dust may make that ledger slightly high (which
   is safe for backing); dust economically remains in reserves and can be
@@ -101,6 +105,9 @@ below document only the fixes verified at review time.
 ### F. Liquidation lifecycle
 - F1. Kick requires demonstrated undercoverage at the liquidation threshold,
   posts a bond, enforces grace + cooldown; healthy-vault kick is rejected.
+  Static mode uses an 80%-of-declared liquidation bar, and in-flight burns are
+  coverage-neutral through explicit `burn_locked_collateral` accounting, so a
+  user cannot manufacture a kick without real LP undercoverage.
 - F2. Auction opens only after all burns resolved and co-LP fully unwound
   (`active_burn_count == 0 && deployed_collateral == 0`); nonces invalidate
   stale mint/burn requests.

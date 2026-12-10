@@ -86,21 +86,22 @@ pub fn kick(ctx: Context<Kick>) -> Result<()> {
     let risk = endogenous_risk(&mut ctx.accounts.market_pool)?;
     // Coverage must ALWAYS be proven insufficient — never skip the check. When the
     // endogenous oracle is active its liquidation threshold applies; when inactive
-    // the vault's own declared par terms are the fallback reference, so a vault that
-    // is covered at its own committed terms can never be kicked.
+    // the static kick bar is 80% of the vault's declared par terms. That spread is
+    // essential: mint capacity is at 100% of declared terms, so equality would put
+    // every fully-utilized vault exactly on the kick line.
     let liquidation_threshold = if risk.active {
         risk.liquidation_threshold
     } else {
-        vault.threshold_lamports_per_wsxmr
+        vault
+            .threshold_lamports_per_wsxmr
+            .saturating_mul(STATIC_LIQUIDATION_BPS as u128)
+            / BPS_DENOMINATOR as u128
     };
-    // Pending mint and burn reservations are deliberately excluded. Engaged
-    // mints have a 110% key bond locked, and every burn has a par-plus lock
-    // reserved; both lock types are already excluded from free backing. Counting
-    // either side asymmetrically would let an in-flight handshake make a healthy
-    // vault kickable. In particular a holder must not be able to open a small
-    // burn, immediately kick on the collateral it locked, and redeem the rest in
-    // the same transaction.
-    let obligations = debt.saturating_sub(vault.pending_burn_debt);
+    // Burn obligations remain fully counted while their exact collateral reserve
+    // is added back in market_liquidation_coverage_ok/kick_backing. A burn is
+    // therefore coverage-neutral: a slash pays par from its own lock and a normal
+    // settle releases that lock while removing the same debt.
+    let obligations = debt;
     require!(
         !market_liquidation_coverage_ok(
             &ctx.accounts.market_pool,
@@ -257,6 +258,7 @@ pub fn resolve_burn_for_auction(ctx: Context<ResolveBurnForAuction>) -> Result<(
             // No LP proposal means the LP server never had a shared address to
             // pay, so the user can be made whole immediately.
             vault.locked_collateral = vault.locked_collateral.saturating_sub(total_locked);
+            crate::utils::math::release_burn_lock(vault, total_locked);
             vault.active_burn_count = vault.active_burn_count.saturating_sub(1);
             vault.pending_burn_debt = vault.pending_burn_debt.saturating_sub(request.wsxmr_amount);
             let bump = {
@@ -286,6 +288,7 @@ pub fn resolve_burn_for_auction(ctx: Context<ResolveBurnForAuction>) -> Result<(
             // restore the user's wsXMR for free: mirror abandon_proposed_burn and
             // require the user secret reveal before the refund can be claimed.
             vault.locked_collateral = vault.locked_collateral.saturating_sub(total_locked);
+            crate::utils::math::release_burn_lock(vault, total_locked);
             vault.active_burn_count = vault.active_burn_count.saturating_sub(1);
             vault.pending_burn_debt = vault.pending_burn_debt.saturating_sub(request.wsxmr_amount);
             let global = &mut ctx.accounts.global_state.load_mut()?;
@@ -320,6 +323,7 @@ pub fn resolve_burn_for_auction(ctx: Context<ResolveBurnForAuction>) -> Result<(
                     .min(vault.collateral_amount)
             };
 
+            crate::utils::math::release_burn_lock(vault, total_locked);
             if lp_revealed {
                 // The user can already spend the shared XMR from the public LP
                 // secret, so settle the reward immediately like a normal burn.

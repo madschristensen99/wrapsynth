@@ -5,7 +5,7 @@
  * IDL can be found at `target/idl/wrapsynth_vault_manager.json`.
  */
 export type WrapsynthVaultManager = {
-  "address": "DtHeijz8eBf3WfqmRHSTaZ9cMwqwfrzWJpycERnWRHHE",
+  "address": "DanLmaHtXQrhYPS9bCqiTxXbyPcPuTfQK3aDGFmGXt7d",
   "metadata": {
     "name": "wrapsynthVaultManager",
     "version": "0.1.0",
@@ -122,6 +122,11 @@ export type WrapsynthVaultManager = {
                   115,
                   116
                 ]
+              },
+              {
+                "kind": "account",
+                "path": "mint_request.initiator",
+                "account": "mintRequest"
               },
               {
                 "kind": "account",
@@ -272,6 +277,11 @@ export type WrapsynthVaultManager = {
               },
               {
                 "kind": "account",
+                "path": "burn_request.user",
+                "account": "burnRequest"
+              },
+              {
+                "kind": "account",
                 "path": "burn_request.request_id",
                 "account": "burnRequest"
               }
@@ -372,6 +382,11 @@ export type WrapsynthVaultManager = {
                   115,
                   116
                 ]
+              },
+              {
+                "kind": "account",
+                "path": "burn_request.user",
+                "account": "burnRequest"
               },
               {
                 "kind": "account",
@@ -1058,6 +1073,11 @@ export type WrapsynthVaultManager = {
               },
               {
                 "kind": "account",
+                "path": "co_lp_request.user",
+                "account": "coLpRequest"
+              },
+              {
+                "kind": "account",
                 "path": "co_lp_request.request_id",
                 "account": "coLpRequest"
               }
@@ -1219,6 +1239,11 @@ export type WrapsynthVaultManager = {
               },
               {
                 "kind": "account",
+                "path": "mint_request.initiator",
+                "account": "mintRequest"
+              },
+              {
+                "kind": "account",
                 "path": "mint_request.request_id",
                 "account": "mintRequest"
               }
@@ -1257,42 +1282,6 @@ export type WrapsynthVaultManager = {
                 "kind": "account",
                 "path": "mint_request.initiator",
                 "account": "mintRequest"
-              }
-            ]
-          }
-        },
-        {
-          "name": "lpReturns",
-          "docs": [
-            "Pre-existing PendingReturns for vault LP."
-          ],
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  112,
-                  101,
-                  110,
-                  100,
-                  105,
-                  110,
-                  103,
-                  95,
-                  114,
-                  101,
-                  116,
-                  117,
-                  114,
-                  110,
-                  115
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "vault.lp_address",
-                "account": "vault"
               }
             ]
           }
@@ -1479,6 +1468,11 @@ export type WrapsynthVaultManager = {
               },
               {
                 "kind": "account",
+                "path": "mint_request.initiator",
+                "account": "mintRequest"
+              },
+              {
+                "kind": "account",
                 "path": "mint_request.request_id",
                 "account": "mintRequest"
               }
@@ -1627,6 +1621,11 @@ export type WrapsynthVaultManager = {
                   115,
                   116
                 ]
+              },
+              {
+                "kind": "account",
+                "path": "burn_request.user",
+                "account": "burnRequest"
               },
               {
                 "kind": "account",
@@ -1798,6 +1797,11 @@ export type WrapsynthVaultManager = {
                   115,
                   116
                 ]
+              },
+              {
+                "kind": "account",
+                "path": "burn_request.user",
+                "account": "burnRequest"
               },
               {
                 "kind": "account",
@@ -2235,6 +2239,122 @@ export type WrapsynthVaultManager = {
       ]
     },
     {
+      "name": "expireAbandonedBurn",
+      "docs": [
+        "Permissionless expiry of an abandoned burn claim. Once the user claim",
+        "window has elapsed, the supply burned at request time is matched by",
+        "extinguishing the same amount of vault debt instead of leaving permanent",
+        "unburnable debt in the system."
+      ],
+      "discriminator": [
+        34,
+        207,
+        86,
+        10,
+        180,
+        199,
+        78,
+        152
+      ],
+      "accounts": [
+        {
+          "name": "caller",
+          "docs": [
+            "Permissionless finalizer caller; pays only transaction fees."
+          ],
+          "signer": true
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vault.lp_address",
+                "account": "vault"
+              }
+            ]
+          }
+        },
+        {
+          "name": "globalState",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108,
+                  95,
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "burnRequest",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  98,
+                  117,
+                  114,
+                  110,
+                  95,
+                  114,
+                  101,
+                  113,
+                  117,
+                  101,
+                  115,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "burn_request.user",
+                "account": "burnRequest"
+              },
+              {
+                "kind": "account",
+                "path": "burn_request.request_id",
+                "account": "burnRequest"
+              }
+            ]
+          }
+        },
+        {
+          "name": "systemProgram",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "finalizeBurn",
       "discriminator": [
         214,
@@ -2323,6 +2443,11 @@ export type WrapsynthVaultManager = {
                   115,
                   116
                 ]
+              },
+              {
+                "kind": "account",
+                "path": "burn_request.user",
+                "account": "burnRequest"
               },
               {
                 "kind": "account",
@@ -2575,6 +2700,11 @@ export type WrapsynthVaultManager = {
               },
               {
                 "kind": "account",
+                "path": "mint_request.initiator",
+                "account": "mintRequest"
+              },
+              {
+                "kind": "account",
                 "path": "mint_request.request_id",
                 "account": "mintRequest"
               }
@@ -2798,6 +2928,11 @@ export type WrapsynthVaultManager = {
                   115,
                   116
                 ]
+              },
+              {
+                "kind": "account",
+                "path": "burn_request.user",
+                "account": "burnRequest"
               },
               {
                 "kind": "account",
@@ -3043,6 +3178,11 @@ export type WrapsynthVaultManager = {
               },
               {
                 "kind": "account",
+                "path": "co_lp_request.user",
+                "account": "coLpRequest"
+              },
+              {
+                "kind": "account",
                 "path": "co_lp_request.request_id",
                 "account": "coLpRequest"
               }
@@ -3235,7 +3375,7 @@ export type WrapsynthVaultManager = {
         {
           "name": "collateralMint",
           "docs": [
-            "Existing 6-decimal collateral mint. Not created by the program: devnet",
+            "Existing collateral mint (canonical 9-decimal WSOL in beta). Not created by the program: devnet",
             "uses a labelled substitute minted by the deployment script."
           ]
         },
@@ -3712,6 +3852,10 @@ export type WrapsynthVaultManager = {
                 ]
               },
               {
+                "kind": "account",
+                "path": "initiator"
+              },
+              {
                 "kind": "arg",
                 "path": "requestId"
               }
@@ -3826,8 +3970,8 @@ export type WrapsynthVaultManager = {
     {
       "name": "kick",
       "docs": [
-        "Kick a vault — post a bond and open the grace window. Permissionless;",
-        "no solvency proof required. (EVM kick parity.)"
+        "Kick a vault — post a bond and open the grace window. Permissionless,",
+        "but objectively coverage-gated: healthy vaults cannot be kicked."
       ],
       "discriminator": [
         184,
@@ -4158,6 +4302,11 @@ export type WrapsynthVaultManager = {
               },
               {
                 "kind": "account",
+                "path": "burn_request.user",
+                "account": "burnRequest"
+              },
+              {
+                "kind": "account",
                 "path": "burn_request.request_id",
                 "account": "burnRequest"
               }
@@ -4304,6 +4453,11 @@ export type WrapsynthVaultManager = {
                   115,
                   116
                 ]
+              },
+              {
+                "kind": "account",
+                "path": "mint_request.initiator",
+                "account": "mintRequest"
               },
               {
                 "kind": "account",
@@ -4606,6 +4760,11 @@ export type WrapsynthVaultManager = {
                   115,
                   116
                 ]
+              },
+              {
+                "kind": "account",
+                "path": "mint_request.initiator",
+                "account": "mintRequest"
               },
               {
                 "kind": "account",
@@ -5327,6 +5486,10 @@ export type WrapsynthVaultManager = {
                 ]
               },
               {
+                "kind": "account",
+                "path": "user"
+              },
+              {
                 "kind": "arg",
                 "path": "requestId"
               }
@@ -5548,6 +5711,10 @@ export type WrapsynthVaultManager = {
                 ]
               },
               {
+                "kind": "account",
+                "path": "user"
+              },
+              {
                 "kind": "arg",
                 "path": "requestId"
               }
@@ -5719,6 +5886,11 @@ export type WrapsynthVaultManager = {
                   115,
                   116
                 ]
+              },
+              {
+                "kind": "account",
+                "path": "burn_request.user",
+                "account": "burnRequest"
               },
               {
                 "kind": "account",
@@ -5941,6 +6113,11 @@ export type WrapsynthVaultManager = {
               },
               {
                 "kind": "account",
+                "path": "burn_request.user",
+                "account": "burnRequest"
+              },
+              {
+                "kind": "account",
                 "path": "burn_request.request_id",
                 "account": "burnRequest"
               }
@@ -5979,8 +6156,8 @@ export type WrapsynthVaultManager = {
     {
       "name": "resolveKick",
       "docs": [
-        "Resolve a no-bid auction — freeze the vault, return the bond.",
-        "(EVM resolveKick parity.)"
+        "Resolve a no-bid auction — freeze the vault. Inconclusive auctions",
+        "forfeit the bond to vault equity; zero-debt resolutions refund it as a cure."
       ],
       "discriminator": [
         27,
@@ -6257,6 +6434,11 @@ export type WrapsynthVaultManager = {
               },
               {
                 "kind": "account",
+                "path": "burn_request.user",
+                "account": "burnRequest"
+              },
+              {
+                "kind": "account",
                 "path": "burn_request.request_id",
                 "account": "burnRequest"
               }
@@ -6315,6 +6497,11 @@ export type WrapsynthVaultManager = {
                   115,
                   116
                 ]
+              },
+              {
+                "kind": "account",
+                "path": "mint_request.initiator",
+                "account": "mintRequest"
               },
               {
                 "kind": "account",
@@ -6898,6 +7085,11 @@ export type WrapsynthVaultManager = {
               },
               {
                 "kind": "account",
+                "path": "mint_request.initiator",
+                "account": "mintRequest"
+              },
+              {
+                "kind": "account",
                 "path": "mint_request.request_id",
                 "account": "mintRequest"
               }
@@ -7465,6 +7657,11 @@ export type WrapsynthVaultManager = {
               },
               {
                 "kind": "account",
+                "path": "burn_request.user",
+                "account": "burnRequest"
+              },
+              {
+                "kind": "account",
                 "path": "burn_request.request_id",
                 "account": "burnRequest"
               }
@@ -7793,6 +7990,11 @@ export type WrapsynthVaultManager = {
                   115,
                   116
                 ]
+              },
+              {
+                "kind": "account",
+                "path": "mint_request.initiator",
+                "account": "mintRequest"
               },
               {
                 "kind": "account",
@@ -8160,6 +8362,16 @@ export type WrapsynthVaultManager = {
         {
           "name": "userWsxmrAta",
           "writable": true
+        },
+        {
+          "name": "lpWsxmrAta",
+          "docs": [
+            "LP-owned wsXMR account used only when the vault's share exceeds its",
+            "outstanding debt. Optional for direct LP positions, where user_wsxmr_ata",
+            "is already LP-owned; required for external-user positions with excess."
+          ],
+          "writable": true,
+          "optional": true
         },
         {
           "name": "collateralTokenProgram",
@@ -9237,6 +9449,16 @@ export type WrapsynthVaultManager = {
       "code": 6063,
       "name": "capIncreaseTimelocked",
       "msg": "Bootstrap debt-cap increase is still timelocked"
+    },
+    {
+      "code": 6064,
+      "name": "redemptionNotOpen",
+      "msg": "Par redemption is not open until the auction has opened"
+    },
+    {
+      "code": 6065,
+      "name": "securityFlagTimelocked",
+      "msg": "Security-flag change is still timelocked"
     }
   ],
   "types": [
@@ -9264,8 +9486,9 @@ export type WrapsynthVaultManager = {
         "`HAIRCUT_START_BPS` (100%) over `AUCTION_DURATION_SECONDS`. First bid",
         "wins: bidder burns the vault's full actual debt in wsXMR and receives",
         "`X(t)%` of `offered_collateral`. Kicker receives `CHIP_BPS` of the",
-        "surplus; on a wrongful kick (clearing `X* <= KICK_SANE_BPS`) the bond",
-        "is forfeited to the vault instead of returned to the kicker.",
+        "surplus and their bond back: kicks are objectively coverage-gated, so",
+        "a low clearing fraction is a consequence of beta's high par floor",
+        "rather than evidence of a wrongful kick.",
         "5. ENDED with no bid → `resolve_kick()` freezes the vault and forfeits the",
         "bond to the vault. `reauction()` retries discovery once; `backstop_vault()`",
         "lets a healthy LP absorb a frozen vault's debt and free collateral."
@@ -9917,6 +10140,16 @@ export type WrapsynthVaultManager = {
             "type": "u64"
           },
           {
+            "name": "allowlistDisableAfter",
+            "docs": [
+              "Timelocked allowlist-disable proposal. Zero means no proposal pending;",
+              "the first set_vault_allowlist_enabled(false) call schedules the change",
+              "and a matching call at or after this time applies it. Enabling the",
+              "allowlist is always immediate (protective direction)."
+            ],
+            "type": "i64"
+          },
+          {
             "name": "bump",
             "type": "u8"
           },
@@ -10178,6 +10411,15 @@ export type WrapsynthVaultManager = {
           },
           {
             "name": "bootstrapCapUpdateAfter",
+            "type": "i64"
+          },
+          {
+            "name": "oracleEnableAfter",
+            "docs": [
+              "Timelocked oracle-enable proposal. Zero means no proposal pending; the",
+              "first set_oracle_enabled(true) call schedules activation at this time",
+              "and a second call at or after it flips the flag."
+            ],
             "type": "i64"
           }
         ]
@@ -10552,6 +10794,15 @@ export type WrapsynthVaultManager = {
             "name": "lockedCollateral",
             "docs": [
               "Collateral reserved for pending burns/mints (still inside collateral_amount)"
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "burnLockedCollateral",
+            "docs": [
+              "Portion of locked_collateral reserved specifically for in-flight burn",
+              "requests. Kick/cure accounting counts this reserve as backing because the",
+              "corresponding debt remains in obligations until the burn resolves."
             ],
             "type": "u64"
           },

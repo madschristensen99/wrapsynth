@@ -137,6 +137,12 @@ function persistBurnSecret(reqIdHex, burn) {
     lpPublicViewKey: burn.lpPublicViewKey,
     sharedAddress: burn.sharedAddress,
     moneroTxHash: burn.moneroTxHash,
+    moneroTxKey: burn.moneroTxKey,
+    moneroTxMetadata: burn.moneroTxMetadata,
+    moneroTxFee: burn.moneroTxFee,
+    payoutState: burn.payoutState,
+    payoutScanHeight: burn.payoutScanHeight,
+    payoutError: burn.payoutError,
     xmrAmount: burn.xmrAmount,
     wsxmrAmount: burn.wsxmrAmount,
     user: burn.user,
@@ -183,15 +189,118 @@ function normalizeHex32(val) {
 }
 
 /**
- * Send XMR via monero-wallet-rpc.
- * Delegates to moneroWallet module; returns placeholder if wallet not configured.
+ * Build/persist/relay the exact same burn payout transaction. This state
+ * machine is the duplicate-payment defense: a timeout after a broadcast can
+ * never cause a fresh `transfer` because construction uses `do_not_relay` and
+ * only the persisted tx metadata is relayed.
  */
-async function sendXmr(destination, amountAtomic) {
+async function ensureBurnPayout(reqIdHex, burn, sharedAddress, amountAtomic) {
   if (!moneroWallet.isWalletConfigured()) {
-    console.warn(`[${CHAIN}][Burn] MONERO_WALLET_RPC_URL not configured — XMR send skipped`);
-    return { txHash: null, sent: false };
+    throw new Error('MONERO_WALLET_RPC_URL not configured');
   }
-  return moneroWallet.sendXmr({ destination, amountAtomic });
+  if (!sharedAddress) throw new Error('missing shared burn address');
+  amountAtomic = BigInt(amountAtomic);
+
+  // Rehydrate payout fields after a restart; older ledgers may only have a hash.
+  if (burn.payoutState === null || burn.payoutState === undefined) {
+    const saved = loadBurnSecrets()[reqIdHex] || {};
+    for (const k of ['moneroTxHash', 'moneroTxKey', 'moneroTxMetadata', 'moneroTxFee', 'payoutState', 'payoutScanHeight', 'payoutError']) {
+      if ((burn[k] === null || burn[k] === undefined || burn[k] === 0) && saved[k] !== undefined) burn[k] = saved[k];
+    }
+  }
+  if (burn.payoutState === 'relayed' && burn.moneroTxHash) {
+    return { txHash: burn.moneroTxHash, sent: true, relayed: true };
+  }
+  // Legacy entries only persisted a hash after broadcast returned. Treat those
+  // as relayed; entries with no hash are recovered by scanning below.
+  if (burn.moneroTxHash && !burn.payoutState) {
+    burn.payoutState = 'relayed';
+    updateBurnSecretState(reqIdHex, burn.state, { payoutState: 'relayed' });
+    return { txHash: burn.moneroTxHash, sent: true, relayed: true };
+  }
+  if (burn.payoutState === 'built-invalid') {
+    if (process.env.ALLOW_REBUILD !== reqIdHex) {
+      throw new Error(`payout is built-invalid; manual review required (ALLOW_REBUILD=${reqIdHex} to override)`);
+    }
+    console.warn(`[${CHAIN}][Burn] ALLOW_REBUILD override accepted for ${reqIdHex} — rebuilding payout`);
+    burn.payoutState = 'none';
+    burn.moneroTxHash = null;
+    burn.moneroTxKey = null;
+    burn.moneroTxMetadata = null;
+    updateBurnSecretState(reqIdHex, burn.state, {
+      payoutState: 'none', moneroTxHash: null, moneroTxKey: null, moneroTxMetadata: null,
+    });
+  }
+  if (burn.payoutInFlight) throw new Error('payout state machine already in flight');
+  burn.payoutInFlight = true;
+
+  const persistPayout = (state, extra = {}) => {
+    burn.payoutState = state;
+    Object.assign(burn, extra);
+    updateBurnSecretState(reqIdHex, burn.state, { payoutState: state, ...extra });
+  };
+
+  try {
+    if (!burn.payoutScanHeight) {
+      burn.payoutScanHeight = Math.max(0, await moneroWallet.getDaemonHeight().catch(() => 0) - 5);
+      updateBurnSecretState(reqIdHex, burn.state, { payoutScanHeight: burn.payoutScanHeight });
+    }
+    const scanFrom = Math.max(0, Number(burn.payoutScanHeight || 0) - 5);
+    const findProof = async (expectedTxid = null) => {
+      const matches = await moneroWallet.findOutgoingTransfersTo(sharedAddress, amountAtomic, scanFrom).catch(() => []);
+      return matches.find((t) => !expectedTxid || t.txid === expectedTxid) || null;
+    };
+
+    let state = burn.payoutState || 'none';
+    if (state === 'none' || state === 'building') {
+      const existing = await findProof(burn.moneroTxHash || null);
+      if (existing) {
+        persistPayout('relayed', { moneroTxHash: existing.txid, payoutError: null });
+        console.warn(`[${CHAIN}][Burn] Adopted existing outgoing payout for ${reqIdHex}: ${existing.txid}`);
+        return { txHash: existing.txid, sent: true, relayed: true };
+      }
+      persistPayout('building', { payoutScanHeight: burn.payoutScanHeight });
+      const built = await moneroWallet.buildPayout({ destination: sharedAddress, amountAtomic });
+      persistPayout('built', {
+        moneroTxHash: built.txHash,
+        moneroTxKey: built.txKey,
+        moneroTxMetadata: built.txMetadata,
+        moneroTxFee: built.fee,
+        payoutError: null,
+      });
+      console.log(`[${CHAIN}][Burn] Payout built locally for ${reqIdHex}: ${built.txHash}`);
+      state = 'built';
+    }
+
+    if (state === 'built') {
+      try {
+        await moneroWallet.relayPayout(burn.moneroTxMetadata);
+        persistPayout('relayed', { payoutError: null });
+        console.log(`[${CHAIN}][Burn] XMR payout relayed for ${reqIdHex}: ${burn.moneroTxHash}`);
+        return { txHash: burn.moneroTxHash, sent: true, relayed: true };
+      } catch (relayErr) {
+        const proof = await findProof(burn.moneroTxHash);
+        if (proof) {
+          persistPayout('relayed', { payoutError: null });
+          console.warn(`[${CHAIN}][Burn] Payout visible after relay uncertainty for ${reqIdHex}: ${burn.moneroTxHash}`);
+          return { txHash: burn.moneroTxHash, sent: true, relayed: true };
+        }
+        const msg = relayErr.message || String(relayErr);
+        if (/double spend|double_spend|tx spent/i.test(msg)) {
+          persistPayout('built-invalid', { payoutError: msg });
+          console.error(`[${CHAIN}][Burn] CRITICAL: payout ${burn.moneroTxHash} reports double spend; automatic rebuild disabled`);
+        } else {
+          updateBurnSecretState(reqIdHex, burn.state, { payoutError: msg });
+          burn.payoutError = msg;
+        }
+        throw relayErr;
+      }
+    }
+
+    throw new Error(`unexpected payout state ${state}`);
+  } finally {
+    burn.payoutInFlight = false;
+  }
 }
 
 // ─── XMR Send Retry ─────────────────────────────────────────────────────────
@@ -203,18 +312,17 @@ const XMR_SEND_MAX_ATTEMPTS = 240; // 240 × 30s = 2h ≈ BURN_COMMIT_TIMEOUT_BL
 
 function scheduleXmrSendRetry(reqIdHex, burn, sharedAddress, attempt = 1) {
   setTimeout(async () => {
-    if (burn.state !== 'proposed' || burn.moneroTxHash) return;
+    if (burn.state !== 'proposed' || (burn.payoutState === 'relayed' && burn.moneroTxHash)) return;
     try {
-      console.log(`[${CHAIN}][Burn] Retrying XMR send for ${reqIdHex} (attempt ${attempt}/${XMR_SEND_MAX_ATTEMPTS})...`);
+      console.log(`[${CHAIN}][Burn] Retrying XMR payout for ${reqIdHex} (attempt ${attempt}/${XMR_SEND_MAX_ATTEMPTS})...`);
       const xmrAmountAtomic = BigInt(burn.xmrAmount);
-      const result = await sendXmr(sharedAddress, xmrAmountAtomic);
-      burn.moneroTxHash = result.txHash;
+      const result = await ensureBurnPayout(reqIdHex, burn, sharedAddress, xmrAmountAtomic);
       updateBurnSecretState(reqIdHex, 'proposed', { moneroTxHash: result.txHash, error: null });
-      console.log(`[${CHAIN}][Burn] XMR retry send succeeded for ${reqIdHex}: txHash=${result.txHash}`);
+      console.log(`[${CHAIN}][Burn] XMR retry payout relayed for ${reqIdHex}: txHash=${result.txHash}`);
     } catch (retryErr) {
       console.error(`[${CHAIN}][Burn] XMR retry ${attempt} failed for ${reqIdHex}:`, retryErr.message);
       updateBurnSecretState(reqIdHex, 'proposed', { error: retryErr.message });
-      if (burn.state === 'proposed' && !burn.moneroTxHash && attempt < XMR_SEND_MAX_ATTEMPTS) {
+      if (burn.state === 'proposed' && burn.payoutState !== 'relayed' && attempt < XMR_SEND_MAX_ATTEMPTS) {
         scheduleXmrSendRetry(reqIdHex, burn, sharedAddress, attempt + 1);
       } else if (attempt >= XMR_SEND_MAX_ATTEMPTS) {
         console.error(`[${CHAIN}][Burn] Gave up sending XMR for ${reqIdHex} after ${XMR_SEND_MAX_ATTEMPTS} attempts`);
@@ -244,6 +352,13 @@ class BurnState {
     this.proposeTxHash = null;
     this.finalizeTxHash = null;
     this.moneroTxHash = null;
+    this.moneroTxKey = null;
+    this.moneroTxMetadata = null;
+    this.moneroTxFee = null;
+    this.payoutState = null; // none/building/built/relayed/built-invalid
+    this.payoutScanHeight = 0;
+    this.payoutError = null;
+    this.payoutInFlight = false;
     this.sharedAddress = null;
     this.error = null;
   }
@@ -483,19 +598,18 @@ async function processPropose(reqIdHex, customKeys = {}) {
     try {
       const xmrAmountAtomic = BigInt(burn.xmrAmount);
       console.log(`[${CHAIN}][Burn] Sending XMR to shared address ${sharedAddress} ...`);
-      const result = await sendXmr(sharedAddress, xmrAmountAtomic);
+      const result = await ensureBurnPayout(reqIdHex, burn, sharedAddress, xmrAmountAtomic);
       burn.moneroTxHash = result.txHash;
-      console.log(`[${CHAIN}][Burn] XMR send result: txHash=${result.txHash}, sent=${result.sent}`);
-      updateBurnSecretState(reqIdHex, 'proposed', { moneroTxHash: result.txHash });
+      console.log(`[${CHAIN}][Burn] XMR payout relayed: txHash=${result.txHash}`);
+      updateBurnSecretState(reqIdHex, 'proposed', { moneroTxHash: result.txHash, error: null });
     } catch (xmrErr) {
-      console.error(`[${CHAIN}][Burn] XMR send failed for ${reqIdHex}:`, xmrErr.message);
+      console.error(`[${CHAIN}][Burn] XMR payout failed for ${reqIdHex}:`, xmrErr.message);
       burn.error = xmrErr.message;
       updateBurnSecretState(reqIdHex, 'proposed', { error: xmrErr.message });
-      // If funds are locked (not insufficient), retry after a short delay
-      if (xmrErr.message.includes('XMR locked') || xmrErr.message.includes('not enough money') || xmrErr.message.includes('not enough unlocked money') || xmrErr.message.includes('Insufficient XMR') || xmrErr.message.includes('0.000000 XMR')) {
-        console.log(`[${CHAIN}][Burn] Will retry XMR send for ${reqIdHex} every 30s while proposed...`);
-        scheduleXmrSendRetry(reqIdHex, burn, sharedAddress);
-      }
+      // Retrying is safe even after uncertain relay outcomes: only the persisted
+      // transaction metadata is ever relayed, never a freshly built second payment.
+      console.log(`[${CHAIN}][Burn] Will retry XMR payout for ${reqIdHex} every 30s while proposed...`);
+      scheduleXmrSendRetry(reqIdHex, burn, sharedAddress);
       // XMR send failed but proposeHash already confirmed — the burn is proposed on-chain
       // LP's XMR is not sent yet; user will not confirm lock and burn will eventually be resolved
       return;
@@ -561,6 +675,43 @@ async function processFinalize(reqIdHex) {
     alreadyRevealed = burnReq.revealedSecret && burnReq.revealedSecret !== ethers.ZeroHash;
   } catch (err) {
     console.warn(`[${CHAIN}][Burn] Could not read burn state for ${reqIdHex}: ${err.shortMessage || err.message}`);
+  }
+
+  // Defense in depth: never newly reveal the LP half of the shared spend key
+  // until the exact persisted payout transaction has been relayed and proven
+  // visible. If the secret is already on-chain, settling remains safe and is
+  // the only recovery path, so the gate applies only before a fresh reveal.
+  if (!alreadyRevealed && process.env.SKIP_BURN_XMR_SEND !== '1') {
+    if (!moneroWallet.isWalletConfigured()) {
+      throw new Error(`Refusing to reveal burn ${reqIdHex}: MONERO_WALLET_RPC_URL not configured`);
+    }
+    if (!burn.sharedAddress && burn.userPublicKey && burn.userViewKey && burn.lpPublicSpendKey) {
+      burn.sharedAddress = await moneroCrypto.computeBurnAddress(
+        ethers.hexlify(burn.userPublicKey),
+        ethers.hexlify(burn.userViewKey),
+        burn.lpPublicSpendKey
+      );
+    }
+    const amountAtomic = BigInt(burn.xmrAmount);
+    await ensureBurnPayout(reqIdHex, burn, burn.sharedAddress, amountAtomic);
+    if (burn.payoutState !== 'relayed' || !burn.moneroTxHash) {
+      throw new Error(`Refusing to reveal burn ${reqIdHex}: payout state is ${burn.payoutState || 'none'}`);
+    }
+    let proven = false;
+    if (burn.moneroTxKey && burn.sharedAddress) {
+      const proof = await moneroWallet.checkTxKey(burn.moneroTxHash, burn.moneroTxKey, burn.sharedAddress).catch(() => null);
+      proven = !!proof && proof.received >= amountAtomic && (proof.inPool || proof.confirmations > 0);
+    }
+    if (!proven) {
+      const scanHeight = Math.max(0, Number(burn.payoutScanHeight || 0) - 5);
+      const matches = await moneroWallet.findOutgoingTransfersTo(burn.sharedAddress, amountAtomic, scanHeight).catch(() => []);
+      proven = matches.some((t) => t.txid === burn.moneroTxHash);
+    }
+    if (!proven) {
+      throw new Error(`Refusing to reveal burn ${reqIdHex}: payout ${burn.moneroTxHash} is not visible in pool/chain yet`);
+    }
+  } else if (!alreadyRevealed) {
+    console.warn(`[${CHAIN}][Burn] SKIP_BURN_XMR_SEND=1 — revealing without payout proof (test mode)`);
   }
 
   if (!alreadyRevealed) {
@@ -1000,6 +1151,12 @@ async function startupRecoverBurns() {
       burn.moneroTxHash = saved.moneroTxHash;
       burn.proposeTxHash = saved.proposeTxHash;
       burn.finalizeTxHash = saved.finalizeTxHash;
+      burn.moneroTxKey = saved.moneroTxKey || null;
+      burn.moneroTxMetadata = saved.moneroTxMetadata || null;
+      burn.moneroTxFee = saved.moneroTxFee || null;
+      burn.payoutState = saved.payoutState || null;
+      burn.payoutScanHeight = saved.payoutScanHeight || 0;
+      burn.payoutError = saved.payoutError || null;
       burn.createdAt = saved.createdAt || Date.now();
 
       if (status === 1) {
@@ -1032,18 +1189,17 @@ async function startupRecoverBurns() {
           }
         }
         // Retry XMR send if it was never sent (e.g. wallet was empty at first attempt)
-        if (!burn.moneroTxHash && burn.sharedAddress && moneroWallet.isWalletConfigured()) {
-          console.log(`[${CHAIN}][Burn Recovery] ${reqIdHex} has no moneroTxHash — refreshing wallet and retrying XMR send...`);
+        if (burn.payoutState !== 'relayed' && burn.sharedAddress && moneroWallet.isWalletConfigured()) {
+          console.log(`[${CHAIN}][Burn Recovery] ${reqIdHex} payout is not relayed — refreshing wallet and recovering payout state...`);
           (async () => {
             try {
               await moneroWallet.refreshWallet();
               const xmrAmountAtomic = BigInt(burn.xmrAmount);
-              const result = await sendXmr(burn.sharedAddress, xmrAmountAtomic);
-              burn.moneroTxHash = result.txHash;
+              const result = await ensureBurnPayout(reqIdHex, burn, burn.sharedAddress, xmrAmountAtomic);
               updateBurnSecretState(reqIdHex, 'proposed', { moneroTxHash: result.txHash, error: null });
-              console.log(`[${CHAIN}][Burn Recovery] XMR retry send succeeded for ${reqIdHex}: txHash=${result.txHash}`);
+              console.log(`[${CHAIN}][Burn Recovery] XMR payout relayed for ${reqIdHex}: txHash=${result.txHash}`);
             } catch (retryErr) {
-              console.error(`[${CHAIN}][Burn Recovery] XMR retry failed for ${reqIdHex}:`, retryErr.message);
+              console.error(`[${CHAIN}][Burn Recovery] XMR payout recovery failed for ${reqIdHex}:`, retryErr.message);
               updateBurnSecretState(reqIdHex, 'proposed', { error: retryErr.message });
               scheduleXmrSendRetry(reqIdHex, burn, burn.sharedAddress);
             }
@@ -1135,6 +1291,51 @@ async function startupRecoverBurns() {
   console.log(`[${CHAIN}][Burn Recovery] Recovery complete`);
 }
 
+/**
+ * Reconcile persisted burns against outgoing Monero payments. Duplicate payouts
+ * are critical in every state; missing payouts are critical once the LP may
+ * reveal/revealed the secret (committed, revealed, finalized).
+ */
+async function reconcileBurnPayouts() {
+  if (!moneroWallet.isWalletConfigured()) return { checked: 0, duplicates: 0, missing: 0 };
+  const secrets = loadBurnSecrets();
+  let checked = 0;
+  let duplicates = 0;
+  let missing = 0;
+  for (const [reqIdHex, saved] of Object.entries(secrets)) {
+    if (!saved.sharedAddress || !saved.xmrAmount) continue;
+    const activeRisk = ['committed', 'revealed', 'finalized'].includes(saved.state);
+    const payoutAttempted = saved.moneroTxHash || ['building', 'built', 'relayed', 'built-invalid'].includes(saved.payoutState);
+    if (!activeRisk && !payoutAttempted) continue;
+    checked++;
+    const scanHeight = Math.max(0, Number(saved.payoutScanHeight || 0) - 5);
+    const matches = await moneroWallet.findOutgoingTransfersTo(
+      saved.sharedAddress,
+      BigInt(saved.xmrAmount),
+      scanHeight,
+    ).catch((err) => {
+      console.warn(`[${CHAIN}][Burn Reconcile] scan failed for ${reqIdHex}: ${err.message}`);
+      return [];
+    });
+    const txids = [...new Set(matches.map((t) => t.txid).filter(Boolean))];
+    if (txids.length > 1) {
+      duplicates++;
+      console.error(`[${CHAIN}][Burn Reconcile] CRITICAL: duplicate XMR payouts for ${reqIdHex}: ${txids.join(',')}`);
+      updateBurnSecretState(reqIdHex, saved.state, { payoutReconciliation: 'duplicate', payoutReconciliationTxids: txids });
+    } else if (txids.length === 0 && activeRisk) {
+      missing++;
+      console.error(`[${CHAIN}][Burn Reconcile] CRITICAL: no outgoing XMR payout found for ${saved.state} burn ${reqIdHex}`);
+      updateBurnSecretState(reqIdHex, saved.state, { payoutReconciliation: 'missing' });
+    } else {
+      updateBurnSecretState(reqIdHex, saved.state, { payoutReconciliation: 'ok', payoutReconciliationTxids: txids });
+    }
+  }
+  if (checked > 0) {
+    console.log(`[${CHAIN}][Burn Reconcile] checked=${checked} duplicates=${duplicates} missing=${missing}`);
+  }
+  return { checked, duplicates, missing };
+}
 
-return { attachEventListeners, startupRecoverBurns, pendingBurns, handleBurnRequest };
+
+return { attachEventListeners, startupRecoverBurns, reconcileBurnPayouts, pendingBurns, handleBurnRequest };
 }

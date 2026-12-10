@@ -77,6 +77,9 @@ Daily pass criteria:
 4. Open requests either make progress or are inside their documented timeout windows.
 5. The liquidator scans all vaults without persistent RPC/account-scan failures.
 6. The rehearsal state advances through its long-running phases.
+7. Burn payout reconciliation reports zero duplicate and zero missing XMR payouts.
+8. No `set_mint_ready` occurs for a locked/time-locked/double-spend-seen Monero deposit.
+9. Every injected kick drill is either auto-cured inside grace or explicitly documented as a controlled failure injection.
 
 Expected transient alerts:
 

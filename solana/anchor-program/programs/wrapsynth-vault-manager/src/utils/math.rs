@@ -139,6 +139,24 @@ pub fn total_backing_with_market(pool: &MarketPool, v: &Vault) -> u64 {
     free_collateral(v).saturating_add(deployed_collateral_backing(pool, v))
 }
 
+/// Backing for kick/cure accounting. In-flight burn debt is still counted as an
+/// obligation in those paths, so the collateral reserved for those same burns is
+/// counted as backing. This makes opening a burn coverage-neutral instead of let-
+/// ting a holder manufacture a kick without any LP action. Slash and settlement
+/// outcomes can only preserve or improve this lower-bound coverage measure.
+pub fn kick_backing(pool: &MarketPool, v: &Vault) -> u64 {
+    free_collateral(v)
+        .saturating_add(v.burn_locked_collateral.min(v.locked_collateral))
+        .saturating_add(deployed_collateral_backing(pool, v))
+}
+
+/// Release the burn-reservation component of a vault lock. Saturating is
+/// deliberate: liquidation resolution can already have cleared a legacy/in-flight
+/// request, and accounting must fail closed rather than underflow.
+pub fn release_burn_lock(v: &mut Vault, amount: u64) {
+    v.burn_locked_collateral = v.burn_locked_collateral.saturating_sub(amount);
+}
+
 /// Legacy market-independent backing estimate. Do not use for solvency-critical
 /// market paths; retained only for the unused offline mint-capacity helper.
 pub fn total_backing(v: &Vault) -> u64 {

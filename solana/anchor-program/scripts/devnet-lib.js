@@ -11,8 +11,11 @@ const DEVNET_URL = process.env.DEVNET_URL || "https://api.devnet.solana.com";
 const ROOT = path.join(__dirname, "..");
 const KEY_DIR = path.join(ROOT, "devnet");
 
+// The program id is part of the frozen build artifact, not a mutable script
+// constant: fresh devnet deployments use a freshly generated deploy keypair.
 const PROGRAM_ID = new PublicKey(
-  "DtHeijz8eBf3WfqmRHSTaZ9cMwqwfrzWJpycERnWRHHE"
+  process.env.WRAPSYNTH_PROGRAM_ID ||
+    JSON.parse(fs.readFileSync(path.join(ROOT, "target/idl/wrapsynth_vault_manager.json"), "utf8")).address
 ); // wrapsynth_vault_manager
 const TOKEN_2022 = new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
 const TOKEN_PROGRAM = new PublicKey(

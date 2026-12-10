@@ -95,7 +95,7 @@ defense = arb-imposed hold cost ≈ 5–20× pool depth at 2–10min arb latency
    therefore runs ORACLE-INACTIVE BY DESIGN until genuine external co-LP
    liquidity exists AND the authority explicitly calls `set_oracle_enabled(true)`:
    minting is bounded by the bootstrap debt caps in both oracle modes and declared
-   vault thresholds only, kicks are judged against declared terms, and step 6's
+   vault thresholds only, kicks are judged against 80% of declared terms, and step 6's
    "hold above floors" goal applies to the post-beta multi-vault phase. Do not
    treat oracle activation as a beta launch gate. Seed enough
    user-requested/external co-LP liquidity that risk-weighted external credit is
@@ -205,4 +205,11 @@ Halt new mints (deactivate vaults) and notify users to burn+exit if ANY:
    (a) every LP failure path pays holders the SOL par floor, not market value;
    (b) the beta debt caps bound total exposure, not individual loss; (c) if the
    kill switch fires, in-flight mints are frozen but burns/redemptions stay open.
+8. P1 deferred for the initial capped beta: the vault owner key and the LP hot
+   operator key are not yet separate on-chain roles. The LP host therefore still
+   controls withdrawals and vault-term changes for its own vault. This is
+   accepted only while global/per-vault caps remain at bootstrap levels, the LP
+   allowlist remains enabled, and secrets stay encrypted at rest; raising caps
+   or admitting additional LPs requires the operator/owner split or an explicit
+   replacement control reviewed before launch.
 Users must be told explicitly: only deposit what you can lose entirely.

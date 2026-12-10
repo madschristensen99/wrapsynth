@@ -35,6 +35,7 @@ import {
   accruePoolLocal,
   sampleWindowTwap,
   deployedBackingTwap,
+  staticLiquidationThreshold,
 } from '../../client/marketMath.js';
 import { coLpPositionsForVault } from '../../client/accounts.js';
 import {
@@ -378,13 +379,11 @@ async function pass() {
   for (const { publicKey: vaultKey, account: v } of vaults) {
     const debt =
       (BigInt(v.normalizedDebt.toString()) * debtIndex) / 10n ** 18n;
-    // Mirror the program's kick obligations exactly (post-C1 fix): in-flight
-    // burn debt is backed by its own excluded lock, and engaged mint debt by
-    // the mint key bond, so neither side enters coverage. Using debt+pending
-    // here made the keeper kick vaults the program would then reject as
-    // healthy, burning keeper fees on every false positive.
-    const pendingBurn = BigInt(v.pendingBurnDebt?.toString() || 0);
-    const obligations = debt > pendingBurn ? debt - pendingBurn : 0n;
+    // Mirror the program's post-F1 kick obligations exactly: in-flight burn
+    // debt remains fully counted, while its exact collateral lock is added back
+    // to backing below. Engaged mint debt stays outside liquidation obligations
+    // because mint settlement is separately collateralized by its key bond.
+    const obligations = debt;
     const threshold = BigInt(v.thresholdLamportsPerWsxmr.toString());
     const free =
       BigInt(v.collateralAmount.toString()) -
@@ -533,8 +532,8 @@ async function pass() {
     // Program rule: endogenous liquidation threshold when oracle active,
     // else the vault's own declared threshold (post-R8 fix).
     if (!v.active || v.frozen || debt === 0n) continue;
-    let liqThreshold = threshold;
-    let oracleNote = 'static';
+    let liqThreshold = staticLiquidationThreshold(threshold);
+    let oracleNote = 'static-80pct';
     let pool = null;
     try {
       pool = await c.fetchRetry(() =>
@@ -547,10 +546,19 @@ async function pass() {
       }
     } catch {}
     const deployedRisk = pool ? conservativeDeployedBacking(pool, v) : 0n;
-    const backing = free + deployedRisk;
+    const burnLock = BigInt(v.burnLockedCollateral?.toString() || 0);
+    const backing = free + (burnLock < BigInt(v.lockedCollateral.toString()) ? burnLock : BigInt(v.lockedCollateral.toString())) + deployedRisk;
     const neededLiq = required(obligations, liqThreshold);
     if (backing >= neededLiq) continue;
     console.log(`    undercovered at ${oracleNote} terms: backing ${backing} < required ${neededLiq}`);
+    const ownVault = c.vaultPda(me.publicKey).toBase58();
+    const excluded = new Set((process.env.LIQUIDATOR_EXCLUDE_VAULTS || ownVault)
+      .split(',').map((x) => x.trim()).filter(Boolean));
+    excluded.add(ownVault);
+    if (excluded.has(vaultKey.toBase58())) {
+      console.error(`    CRITICAL: own/excluded vault is undercovered — not kicking it here; LP kick-defence/auto-cure must act`);
+      continue;
+    }
     try {
       const kickerCollAta = getAssociatedTokenAddressSync(c.collateralMint, me.publicKey, true, TOKEN_PROGRAM_ID);
       const totalBackingNominal = free + BigInt(v.deployedCollateral?.toString() || 0);

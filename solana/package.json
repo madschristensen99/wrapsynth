@@ -10,7 +10,8 @@
     "e2e": "node lp-server/scripts/lp-e2e.js",
     "build:frontend": "esbuild frontend/app.js --bundle --format=esm --inject:frontend/buffer-shim.js --outfile=frontend/dist/bundle.js",
     "frontend": "node frontend/serve.mjs",
-    "peg": "node lp-server/scripts/pegBot.js"
+    "peg": "node lp-server/scripts/pegBot.js",
+    "test:lp-unit": "node lp-server/test/store-encryption.test.mjs && node lp-server/test/payout-rpc.test.mjs"
   },
   "dependencies": {
     "@coral-xyz/anchor": "^0.31.1",

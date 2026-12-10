@@ -284,16 +284,18 @@ pub fn enforce_bootstrap_debt_caps(
     Ok(())
 }
 
-/// Market-priced liquidation coverage. Idle collateral counts in full and only
-/// the vault-owned collateral leg of co-LP counts, conservatively haircut;
-/// user-owned wsXMR never nets against debt or counts as backing.
+/// Market-priced liquidation coverage. Idle collateral counts in full, collateral
+/// reserved for in-flight burns is added back because burn debt remains in the
+/// liquidation obligations, and only the vault-owned collateral leg of co-LP
+/// counts, conservatively haircut; user-owned wsXMR never nets against debt or
+/// counts as backing.
 pub fn market_liquidation_coverage_ok(
     pool: &MarketPool,
     vault: &Vault,
     obligations: u64,
     liquidation_threshold: u128,
 ) -> bool {
-    let backing = crate::utils::math::total_backing_with_market(pool, vault);
+    let backing = crate::utils::math::kick_backing(pool, vault);
     backing >= crate::utils::math::required_collateral(obligations, liquidation_threshold)
 }
 

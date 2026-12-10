@@ -17,6 +17,7 @@ import { secrets, accounts } from '../../client/client.js';
 import * as moneroCrypto from '../moneroCrypto.js';
 import * as moneroWallet from '../moneroWallet.js';
 import { cfg } from './config.js';
+import { Alerter } from './alerts.js';
 
 const ACTIVE = new Set(['requested', 'proposed', 'committed']);
 const TERMINAL = new Set(['completed', 'slashed', 'cancelled']);
@@ -35,9 +36,23 @@ export class BurnPipeline {
     this.log = log;
     this.inFlight = new Map();
     this.tracked = new Map();
+    this.tickCount = 0;
+    this.alerter = new Alerter({
+      log,
+      webhookUrl: cfg.alertWebhookUrl,
+      repeatMs: cfg.alertRepeatMs,
+    });
   }
 
   async tick() {
+    this.tickCount += 1;
+    // Approximately once per day at the default 15s poll cadence. This catches
+    // the two payout failures that matter operationally: duplicate outgoing txs
+    // for one burn and a completed/committed burn with no matching payment.
+    if (this.tickCount % Number(process.env.PAYOUT_RECONCILE_TICKS || 5760) === 1) {
+      await this.reconcilePayouts().catch((e) =>
+        this.log(`[burn reconcile] failed: ${e.message ?? e}`));
+    }
     const reqs = await this.client.fetchRetry(() =>
       this.client.scanBurnRequests(this.vault,
         new Set([...ACTIVE, 'slashed', 'cancelled']))
@@ -176,8 +191,16 @@ export class BurnPipeline {
    * is not optional merely because the proposal landed.
    */
   async ensurePayout(id, req, meta) {
-    const entry = this.store.get(id);
-    if (entry?.moneroTxHash) {
+    let entry = this.store.get(id);
+    if (entry?.payoutState === 'relayed' && entry.moneroTxHash) {
+      meta.moneroTxHash = entry.moneroTxHash;
+      return true;
+    }
+    // Legacy entries only persisted a hash after the old broadcast call returned.
+    // Treat those as already relayed; entries without a hash are recovered by the
+    // outgoing-payment scan below rather than blindly paying again.
+    if (entry?.moneroTxHash && !entry.payoutState) {
+      this.store.set(id, { payoutState: 'relayed' });
       meta.moneroTxHash = entry.moneroTxHash;
       return true;
     }
@@ -208,24 +231,165 @@ export class BurnPipeline {
       return false;
     }
 
-    try {
-      const payoutScanHeight = await moneroWallet.getDaemonHeight().catch(() => 0);
-      const res = await moneroWallet.sendXmr({
-        destination: meta.sharedAddress,
-        amountAtomic: BigInt(req.xmrAmount.toString()),
-      });
+    const amountAtomic = BigInt(req.xmrAmount.toString());
+    entry = this.store.get(id);
+    let payoutState = entry.payoutState || 'none';
+
+    if (payoutState === 'built-invalid') {
+      if (process.env.ALLOW_REBUILD !== id) {
+        await this.alerter.alert(
+          `burn-payout-invalid:${id}`,
+          `CRITICAL: burn ${id} payout is built-invalid; manual review required (ALLOW_REBUILD=${id} to override)`,
+          { burn: id, txHash: entry.moneroTxHash || null }
+        );
+        return false;
+      }
+      this.log(`[burn ${id.slice(0, 8)}] operator ALLOW_REBUILD override accepted — rebuilding payout`);
       this.store.set(id, {
-        moneroTxHash: res.txHash,
-        payoutScanHeight,
+        payoutState: 'none',
+        moneroTxHash: undefined,
+        moneroTxKey: undefined,
+        moneroTxMetadata: undefined,
       });
-      meta.moneroTxHash = res.txHash;
-      meta.autoProcessError = null;
-      this.log(`[burn ${id.slice(0, 8)}] XMR sent: ${res.txHash}`);
-      return true;
+      payoutState = 'none';
+    }
+
+    const scanHeight = Number(entry.payoutScanHeight || 0);
+    const findProof = async (expectedTxid = null) => {
+      const matches = await moneroWallet.findOutgoingTransfersTo(
+        meta.sharedAddress,
+        amountAtomic,
+        Math.max(0, scanHeight - 5),
+      ).catch(() => []);
+      return matches.find((t) => !expectedTxid || t.txid === expectedTxid) || null;
+    };
+
+    try {
+      if (payoutState === 'none' || payoutState === 'building') {
+        // No broadcast can have happened while building because transfer uses
+        // do_not_relay. Still scan first as belt-and-braces recovery for legacy
+        // crashes between broadcast and hash persistence.
+        const existing = await findProof(entry.moneroTxHash || null);
+        if (existing) {
+          this.store.set(id, {
+            payoutState: 'relayed',
+            moneroTxHash: existing.txid,
+            moneroTxHeight: existing.height || undefined,
+          });
+          meta.moneroTxHash = existing.txid;
+          this.log(`[burn ${id.slice(0, 8)}] adopted existing outgoing payout ${existing.txid}`);
+          return true;
+        }
+
+        const height = scanHeight || await moneroWallet.getDaemonHeight().catch(() => 0);
+        this.store.set(id, {
+          payoutState: 'building',
+          payoutScanHeight: height,
+        });
+        const built = await moneroWallet.buildPayout({
+          destination: meta.sharedAddress,
+          amountAtomic,
+        });
+        this.store.set(id, {
+          payoutState: 'built',
+          moneroTxHash: built.txHash,
+          moneroTxKey: built.txKey,
+          moneroTxMetadata: built.txMetadata,
+          moneroTxFee: built.fee,
+        });
+        payoutState = 'built';
+        entry = this.store.get(id);
+        this.log(`[burn ${id.slice(0, 8)}] payout built locally: ${built.txHash}`);
+      }
+
+      if (payoutState === 'built') {
+        try {
+          await moneroWallet.relayPayout(entry.moneroTxMetadata);
+          this.store.set(id, { payoutState: 'relayed' });
+          meta.moneroTxHash = entry.moneroTxHash;
+          meta.autoProcessError = null;
+          this.log(`[burn ${id.slice(0, 8)}] XMR payout relayed: ${entry.moneroTxHash}`);
+          return true;
+        } catch (relayErr) {
+          // A timeout can mean the first relay actually succeeded. Re-relaying
+          // the saved metadata is safe, but before declaring corruption look for
+          // proof that this exact payment reached the daemon/wallet.
+          const proof = await findProof(entry.moneroTxHash);
+          if (proof) {
+            this.store.set(id, {
+              payoutState: 'relayed',
+              moneroTxHeight: proof.height || undefined,
+            });
+            meta.moneroTxHash = entry.moneroTxHash;
+            this.log(`[burn ${id.slice(0, 8)}] payout already visible after relay uncertainty: ${entry.moneroTxHash}`);
+            return true;
+          }
+          const msg = relayErr.message || String(relayErr);
+          if (/double spend|double_spend|tx spent/i.test(msg)) {
+            this.store.set(id, {
+              payoutState: 'built-invalid',
+              payoutError: msg,
+            });
+            await this.alerter.alert(
+              `burn-payout-invalid:${id}`,
+              `CRITICAL: burn ${id} payout relay reports double spend and no payment proof was found; automatic rebuild disabled`,
+              { burn: id, txHash: entry.moneroTxHash || null, error: msg }
+            );
+          } else {
+            this.store.set(id, { payoutError: msg });
+            this.log(`[burn ${id.slice(0, 8)}] payout relay failed: ${msg} — same transaction will be relayed next tick`);
+          }
+          return false;
+        }
+      }
     } catch (e) {
       meta.autoProcessError = 'xmr-send: ' + e.message;
-      this.log(`[burn ${id.slice(0, 8)}] XMR send failed: ${e.message} — will retry next tick`);
+      this.log(`[burn ${id.slice(0, 8)}] XMR payout state machine failed: ${e.message} — will retry next tick`);
       return false;
+    }
+
+    meta.autoProcessError = 'xmr-send: unexpected payout state ' + payoutState;
+    this.log(`[burn ${id.slice(0, 8)}] unexpected payout state ${payoutState}`);
+    return false;
+  }
+
+  /** Daily reconciliation: every completed/committed burn must correspond to
+   * exactly one outgoing payment to its shared address. */
+  async reconcilePayouts() {
+    if (!moneroWallet.isWalletConfigured()) return;
+    const reqs = await this.client.fetchRetry(() =>
+      this.client.scanBurnRequests(this.vault, new Set(['committed', 'completed']))
+    );
+    for (const { request: req } of reqs) {
+      const id = hex(req.requestId);
+      const entry = this.store.get(id) || {};
+      let sharedAddress = entry.sharedAddress;
+      if (!sharedAddress) {
+        const lpSpend = hex(req.lpPublicSpendKey);
+        if (/^0+$/.test(lpSpend)) continue;
+        sharedAddress = await moneroCrypto.computeBurnAddress(
+          hex(req.userPublicKey), hex(req.userViewKey), lpSpend
+        );
+      }
+      const matches = await moneroWallet.findOutgoingTransfersTo(
+        sharedAddress,
+        BigInt(req.xmrAmount.toString()),
+        Number(entry.payoutScanHeight || 0),
+      ).catch(() => []);
+      const txids = [...new Set(matches.map((t) => t.txid))];
+      if (txids.length > 1) {
+        await this.alerter.alert(
+          `burn-payout-duplicate:${id}`,
+          `CRITICAL: duplicate XMR payouts detected for burn ${id}: ${txids.join(',')}`,
+          { burn: id, txids }
+        );
+      } else if (txids.length === 0) {
+        await this.alerter.alert(
+          `burn-payout-missing:${id}`,
+          `CRITICAL: no outgoing XMR payout found for ${accounts.statusName(req.status)} burn ${id}`,
+          { burn: id, sharedAddress }
+        );
+      }
     }
   }
 
@@ -269,16 +433,45 @@ export class BurnPipeline {
       return;
     }
     // Defense in depth: finalize reveals the LP secret, which is what makes the
-    // shared XMR spendable by the user. Never reveal it unless this process has
-    // a recorded payout transaction. This guards against crashes/operator error
-    // and against any frontend that confirms receipt prematurely.
-    if (!entry.moneroTxHash && process.env.SKIP_BURN_XMR_SEND !== '1') {
-      this.store.set(id, {
-        payoutMissing: true,
-        payoutError: 'committed burn has no recorded moneroTxHash; refusing to reveal secret',
-      });
-      this.log(`[burn ${id.slice(0, 8)}] committed but no payout tx recorded — refusing to reveal secret`);
-      return;
+    // shared XMR spendable by the user. Reveal only after the idempotent payout
+    // state machine reached `relayed`, and re-prove daemon visibility with the
+    // saved transaction key immediately before revealing.
+    if (process.env.SKIP_BURN_XMR_SEND !== '1') {
+      if (entry.payoutState !== 'relayed' || !entry.moneroTxHash) {
+        this.store.set(id, {
+          payoutMissing: true,
+          payoutError: `committed burn payout state is ${entry.payoutState || 'none'}; refusing to reveal secret`,
+        });
+        this.log(`[burn ${id.slice(0, 8)}] committed but payout is not relayed — refusing to reveal secret`);
+        return;
+      }
+      const sharedAddress = entry.sharedAddress || meta.sharedAddress;
+      const expected = BigInt(req.xmrAmount.toString());
+      const provePayment = async () => {
+        if (!entry.moneroTxKey || !sharedAddress) return null;
+        const proof = await moneroWallet.checkTxKey(entry.moneroTxHash, entry.moneroTxKey, sharedAddress);
+        return proof.received >= expected && (proof.inPool || proof.confirmations > 0) ? proof : null;
+      };
+      let proof = await provePayment().catch(() => null);
+      if (!proof && entry.moneroTxMetadata) {
+        // The tx may have been dropped after a timeout/restart boundary. Relaying
+        // the same metadata is idempotent, unlike constructing a second payment.
+        await moneroWallet.relayPayout(entry.moneroTxMetadata).catch(() => null);
+        proof = await provePayment().catch(() => null);
+      }
+      if (!proof) {
+        this.store.set(id, {
+          payoutMissing: true,
+          payoutError: 'payout tx could not be proven in pool/chain; refusing to reveal secret',
+        });
+        await this.alerter.alert(
+          `burn-payout-unproven:${id}`,
+          `CRITICAL: committed burn ${id} has no pool/chain-proven payout; secret reveal blocked`,
+          { burn: id, txHash: entry.moneroTxHash || null }
+        );
+        this.log(`[burn ${id.slice(0, 8)}] payout tx not proven in pool/chain — refusing to reveal secret`);
+        return;
+      }
     }
     const secret = Buffer.from(entry.lpSecret.replace(/^0x/, ''), 'hex');
     // Use the split reveal/settle path. If settlement later reverts on vault
