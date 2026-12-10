@@ -431,7 +431,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
         collateralMint,
         lp3CollAta,
         admin,
-        1_000n * COLLATERAL_UNIT,
+        20_000n * COLLATERAL_UNIT,
         [],
         undefined,
         TOKEN_PROGRAM_ID
@@ -475,7 +475,10 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
         collateralMint,
         keeperCollAta,
         admin,
-        1_000n * COLLATERAL_UNIT,
+        // The endogenous kick test bonds against vault1's post-cure backing
+        // (~40k collateral after the static-path cure overdeposit), so the
+        // keeper must cover a ~800 bond on top of every earlier kick.
+        5_000n * COLLATERAL_UNIT,
         [],
         undefined,
         TOKEN_PROGRAM_ID
@@ -500,7 +503,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
 
       await rpcWithCu(
         program.methods
-          .initializeMarket(15, 20, 25, new BN(30_000_000), new BN(20_000_000))
+          .initializeMarket(15, 20, 25, new BN(20_000_000), new BN(20_000_000))
           .accounts({
             authority: admin.publicKey,
             globalState,
@@ -1218,8 +1221,11 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
   it("bootstraps LP co-LP, fulfills an on-chain user request, swaps, and keeps external liquidity active", async function () {
     this.timeout(120000);
     // Four independent vaults contribute protocol co-LP. The activation floor is
-    // 30m shares and one vault is capped at 27m (90%), so activation is
+    // 20m shares and one vault is capped at 18m (90%), so activation is
     // deliberately impossible without multiple vaults plus external credit.
+    // The floor also stays below post-liquidation liquidity: the vault3 unwind
+    // in the resolve/backstop test drops total shares to ~28m, and the
+    // endogenous kick test depends on the oracle surviving that unwind.
     // Amounts keep the bootstrap price at 500 collateral per wsXMR (raw
     // collateral/wsXMR ratio 5000:1) while staying far below that cap.
     const { createTransferInstruction } = await import("@solana/spl-token");
@@ -2736,13 +2742,18 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
       .rpc();
     poolAfterProposal = await program.account.marketPool.fetch(marketPool);
     assert.equal(poolAfterProposal.oracleEnabled, 1, "oracle must be enabled after the timelock");
+
     // Positive admission control: vault3 is funded above the active 750
     // collateral/wsXMR endogenous mint threshold and can complete a 1 wsXMR mint.
     // Minting directly to the bidder also creates supply not owed by vault1, which
     // the whole-debt auction test below needs because dust necessarily remains in
     // the constant-product pool after the manipulation pump.
+    // 6000 SOL covers vault3's later auction-lane burn lock even at the
+    // post-pump converged oracle par (~0.1 wsXMR x 1.5 x ~22000 x 1.3), while
+    // staying far below the backing that would keep vault3 unkickable at that
+    // price (~23760 SOL for 0.9 wsXMR of unreserved debt).
     await program.methods
-      .depositCollateral(new BN((900n * COLLATERAL_UNIT).toString()))
+      .depositCollateral(new BN((6000n * COLLATERAL_UNIT).toString()))
       .accounts({
         kickerPendingReturns: null,
     programCollateralPool: null,
@@ -2763,9 +2774,14 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
       newRequestNonce();
     await runMint(vault3, lp3, user, bidder, WSXMR_UNIT, positiveNonce);
 
-    // Create second vault funding tightly. It is mintable at the static floor but not at the active market threshold.
+    // Create second vault funding tightly. It is mintable at the static floor
+    // but not at the active market threshold: at the measured pre-pump market
+    // price (~353 collateral/wsXMR after the bootstrap swaps) the endogenous
+    // mint threshold is ~530, so the 110% key bond for a 1 wsXMR mint needs
+    // ~583 idle collateral. 300 (+ the small bootstrap deposit) is trivially
+    // sufficient at the 12-SOL static floor yet cannot post that bond.
     await program.methods
-      .depositCollateral(new BN((700n * COLLATERAL_UNIT).toString()))
+      .depositCollateral(new BN((300n * COLLATERAL_UNIT).toString()))
       .accounts({
         kickerPendingReturns: null,
     programCollateralPool: null,
@@ -2818,12 +2834,31 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
       "InsufficientCollateral"
     );
 
-    // Push the internal market price far upward only after measuring admission at
-    // the unmanipulated 500-collateral market. Immediate TWAPs must remain
-    // manipulation-resistant; after the local long window they become objective.
+    // The static-path regression cured vault1 only moments ago; the post-pump
+    // kick attempt below must wait out the short test kick cooldown first, or
+    // it is rejected for the wrong reason (KickOnCooldown). The wait happens
+    // BEFORE the pump so the pump stays fresh relative to the TWAP windows.
+    {
+      const vPrePump = await program.account.vault.fetch(vault);
+      const cooldownEnd = Number(vPrePump.lastKickResolved.toString()) + 11;
+      if ((await chainNow(conn)) < cooldownEnd) {
+        await waitChainTime(conn, cooldownEnd);
+      }
+    }
+
+    // Push the internal market price upward only after measuring admission at
+    // the unmanipulated market. The pump must be large enough that the fully
+    // converged price (~64x spot, since post-swap ratio scales with the square
+    // of the collateral-side growth) makes every test vault objectively
+    // undercollateralized, yet small enough that the still-dominated long
+    // window keeps vault1 healthy for the first seconds after the swap — an
+    // astronomical pump would reprice even the longest window instantly and
+    // the manipulation-resistance assertion below could never hold.
+    const poolPrePump = await program.account.marketPool.fetch(marketPool);
+    const pumpInput = BigInt(poolPrePump.collateralReserve.toString()) * 7n;
     await rpcWithCu(
       program.methods
-        .swap(true, new BN((20_000n * COLLATERAL_UNIT).toString()), new BN(1))
+        .swap(true, new BN(pumpInput.toString()), new BN(1))
         .accounts({
           user: user.publicKey,
           globalState,
@@ -3235,9 +3270,16 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
         let userCollBefore = 0n;
         let userWsBefore = 0n;
         if (posUser.equals(user.publicKey)) {
-          // Asset-leg regression oracle: collateral principal belongs to the vault,
-          // wsXMR principal belongs to the user, and both input-token fee
-          // entitlements split 50/50 with odd units favoring the user.
+          // Value-split regression oracle: unwind splits the withdrawn principal
+          // basket by VALUE at the manipulation-resistant TWAP, not by asset
+          // composition — that is what stops a swap→unwind→swap sandwich from
+          // moving value between the vault and the user (post-d426c6e design).
+          // Each party supplied half the position's value at entry and receives
+          // half at exit; input-token fees still split in kind 50/50 with odd
+          // units favoring the user. After the manipulation pump has fully aged
+          // into every TWAP window and no further swaps occurred, the converged
+          // TWAP equals the constant post-pump spot price (up to integer dust),
+          // so the pool ratio itself is the fair price here.
           const poolBefore = await program.account.marketPool.fetch(marketPool);
           const liquidity = BigInt(p.liquidity.toString());
           const totalShares = BigInt(poolBefore.totalShares.toString());
@@ -3260,8 +3302,29 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
           const wsFees = ((liquidity * wsIndexDelta) / q18 > wsOut)
             ? wsOut
             : (liquidity * wsIndexDelta) / q18;
-          expectedUserCollDelta = collFees - collFees / 2n;
-          expectedUserWsDelta = wsOut - wsFees + (wsFees - wsFees / 2n);
+          const collPrincipal = collOut - collFees;
+          const wsPrincipal = wsOut - wsFees;
+          const fairPrice =
+            (BigInt(poolBefore.collateralReserve.toString()) * 100_000_000n) /
+            BigInt(poolBefore.wsxmrReserve.toString());
+          const wsValue = (wsPrincipal * fairPrice) / 100_000_000n;
+          const vaultTarget = (collPrincipal + wsValue) / 2n;
+          let userCollPrincipalOut: bigint;
+          let userWsPrincipalOut: bigint;
+          if (vaultTarget <= collPrincipal) {
+            userCollPrincipalOut = collPrincipal - vaultTarget;
+            userWsPrincipalOut = wsPrincipal;
+          } else {
+            const wsNeeded =
+              ((vaultTarget - collPrincipal) * 100_000_000n) / fairPrice;
+            const vaultWs = wsNeeded < wsPrincipal ? wsNeeded : wsPrincipal;
+            userCollPrincipalOut = 0n;
+            userWsPrincipalOut = wsPrincipal - vaultWs;
+          }
+          expectedUserCollDelta =
+            userCollPrincipalOut + (collFees - collFees / 2n);
+          expectedUserWsDelta =
+            userWsPrincipalOut + (wsFees - wsFees / 2n);
           userCollBefore = (await getAccount(conn, posCollAta)).amount;
           userWsBefore = (
             await getAccount(conn, posWsxmrAta, undefined, TOKEN_2022_PROGRAM_ID)
@@ -3292,15 +3355,22 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
           const userWsAfter = (
             await getAccount(conn, posWsxmrAta, undefined, TOKEN_2022_PROGRAM_ID)
           ).amount;
-          assert.equal(
-            (userCollAfter - userCollBefore).toString(),
-            expectedUserCollDelta.toString(),
-            "user must receive only the collateral fee share, never collateral principal"
+          // The fair price is the converged TWAP while the oracle uses spot —
+          // identical once every window is post-pump, up to per-bucket integer
+          // truncation dust that the 50/50 value target then halves. Tolerance
+          // is a small fraction of a SOL against multi-SOL legs.
+          const dust = 5_000_000n;
+          const collDelta = userCollAfter - userCollBefore;
+          const wsDelta = userWsAfter - userWsBefore;
+          assert.isTrue(
+            collDelta >= expectedUserCollDelta - dust &&
+              collDelta <= expectedUserCollDelta + dust,
+            `user collateral delta ${collDelta} must match the value-split expectation ${expectedUserCollDelta} within dust`
           );
-          assert.equal(
-            (userWsAfter - userWsBefore).toString(),
-            expectedUserWsDelta.toString(),
-            "user must receive the full wsXMR principal leg plus half the wsXMR fees"
+          assert.isTrue(
+            wsDelta >= expectedUserWsDelta - 2n &&
+              wsDelta <= expectedUserWsDelta + 2n,
+            `user wsXMR delta ${wsDelta} must match the value-split expectation ${expectedUserWsDelta} within dust`
           );
         }
       }
@@ -3312,6 +3382,47 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
       conn,
       Number(aucBeforeOpen.kickTime.toString()) + 15 + 10 + 1
     );
+
+    // open_auction refuses while any burn is active. Resolve every in-flight
+    // burn vault1 accumulated over the earlier regression tests (all are
+    // unproposed, so resolution cancels them and re-mints the user's wsXMR),
+    // mirroring the permissionless liquidator flow.
+    const activeBurns = (await program.account.burnRequest.all()).filter(
+      (entry: any) =>
+        entry.account.lpVault.equals(vault) &&
+        (entry.account.status.requested !== undefined ||
+          entry.account.status.proposed !== undefined ||
+          entry.account.status.committed !== undefined)
+    );
+    for (const entry of activeBurns) {
+      const burnUser = entry.account.user as PublicKey;
+      const burnUserWsAta = getAssociatedTokenAddressSync(
+        wsxmrMint,
+        burnUser,
+        true,
+        TOKEN_2022_PROGRAM_ID
+      );
+      await rpcWithCu(
+        program.methods.resolveBurnForAuction().accounts({
+          caller: keeper.publicKey,
+          vault,
+          auction: auctionOf(vault),
+          globalState,
+          burnRequest: entry.publicKey,
+          userPendingReturns: pendingOf(burnUser),
+          wsxmrMint,
+          userWsxmrAta: burnUserWsAta,
+          collateralMint,
+          vaultCollateralEscrow: vaultEscrow,
+          collateralEscrow: programCollateralVault,
+          collateralTokenProgram: TOKEN_PROGRAM_ID,
+          tokenProgram: TOKEN_2022_PROGRAM_ID,
+          systemProgram: SystemProgram.programId,
+        }),
+        [keeper]
+      );
+    }
+
     await program.methods
       .openAuction()
       .accounts({ caller: keeper.publicKey, vault, auction: auctionOf(vault) })
