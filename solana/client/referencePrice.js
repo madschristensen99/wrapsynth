@@ -1,7 +1,8 @@
-// referencePrice.js — external XMR/SOL market reference with multi-source failover.
-// Shared by the peg keeper and the kill switch so both react to the same
-// external market price rather than the protocol's own pool (which is the price
-// most likely to lag in a depeg — M1).
+// referencePrice.js — cross-checked external XMR/SOL market references.
+// Shared by the peg keeper and kill switch. The previous failover API trusted
+// whichever single source answered first; keeper actions now require agreement
+// from at least two independent sources within a bounded divergence (M3).
+
 async function krakenPrice(pair) {
   const res = await fetch(`https://api.kraken.com/0/public/Ticker?pair=${pair}`, {
     signal: AbortSignal.timeout(8000),
@@ -32,43 +33,136 @@ async function coingeckoPrice(id) {
   return Number(price);
 }
 
+const DIVERGENCE_BPS = Number(process.env.REFERENCE_MAX_DIVERGENCE_BPS || 200); // 2%
+const CACHE_MS = Number(process.env.REFERENCE_CACHE_MS || 45_000);
 const cache = new Map();
-async function withFailover(key, envVar, sources) {
-  if (process.env[envVar]) return { price: Number(process.env[envVar]), src: 'env' };
-  const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < 45_000) return hit.value;
-  for (const [src, fn] of sources) {
+
+const ASSETS = {
+  xmr: {
+    envVar: 'PEG_REFERENCE_XMR_USD',
+    min: 20,
+    max: 5_000,
+    sources: [
+      ['kraken', () => krakenPrice('XMRUSD')],
+      ['yahoo', () => yahooPrice('XMR-USD')],
+      ['coingecko', () => coingeckoPrice('monero')],
+    ],
+  },
+  sol: {
+    envVar: 'PEG_COLLATERAL_USD',
+    min: 1,
+    max: 2_000,
+    sources: [
+      ['kraken', () => krakenPrice('SOLUSD')],
+      ['yahoo', () => yahooPrice('SOL-USD')],
+      ['coingecko', () => coingeckoPrice('solana')],
+    ],
+  },
+};
+
+function median(values) {
+  const xs = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(xs.length / 2);
+  return xs.length % 2 ? xs[mid] : (xs[mid - 1] + xs[mid]) / 2;
+}
+
+function aggregateValid(asset, valid) {
+  if (valid.length < 2) return null;
+  const prices = valid.map((v) => v.price);
+  const med = median(prices);
+  if (!(med >= asset.min && med <= asset.max)) return null;
+  const worstBps = Math.max(...prices.map((p) => Math.abs(p - med) / med * 10_000));
+  const spreadBps = (Math.max(...prices) - Math.min(...prices)) / med * 10_000;
+  // Pairwise spread is the important manipulation bound. With two sources this
+  // is stricter than merely being within 2% of their average.
+  if (worstBps > DIVERGENCE_BPS || spreadBps > DIVERGENCE_BPS) return null;
+  return {
+    price: med,
+    src: `median(${valid.map((v) => v.src).join('+')})`,
+    sources: valid,
+    spreadBps,
+  };
+}
+
+async function fetchAssetSources(asset) {
+  const settled = await Promise.all(asset.sources.map(async ([src, fn]) => {
     try {
       const price = await fn();
-      if (price > 0) {
-        const value = { price, src };
-        cache.set(key, { value, at: Date.now() });
-        return value;
-      }
+      if (Number.isFinite(price) && price >= asset.min && price <= asset.max) return { src, price };
     } catch {}
+    return null;
+  }));
+  return settled.filter(Boolean);
+}
+
+async function referenceAsset(assetKey) {
+  const asset = ASSETS[assetKey];
+  if (process.env[asset.envVar]) {
+    // Explicit operator-fixed references are for tests/devnet rehearsal, not a
+    // production failover. They remain intentionally trusted configuration.
+    return { price: Number(process.env[asset.envVar]), src: 'env', sources: [{ src: 'env', price: Number(process.env[asset.envVar]) }], spreadBps: 0 };
   }
-  return null;
+  const cacheKey = `asset:${assetKey}`;
+  const hit = cache.get(cacheKey);
+  if (hit && Date.now() - hit.at < CACHE_MS) return hit.value;
+  const value = aggregateValid(asset, await fetchAssetSources(asset));
+  if (value) cache.set(cacheKey, { value, at: Date.now() });
+  return value;
 }
 
 export function referenceXmrUsd() {
-  return withFailover('xmr', 'PEG_REFERENCE_XMR_USD', [
-    ['kraken', () => krakenPrice('XMRUSD')],
-    ['yahoo', () => yahooPrice('XMR-USD')],
-    ['coingecko', () => coingeckoPrice('monero')],
-  ]);
+  return referenceAsset('xmr');
 }
 
 export function referenceSolUsd() {
-  return withFailover('sol', 'PEG_COLLATERAL_USD', [
-    ['kraken', () => krakenPrice('SOLUSD')],
-    ['yahoo', () => yahooPrice('SOL-USD')],
-    ['coingecko', () => coingeckoPrice('solana')],
-  ]);
+  return referenceAsset('sol');
 }
 
-/// External XMR/SOL ratio (SOL per 1 XMR). Null when either leg is unavailable.
+/// External XMR/SOL ratio (SOL per 1 XMR), formed only when both legs have
+/// cross-source agreement. Null fails closed when independent external prices
+/// are unavailable or divergent; callers must not fall back to protocol spot.
 export async function referenceXmrSol() {
-  const [xmr, sol] = await Promise.all([referenceXmrUsd(), referenceSolUsd()]);
-  if (!xmr || !sol || !(xmr.price > 0) || !(sol.price > 0)) return null;
-  return { ratio: xmr.price / sol.price, xmrUsd: xmr.price, solUsd: sol.price, src: `${xmr.src}/${sol.src}` };
+  const xmrEnv = process.env.PEG_REFERENCE_XMR_USD;
+  const solEnv = process.env.PEG_COLLATERAL_USD;
+  if (xmrEnv && solEnv) {
+    const xmrPrice = Number(xmrEnv);
+    const solPrice = Number(solEnv);
+    if (xmrPrice > 0 && solPrice > 0) {
+      return { ratio: xmrPrice / solPrice, xmrUsd: xmrPrice, solUsd: solPrice, src: 'env/env', spreadBps: 0 };
+    }
+  }
+
+  const hit = cache.get('ratio:xmr-sol');
+  if (hit && Date.now() - hit.at < CACHE_MS) return hit.value;
+
+  const [xmrValid, solValid] = await Promise.all([
+    fetchAssetSources(ASSETS.xmr),
+    fetchAssetSources(ASSETS.sol),
+  ]);
+  const xmr = aggregateValid(ASSETS.xmr, xmrValid);
+  const sol = aggregateValid(ASSETS.sol, solValid);
+  if (!xmr || !sol) return null;
+
+  // Additionally compare same-source ratios. This prevents a fast stale leg on
+  // one provider and a fast stale opposite leg on another from passing as two
+  // superficially valid medians during a sharp market move.
+  const solBySource = new Map(solValid.map((v) => [v.src, v.price]));
+  const ratios = xmrValid
+    .filter((v) => solBySource.has(v.src))
+    .map((v) => ({ src: v.src, price: v.price / solBySource.get(v.src) }));
+  if (ratios.length < 2) return null;
+  const ratioPrices = ratios.map((v) => v.price);
+  const ratio = median(ratioPrices);
+  const spreadBps = (Math.max(...ratioPrices) - Math.min(...ratioPrices)) / ratio * 10_000;
+  if (!(ratio > 0) || spreadBps > DIVERGENCE_BPS) return null;
+
+  const value = {
+    ratio,
+    xmrUsd: xmr.price,
+    solUsd: sol.price,
+    src: `median-ratio(${ratios.map((v) => v.src).join('+')})`,
+    spreadBps,
+  };
+  cache.set('ratio:xmr-sol', { value, at: Date.now() });
+  return value;
 }

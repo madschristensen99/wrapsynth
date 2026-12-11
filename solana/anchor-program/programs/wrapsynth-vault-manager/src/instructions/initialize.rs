@@ -273,7 +273,9 @@ pub fn set_vault_allowlist_enabled(
         return Ok(());
     }
     let now = Clock::get()?.unix_timestamp;
-    if global.allowlist_disable_after == 0 {
+    let proposal_expired = global.allowlist_disable_after > 0
+        && now > global.allowlist_disable_after + SECURITY_FLAG_PROPOSAL_TTL_SECONDS;
+    if global.allowlist_disable_after == 0 || proposal_expired {
         global.allowlist_disable_after = now + SECURITY_FLAG_TIMELOCK_SECONDS;
         msg!(
             "Vault allowlist disable scheduled for {}",

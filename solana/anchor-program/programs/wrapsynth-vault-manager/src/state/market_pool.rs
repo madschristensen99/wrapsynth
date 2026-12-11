@@ -100,6 +100,10 @@ pub struct MarketPool {
     /// Authority-controlled oracle gate. Zero means the endogenous risk engine
     /// always fails closed to static terms even if every market floor is met.
     pub oracle_enabled: u8,
+    /// Set permanently after the first nonzero cap configuration. The initial
+    /// zero-debt deployment configuration may apply immediately exactly once;
+    /// later zero-cap/zero-debt cycles do not re-enable instant cap raises.
+    pub bootstrap_caps_configured: u8,
     /// Timelocked bootstrap-cap proposal. Values become active only through a
     /// matching set_bootstrap_debt_caps call after bootstrap_cap_update_after.
     pub pending_bootstrap_debt_cap: u64,
@@ -131,6 +135,7 @@ impl MarketPool {
         + 16 * 2       // collateral/wsXMR cumulative fee indices
         + 8 * 3        // unclaimed input-fee backing ledgers + last swap slot
         + 1            // oracle_enabled
+        + 1            // bootstrap caps configured latch
         + 8 * 2        // pending bootstrap caps
         + 8            // bootstrap cap timelock timestamp
         + 8            // oracle-enable timelock timestamp

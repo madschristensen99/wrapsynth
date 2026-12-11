@@ -88,6 +88,7 @@ pub fn initialize_market(
     // objectively satisfied. Beta deployments keep this disabled so caps and
     // static terms cannot be switched off by Sybil liquidity.
     pool.oracle_enabled = 0;
+    pool.bootstrap_caps_configured = 0;
     pool.oracle_enable_after = 0;
     pool.oracle_price_reference = 0;
     pool.pending_bootstrap_debt_cap = 0;
@@ -153,13 +154,17 @@ pub fn set_bootstrap_debt_caps(
     let initial_safe_configuration = no_existing_exposure
         && pool.pending_mint_debt == 0
         && pool.bootstrap_debt_cap == 0
-        && pool.bootstrap_vault_debt_cap == 0;
+        && pool.bootstrap_vault_debt_cap == 0
+        && pool.bootstrap_caps_configured == 0;
     if !is_increase || initial_safe_configuration {
         pool.bootstrap_debt_cap = global_cap;
         pool.bootstrap_vault_debt_cap = vault_cap;
         pool.pending_bootstrap_debt_cap = 0;
         pool.pending_bootstrap_vault_debt_cap = 0;
         pool.bootstrap_cap_update_after = 0;
+        if global_cap > 0 || vault_cap > 0 {
+            pool.bootstrap_caps_configured = 1;
+        }
         msg!(
             "Bootstrap debt caps lowered immediately: global {} wsXMR units, per-vault {} wsXMR units",
             global_cap,
@@ -190,6 +195,7 @@ pub fn set_bootstrap_debt_caps(
             vault_cap
         );
     } else {
+        pool.bootstrap_caps_configured = 1;
         pool.pending_bootstrap_debt_cap = global_cap;
         pool.pending_bootstrap_vault_debt_cap = vault_cap;
         pool.bootstrap_cap_update_after = now + BOOTSTRAP_CAP_TIMELOCK_SECONDS;
@@ -234,7 +240,9 @@ pub fn set_oracle_enabled(ctx: Context<SetOracleEnabled>, enabled: bool) -> Resu
     // timelock as cap increases. This gives keepers and the pause pipeline a
     // full day to review market depth before the new terms go live.
     let now = Clock::get()?.unix_timestamp;
-    if pool.oracle_enable_after == 0 {
+    let proposal_expired = pool.oracle_enable_after > 0
+        && now > pool.oracle_enable_after + SECURITY_FLAG_PROPOSAL_TTL_SECONDS;
+    if pool.oracle_enable_after == 0 || proposal_expired {
         pool.oracle_enable_after = now + SECURITY_FLAG_TIMELOCK_SECONDS;
         msg!("Oracle enable scheduled for {}", pool.oracle_enable_after);
         return Ok(());
@@ -875,6 +883,37 @@ pub fn cancel_co_lp_request(ctx: Context<CancelCoLPRequest>) -> Result<()> {
     Ok(())
 }
 
+/// H1 holder-exit forcing function. A recent force-settled/slashed burn is
+/// objective evidence that the LP is not servicing exits; if the vault's idle
+/// collateral is also below the redemption floor, any caller may recall co-LP
+/// positions. The instruction still pays every user leg only to accounts owned
+/// by the position user and the vault leg only to vault escrow, so the caller
+/// cannot profit directly from triggering the recall.
+fn permissionless_colp_recall_open(
+    pool: &mut MarketPool,
+    vault: &Vault,
+    global_debt_index: u64,
+    now: i64,
+) -> Result<bool> {
+    if vault.deployed_collateral == 0 || vault.last_forced_exit_at == 0 {
+        return Ok(false);
+    }
+    if now > vault.last_forced_exit_at + PERMISSIONLESS_COLP_RECALL_WINDOW_SECONDS {
+        return Ok(false);
+    }
+    let threshold = coverage_threshold(pool, vault)?;
+    let obligations = get_actual_debt(vault.normalized_debt, global_debt_index)
+        .saturating_add(vault.pending_debt);
+    if obligations == 0 {
+        return Ok(false);
+    }
+    let required = required_collateral(obligations, threshold);
+    let min_idle = (required as u128)
+        .saturating_mul(MIN_IDLE_REDEMPTION_BPS as u128)
+        / BPS_DENOMINATOR as u128;
+    Ok((free_collateral(vault) as u128) < min_idle)
+}
+
 // ─── unwind ─────────────────────────────────────────────────────────────────
 /// Close a full-range co-LP position using value-at-TWAP principal ownership:
 /// each party receives half the withdrawn principal value, with collateral used
@@ -890,9 +929,6 @@ pub fn unwind_co_lp(ctx: Context<UnwindCoLP>) -> Result<()> {
     require!(pos.vault == vault_key, WrapSynthError::InvalidValue);
     let caller = ctx.accounts.caller.key();
     let is_party = caller == vault.lp_address || caller == pos.user;
-    if !vault.kick_active {
-        require!(is_party, WrapSynthError::Unauthorized);
-    }
     require!(!vault.frozen, WrapSynthError::VaultFrozen);
     {
         let global = ctx.accounts.global_state.load()?;
@@ -909,6 +945,15 @@ pub fn unwind_co_lp(ctx: Context<UnwindCoLP>) -> Result<()> {
     let pool = &mut ctx.accounts.market_pool;
     accrue_market(pool)?;
     let global_debt_index = ctx.accounts.global_state.load()?.global_debt_index;
+    let recall_open = permissionless_colp_recall_open(
+        pool,
+        vault,
+        global_debt_index,
+        Clock::get()?.unix_timestamp,
+    )?;
+    if !vault.kick_active {
+        require!(is_party || recall_open, WrapSynthError::Unauthorized);
+    }
     // Snapshot the coverage deficit BEFORE any position/share/vault mutation.
     // The post-unwind deficit may not exceed this value (R1): unwinds that
     // improve or preserve coverage are always allowed, even in vaults already
@@ -1128,7 +1173,7 @@ pub fn unwind_co_lp(ctx: Context<UnwindCoLP>) -> Result<()> {
     // (deficit 0) still cannot unwind into deficit, while a short vault can
     // always recall collateral as long as coverage does not get worse. During
     // a kick the permissionless liquidation path proceeds regardless.
-    if !vault.kick_active {
+    if !vault.kick_active && !(recall_open && !is_party) {
         let post_unwind_shortfall = coverage_shortfall(pool, vault, global_debt_index)?;
         require!(
             post_unwind_shortfall <= pre_unwind_shortfall,

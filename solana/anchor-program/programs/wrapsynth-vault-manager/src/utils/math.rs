@@ -154,11 +154,14 @@ fn static_deployed_collateral_backing(v: &Vault) -> u64 {
 /// counted as backing. This makes opening a burn coverage-neutral instead of let-
 /// ting a holder manufacture a kick without any LP action. Slash and settlement
 /// outcomes can only preserve or improve this lower-bound coverage measure.
-pub fn kick_backing(pool: &MarketPool, v: &Vault) -> u64 {
-    let deployed = if pool.oracle_enabled == 0 {
-        static_deployed_collateral_backing(v)
-    } else {
+pub fn kick_backing(pool: &MarketPool, v: &Vault, oracle_active: bool) -> u64 {
+    // Key the valuation mode on the fully evaluated risk engine, not merely the
+    // governance flag. Oracle-enabled but floor-inactive markets must use the
+    // same static face haircut as oracle-disabled beta mode.
+    let deployed = if oracle_active {
         deployed_collateral_backing(pool, v)
+    } else {
+        static_deployed_collateral_backing(v)
     };
     free_collateral(v)
         .saturating_add(v.burn_locked_collateral.min(v.locked_collateral))

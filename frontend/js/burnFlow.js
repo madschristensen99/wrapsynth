@@ -790,6 +790,17 @@ export class BurnFlow {
                     const verificationNodes = [...new Set([daemonUrl, ...configuredNodes])].slice(0, 4);
                     const res = await verifyTxPaysAddressQuorum(verificationNodes, this.moneroTxHash, this.sharedMoneroAddress, viewKeyLe, 2);
 
+                    if (res.timeLocked) {
+                        showBurnVerificationDetails({
+                            destination: this.sharedMoneroAddress || '',
+                            txHash: this.moneroTxHash,
+                            confirmations: `SECURITY WARNING: unlock_time ${res.unlockTime} — not spendable, do not confirm`,
+                            amount: `${this.wsxmrAmount} XMR`
+                        });
+                        showBurnScanProgress(`SECURITY WARNING: LP payout is time-locked (unlock_time ${res.unlockTime}) — do not confirm receipt`);
+                        updateBurnProgress('confirm-lock', 'Time-locked payout rejected — do not confirm');
+                        return;
+                    }
                     if (!res.found) {
                         // Tx exists but output doesn't pay us yet (or still relaying)
                         showBurnVerificationDetails({

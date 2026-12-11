@@ -18,8 +18,10 @@
 //                          Judged on the EXTERNAL XMR/SOL market reference
 //                          (Kraken/Yahoo/CoinGecko failover), not the protocol's
 //                          own pool — the pool is the price most likely to lag
-//                          in a depeg. Pool spot is still logged for comparison
-//                          and acts as a fallback when all external sources fail.
+//                          in a depeg. Pool spot is logged only for comparison;
+//                          there is deliberately no pool fallback. If external
+//                          sources are unavailable/divergent the switch pages
+//                          and pauses new mints fail-closed.
 //   KILL_SWITCH_HYSTERESIS_BPS  resume warning threshold below danger (default 500)
 //   WATCH_ONLY=1           report only, never pause (default for dry runs: act)
 //
@@ -30,6 +32,7 @@
 import { WrapSynthClient } from '../../client/client.js';
 import { accruePoolLocal, spotPriceRaw } from '../../client/marketMath.js';
 import { referenceXmrSol } from '../../client/referencePrice.js';
+import { Alerter } from '../src/alerts.js';
 
 const DANGER_SPOT_RAW = BigInt(process.env.KILL_SWITCH_SPOT_RAW || '10000000000');
 const WATCH_ONLY = process.env.WATCH_ONLY === '1';
@@ -40,6 +43,33 @@ const LOOP_S = process.argv.includes('--loop')
 const c = WrapSynthClient.fromDevnet(
   process.env.LP_KEYPAIR || process.env.HOME + '/.config/solana/id.json'
 );
+const alerter = new Alerter({
+  webhookUrl: process.env.ALERT_WEBHOOK_URL || null,
+  repeatMs: Number(process.env.ALERT_REPEAT_MS || 5 * 60 * 1000),
+});
+
+async function pauseMints(global, reason) {
+  const signer = c.payer.publicKey.toBase58();
+  const isAuthority = signer === global.authority.toBase58();
+  const isPauser = signer === global.pauser.toBase58();
+  if (!isAuthority && !isPauser) {
+    console.error(`[kill-switch] ${reason} but payer is neither GlobalState.pauser nor authority — cannot pause. Page the owner NOW.`);
+    return;
+  }
+  if (isAuthority && !isPauser) {
+    console.warn('[kill-switch] WARNING: using authority fallback; configure and use the least-privileged pauser key instead');
+  }
+  console.warn(`[kill-switch] ${reason} — pausing new mints`);
+  await c.rpcIx(
+    c.program.methods.setMintPaused(true).accounts({
+      authority: c.payer.publicKey,
+      globalState: c.globalState,
+    }),
+    []
+  );
+  console.warn('[kill-switch] mint_paused=1 confirmed on-chain. Investigate before unpausing.');
+}
+
 async function checkOnce() {
   const [poolRaw, global] = await Promise.all([
     c.program.account.marketPool.fetch(c.marketPool),
@@ -52,9 +82,15 @@ async function checkOnce() {
   // External XMR/SOL reference is the primary trigger (1 wsXMR is backed 1:1
   // against 1 XMR, so the ratio is directly comparable to collateral/wsXMR).
   const ext = await referenceXmrSol().catch(() => null);
-  const extRaw = ext ? BigInt(Math.round(ext.ratio * 1e9)) : null;
-  const spot = extRaw ?? poolSpot;
-  const spotKind = extRaw != null ? `external(${ext.src})` : 'pool-fallback';
+  if (!ext || !(ext.ratio > 0)) {
+    const msg = 'CRITICAL: no cross-checked external XMR/SOL price is available; pool spot is not a safe fallback';
+    await alerter.alert('reference-price-unavailable', msg, { poolSpot: poolSpot.toString() });
+    console.error(`[kill-switch] ${msg}; poolSpot=${(Number(poolSpot) / 1e9).toFixed(3)} paused=${paused}`);
+    if (!paused && !WATCH_ONLY) await pauseMints(global, 'external price unavailable/divergent');
+    return;
+  }
+  const spot = BigInt(Math.round(ext.ratio * 1e9));
+  const spotKind = `external(${ext.src})`;
   const danger = spot >= DANGER_SPOT_RAW;
   const solPerWsxmr = (Number(spot) / 1e9).toFixed(3);
   console.log(
@@ -62,25 +98,7 @@ async function checkOnce() {
     `poolSpot=${(Number(poolSpot) / 1e9).toFixed(3)} paused=${paused} reserves=${accrued.wsxmrReserve.toString()}/${accrued.collateralReserve.toString()}`
   );
   if (!danger || paused || WATCH_ONLY) return;
-  const signer = c.payer.publicKey.toBase58();
-  const isAuthority = signer === global.authority.toBase58();
-  const isPauser = signer === global.pauser.toBase58();
-  if (!isAuthority && !isPauser) {
-    console.error('[kill-switch] DANGER threshold crossed but payer is neither GlobalState.pauser nor authority — cannot pause. Page the owner NOW.');
-    return;
-  }
-  if (isAuthority && !isPauser) {
-    console.warn('[kill-switch] WARNING: using authority fallback; configure and use the least-privileged pauser key instead');
-  }
-  console.warn(`[kill-switch] spot crossed danger threshold — pausing new mints`);
-  await c.rpcIx(
-    c.program.methods.setMintPaused(true).accounts({
-      authority: c.payer.publicKey,
-      globalState: c.globalState,
-    }),
-    []
-  );
-  console.warn('[kill-switch] mint_paused=1 confirmed on-chain. Investigate before unpausing.');
+  await pauseMints(global, 'external spot crossed danger threshold');
 }
 
 async function main() {

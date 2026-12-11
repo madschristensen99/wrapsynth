@@ -38,7 +38,6 @@ export class BurnPipeline {
     this.tracked = new Map();
     this.payoutReservations = new Map();
     this.proposalBudgetQueue = Promise.resolve();
-    this.proposalEligibility = null;
     this.tickCount = 0;
     this.alerter = new Alerter({
       log,
@@ -61,10 +60,11 @@ export class BurnPipeline {
         new Set([...ACTIVE, 'slashed', 'cancelled']))
     );
     // Observe the whole scan before any async process starts. Payout budgeting
-    // and per-user proposal limits must see all in-flight burns, not just the
-    // requests whose async state machine happened to start first.
+    // must see all in-flight burns, not just the requests whose async state
+    // machine happened to start first. Every lockable burn is proposed: the
+    // on-chain MAX_BURN_REQUESTS_PER_VAULT bound is the admission limit, and
+    // deliberately expiring excess requests would pay par instead of XMR.
     for (const { pubkey, request } of reqs) this.observeRequest(pubkey, request);
-    this.proposalEligibility = this.computeProposalEligibility(reqs);
     for (const { pubkey, request } of reqs) this.maybeProcess(pubkey, request);
     for (const id of this.tracked.keys()) {
       const e = this.tracked.get(id);
@@ -85,43 +85,6 @@ export class BurnPipeline {
     meta.lastSeenAt = Date.now();
     this.tracked.set(id, meta);
     return { id, status, meta };
-  }
-
-  /** Deterministically choose which requested burns may receive a new proposal.
-   * Already-proposed/committed burns consume a user's slots first; remaining
-   * slots are assigned to the oldest pending requests. Excess requests simply
-   * expire unproposed instead of tying up unbounded LP XMR liquidity. */
-  computeProposalEligibility(reqs) {
-    const cap = Number(cfg.burnMaxActivePerUser || 0);
-    if (cap <= 0) return null;
-    const usedByUser = new Map();
-    const candidates = [];
-    for (const { request } of reqs) {
-      const status = accounts.statusName(request.status);
-      const user = request.user.toBase58();
-      if (status === 'proposed' || status === 'committed') {
-        usedByUser.set(user, (usedByUser.get(user) || 0) + 1);
-      } else if (status === 'requested') {
-        candidates.push({
-          id: hex(request.requestId),
-          user,
-          deadline: Number(request.deadline.toString()),
-        });
-      }
-    }
-    candidates.sort((a, b) => (a.deadline - b.deadline) || a.id.localeCompare(b.id));
-    const eligible = new Set();
-    for (const c of candidates) {
-      const used = usedByUser.get(c.user) || 0;
-      if (used >= cap) continue;
-      eligible.add(c.id);
-      usedByUser.set(c.user, used + 1);
-    }
-    return eligible;
-  }
-
-  isProposalEligible(id) {
-    return !this.proposalEligibility || this.proposalEligibility.has(id);
   }
 
   payoutObligations() {
@@ -211,15 +174,6 @@ export class BurnPipeline {
   async propose(id, pda, req, meta) {
     const lp = this.client.payer;
 
-    if (!this.isProposalEligible(id)) {
-      const now = Date.now();
-      if (!meta.rateLimitedAt || now - meta.rateLimitedAt > 60_000) {
-        meta.rateLimitedAt = now;
-        this.log(`[burn ${id.slice(0, 8)}] proposal rate-limited: per-user active-burn budget is full`);
-      }
-      return;
-    }
-
     let entry = this.store.get(id);
     let secret;
     if (entry?.lpSecret) {
@@ -267,9 +221,10 @@ export class BurnPipeline {
 
     // propose_hash on-chain FIRST — if the tx reverts, no XMR is sent to an
     // unproposed shared address. Before creating that interactive obligation,
-    // reserve its payout against the currently unlocked wallet balance. This
-    // prevents a burst of burns (or one unlucky change-output lock) from turning
-    // later committed burns into par-slash liabilities the LP cannot pay.
+    // reserve its payout against the currently unlocked wallet balance. The LP
+    // float must operationally be sized for the program's 50-request bound;
+    // refusing business for lack of XMR is a critical operator alert because
+    // an expired request settles at par instead of at market.
     if (chainSpend.equals(ZERO32)) {
       const hadReservation = this.payoutReservations.has(id);
       this.payoutReservations.set(id, BigInt(req.xmrAmount.toString()));

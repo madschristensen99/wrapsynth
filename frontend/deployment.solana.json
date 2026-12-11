@@ -1,19 +1,19 @@
 {
   "cluster": "devnet",
   "rpc": "https://api.devnet.solana.com",
-  "programId": "DanLmaHtXQrhYPS9bCqiTxXbyPcPuTfQK3aDGFmGXt7d",
+  "programId": "2vCLnjBEyb95nDLQLrRpy5Sx2MbyzxZepMoDf5mkefCP",
   "deployerAuthority": "7FvX1WSggPmLNVsoQSWkYabEFHGSzetYJGfbz4vwyowU",
-  "globalState": "28bhADETXu4tmyxVknsVx4yhttRFBrdZBkTp55VUGsNa",
-  "wsxmrMint": "Hq1VJijfQBb4LwyExYDh4k4G3MSixSZNoVyGYHQwiU5T",
+  "globalState": "6Y55gtw5YT2dDMi6p2SwWXiJ8Rd89Tkr5JwSCnuH5pFa",
+  "wsxmrMint": "9CMiRYoJCWNEhc1LdwXWuKXx1pbTFrNnFievQihEbWVT",
   "collateralMint": "So11111111111111111111111111111111111111112",
   "collateralDecimals": 9,
   "collateralKind": "Wrapped SOL (NATIVE_MINT, 9 decimals)",
-  "programCollateralVault": "CVysJkGXXA4jxFGHyCeZjUPgJQbHnssn7AZbhHSbr9hQ",
+  "programCollateralVault": "4veMJotXqNyttZ6pAJJ7FWLyHC8YCaNJhRJQ7G7c9Tjg",
   "market": {
-    "pool": "AbjHX75QYjXwmDGfgyBemKoUxj33n2Ndk6eebzEWjNdL",
-    "collateralVault": "DvebCykpNMr57hirtnUpMW8RRLavpquExnmMaahD5iTa",
-    "wsxmrVault": "3WhvrmHZiFJQwfjdWYizyqLDSNxGRqKkqv5fkvRxLcou",
-    "coLpRequestEscrow": "9QRQMPJJkLcsvmoJqwGAfSrtS6iNFnwxk4GKSzWkjDYW",
+    "pool": "A7BJbRKSZAf4DqGpaCzMUcCU4msZUQnkVhQ2vq19FBp5",
+    "collateralVault": "FGo8EZyUubg358Hqi3QTtSD8YZwxRftMD2Ei1YTP57Aw",
+    "wsxmrVault": "J7vMi1gPLQe6LoymyGLRfyjcVorAbggH3ZoG8Dufrgxi",
+    "coLpRequestEscrow": "GdZsWi5CEaLHcbPR1nWq7hw2zLVy4AUBqMwZWt8F45M3",
     "twapWindowsSeconds": [
       7200,
       21600,
@@ -45,23 +45,16 @@
   },
   "transactions": {
     "collateralMint": null,
-    "initialize": "3iE33NvJVsS3rycsnExAcj2Xei4PtwMgPyRLaSKRqE1iJKth7rY6ML9bdjZeSCDjUrS9nHHGE1KBb92xZHWLsfCJ",
-    "initializeMarket": "2dnUmk5RV1fqBPtD6d5hiQ1ejrvcdR4oEjBmqRSHuqNQ29LorufEX4R8rNhcqT5gfyDXD57S6EAHPGtgYKbkBTyj",
-    "bootstrapCaps": "24qgPtq3vYaXnHWw1rWTfumW395sGrqajZdUMwxmgiyLyQd7joKvQsdwcox5RzoGqrquMGMCBfKhNyenosGxckQ1"
+    "initialize": "2VrWsehWDZEagub7vRic9tHEwa9cbyCNKGbxbwG64rkkb4gzAHh9QM2PVFK87rWoHj7ndvTKAnvcVPuVegifsvoN",
+    "initializeMarket": "3NCmqa4oveC6DMi3CuwvNDooNo2A7mJ5CDsxqJk9zqPqUsigYs8TsGfbY229jzbqP4mFHZUvkT9JhYJqNAu8Emzt",
+    "bootstrapCaps": "ndKE9Hivtu19Rqy4uUmxnRNm2Jbk27Co3oAXX8SpjWVTmzkBpWVXTrid8QxK3GnSipeYszp1SKurZtmNyBXAPDm"
   },
-  "generatedAt": "2026-12-10T18:16:43.151Z",
+  "generatedAt": "2026-12-11T02:00:35.578Z",
   "gpaRpc": "https://solana-devnet.api.onfinality.io/public",
   "network": "solana",
-  "wsXmrHub": "DanLmaHtXQrhYPS9bCqiTxXbyPcPuTfQK3aDGFmGXt7d",
-  "wsXMR": "Hq1VJijfQBb4LwyExYDh4k4G3MSixSZNoVyGYHQwiU5T",
-  "liquidityRouter": "28bhADETXu4tmyxVknsVx4yhttRFBrdZBkTp55VUGsNa",
+  "wsXmrHub": "2vCLnjBEyb95nDLQLrRpy5Sx2MbyzxZepMoDf5mkefCP",
+  "wsXMR": "9CMiRYoJCWNEhc1LdwXWuKXx1pbTFrNnFievQihEbWVT",
+  "liquidityRouter": "6Y55gtw5YT2dDMi6p2SwWXiJ8Rd89Tkr5JwSCnuH5pFa",
   "collateralTokenProgram": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
-  "wsxmrTokenProgram": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
-  "lpAddress": "9SBJ4AAXUWQzMntDPZXSafTQZtCfzTFAMizd4By9ZpqW",
-  "vaults": [
-    "73e9wjzkoP2ZxMhs2bdky87yNjq4ePohkxAbftwmNKsM"
-  ],
-  "programDeploymentSignature": "35y4QMVq6s2FVVU2DXDxVsRPhkHnFGkn5G5vVbwLopWvWs1eefvqoZHbjomTm5kvhqDWjEk1UJKwvxdpowdUH1pz",
-  "programBinarySha256": "4bcb9d07115306bbfede7e83308f173b550a799687b7eb4734d30a4d01497dff",
-  "lastProgramDataLength": 1472749
+  "wsxmrTokenProgram": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
 }

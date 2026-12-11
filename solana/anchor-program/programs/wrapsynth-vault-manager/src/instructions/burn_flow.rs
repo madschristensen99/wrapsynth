@@ -802,6 +802,9 @@ pub fn claim_slashed_collateral(
 
     vault.active_burn_count = vault.active_burn_count.saturating_sub(1);
     vault.pending_burn_debt = vault.pending_burn_debt.saturating_sub(request.wsxmr_amount);
+    // Same holder-exit stress signal as force_settle_burn: the LP failed to
+    // complete an interactive burn and the user had to claim collateral instead.
+    vault.last_forced_exit_at = clock.unix_timestamp;
     request.status = BurnStatus::Slashed;
     emit_burn_lifecycle(request, BURN_EVENT_SLASHED);
     msg!(
@@ -967,6 +970,10 @@ pub fn force_settle_burn(ctx: Context<ForceSettleBurn>) -> Result<()> {
 
     vault.active_burn_count = vault.active_burn_count.saturating_sub(1);
     vault.pending_burn_debt = vault.pending_burn_debt.saturating_sub(request.wsxmr_amount);
+    // H1: a force-settled holder exit is objective evidence that the LP is not
+    // servicing redemptions. For the next recall window, anyone may unwind this
+    // vault's co-LP positions once idle collateral falls below the redemption floor.
+    vault.last_forced_exit_at = clock.unix_timestamp;
     request.status = BurnStatus::Slashed;
     emit_burn_lifecycle(request, BURN_EVENT_FORCE_SETTLED);
     msg!(

@@ -144,14 +144,19 @@ function sha256Hex(buf) {
   return crypto.createHash("sha256").update(buf).digest("hex");
 }
 
-function elfPayload(programDataBytes) {
+function elfPayload(programDataBytes, artifactLen = null) {
   // Upgradeable-loader ProgramData is a small bincode header followed by the
-  // exact ELF bytes. Locating the ELF magic avoids depending on loader-layout
-  // integer-width details while still hashing the deployed artifact byte-for-byte.
+  // ELF bytes. The account can be larger than the active artifact when deployed
+  // with --max-len or after a smaller upgrade; trailing slack is loader capacity,
+  // not program code, and must not make the frozen-hash check fail on deploy day.
   const magic = Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
   const off = programDataBytes.indexOf(magic, 8);
   if (off < 0) throw new Error("ProgramData account does not contain an ELF payload");
-  return programDataBytes.subarray(off);
+  if (artifactLen == null) return programDataBytes.subarray(off);
+  if (programDataBytes.length < off + artifactLen) {
+    throw new Error("ProgramData account is shorter than the local ELF artifact");
+  }
+  return programDataBytes.subarray(off, off + artifactLen);
 }
 
 async function main() {
@@ -216,9 +221,10 @@ async function main() {
   {
     const pdInfo = await conn.getAccountInfo(programData, "confirmed");
     if (!pdInfo?.data?.length) throw new Error(`missing ProgramData account ${programData.toBase58()}`);
-    const deployedHash = sha256Hex(elfPayload(pdInfo.data));
     const artifact = path.join(ROOT, "target/deploy/wrapsynth_vault_manager.so");
-    const localHash = sha256Hex(fs.readFileSync(artifact));
+    const artifactBytes = fs.readFileSync(artifact);
+    const deployedHash = sha256Hex(elfPayload(pdInfo.data, artifactBytes.length));
+    const localHash = sha256Hex(artifactBytes);
     console.log("deployed program sha256:", deployedHash);
     console.log("local artifact sha256:  ", localHash);
     if (deployedHash !== EXPECTED_PROGRAM_SHA256) {

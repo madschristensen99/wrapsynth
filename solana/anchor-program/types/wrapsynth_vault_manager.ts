@@ -5,7 +5,7 @@
  * IDL can be found at `target/idl/wrapsynth_vault_manager.json`.
  */
 export type WrapsynthVaultManager = {
-  "address": "DanLmaHtXQrhYPS9bCqiTxXbyPcPuTfQK3aDGFmGXt7d",
+  "address": "2vCLnjBEyb95nDLQLrRpy5Sx2MbyzxZepMoDf5mkefCP",
   "metadata": {
     "name": "wrapsynthVaultManager",
     "version": "0.1.0",
@@ -614,6 +614,30 @@ export type WrapsynthVaultManager = {
           }
         },
         {
+          "name": "marketPool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116,
+                  95,
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
           "name": "collateralMint"
         },
         {
@@ -1005,6 +1029,31 @@ export type WrapsynthVaultManager = {
         }
       ],
       "args": []
+    },
+    {
+      "name": "buildProfile",
+      "discriminator": [
+        7,
+        162,
+        165,
+        198,
+        24,
+        11,
+        60,
+        248
+      ],
+      "accounts": [
+        {
+          "name": "payer",
+          "docs": [
+            "The instruction is read-only but still requires a transaction fee payer;",
+            "keeping one signer makes it callable before GlobalState exists."
+          ],
+          "signer": true
+        }
+      ],
+      "args": [],
+      "returns": "u8"
     },
     {
       "name": "cancelCoLpRequest",
@@ -9527,7 +9576,17 @@ export type WrapsynthVaultManager = {
           {
             "name": "auctionEnd",
             "docs": [
-              "kick_time + GRACE + OPEN_DELAY + DURATION — no-bid resolution point"
+              "open_time + OPEN_DELAY + DURATION — no-bid resolution point. Zero until",
+              "the auction is actually opened; the price clock must not consume auction",
+              "time while keepers are still unwinding positions/resolving burns."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "openTime",
+            "docs": [
+              "Timestamp when open_auction transitioned the kick. The Dutch price curve",
+              "and open delay start here, not at the original kick timestamp."
             ],
             "type": "i64"
           },
@@ -9849,8 +9908,10 @@ export type WrapsynthVaultManager = {
       "docs": [
         "A full-range co-market-making position in the protocol-owned wsXMR/collateral",
         "pool. The LP vault supplies the collateral leg and the user supplies the",
-        "wsXMR leg. Principal unwinds along asset legs — collateral to the vault,",
-        "wsXMR to the user — while accrued trading fees in both tokens split 50/50."
+        "wsXMR leg at entry. Ownership is economic rather than asset-specific: at",
+        "unwind the position value is split 50/50 at the short-window TWAP, with the",
+        "vault share favoring collateral and the user share favoring wsXMR only as",
+        "the residual balancing asset. Accrued input-token fees split 50/50 in kind."
       ],
       "type": {
         "kind": "struct",
@@ -10353,7 +10414,7 @@ export type WrapsynthVaultManager = {
             "docs": [
               "Cumulative collateral-input trading fees per pool share, scaled by",
               "FEE_INDEX_PRECISION. Positions checkpoint this index at open so fees",
-              "can be split 50/50 independently of asset-leg principal."
+              "can be split 50/50 independently of the value-split principal legs."
             ],
             "type": "u128"
           },
@@ -10398,6 +10459,15 @@ export type WrapsynthVaultManager = {
             "type": "u8"
           },
           {
+            "name": "bootstrapCapsConfigured",
+            "docs": [
+              "Set permanently after the first nonzero cap configuration. The initial",
+              "zero-debt deployment configuration may apply immediately exactly once;",
+              "later zero-cap/zero-debt cycles do not re-enable instant cap raises."
+            ],
+            "type": "u8"
+          },
+          {
             "name": "pendingBootstrapDebtCap",
             "docs": [
               "Timelocked bootstrap-cap proposal. Values become active only through a",
@@ -10421,6 +10491,14 @@ export type WrapsynthVaultManager = {
               "and a second call at or after it flips the flag."
             ],
             "type": "i64"
+          },
+          {
+            "name": "oraclePriceReference",
+            "docs": [
+              "Rate-limited reference price used as the input to risk-bucket accrual.",
+              "This is not itself the TWAP; it is the anti-spike oracle input state."
+            ],
+            "type": "u128"
           }
         ]
       }
@@ -10991,6 +11069,15 @@ export type WrapsynthVaultManager = {
             "name": "lastKickResolved",
             "docs": [
               "Timestamp of the last kick resolution — enforces KICK_COOLDOWN_SECONDS"
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "lastForcedExitAt",
+            "docs": [
+              "Timestamp of the latest holder force-settle/slash. While recent and the",
+              "idle redemption buffer is below floor, anyone may recall this vault's",
+              "co-LP collateral back to idle escrow (H1 holder-exit forcing function)."
             ],
             "type": "i64"
           },

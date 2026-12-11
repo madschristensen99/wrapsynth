@@ -115,15 +115,20 @@ function phaseOf(auction, now) {
   if (!auction.active) return 'NONE';
   const kick = Number(auction.kickTime.toString());
   const end = Number(auction.auctionEnd.toString());
+  const open = Number(auction.openTime?.toString?.() || 0);
+  const opened = !!auction.auctionOpened && open > 0;
   if (now < kick + KICK_GRACE_S) return 'GRACE';
-  if (now < kick + KICK_GRACE_S + AUCTION_OPEN_DELAY_S) return 'OPEN_DELAY';
+  if (!opened) return end > 0 && now >= end ? 'ENDED' : 'OPEN_DELAY';
+  if (now < open + AUCTION_OPEN_DELAY_S) return 'OPEN_DELAY';
   if (now < end) return 'ACTIVE';
   return 'ENDED';
 }
 
 /** Ascending Dutch haircut X(t) matching on-chain current_x_bps_at(). */
 function currentXBps(auction, now) {
-  const start = Number(auction.kickTime.toString()) + KICK_GRACE_S + AUCTION_OPEN_DELAY_S;
+  const open = Number(auction.openTime?.toString?.() || 0);
+  if (!auction.auctionOpened || !open) return HAIRCUT_FLOOR_BPS;
+  const start = open + AUCTION_OPEN_DELAY_S;
   const end = Number(auction.auctionEnd.toString());
   const duration = end - start;
   if (now <= start || duration <= 0) return HAIRCUT_FLOOR_BPS;
@@ -576,6 +581,7 @@ async function pass() {
     if (!v.active || v.frozen || debt === 0n) continue;
     let liqThreshold = staticLiquidationThreshold(threshold);
     let oracleNote = 'static-80pct';
+    let oracleActive = false;
     let pool = null;
     try {
       pool = await c.fetchRetry(() =>
@@ -585,11 +591,12 @@ async function pass() {
       if (risk) {
         liqThreshold = risk.liquidationThreshold;
         oracleNote = 'endogenous';
+        oracleActive = true;
       }
     } catch {}
-    // Shared M1 mirror: oracle-disabled static mode values deployed co-LP at
-    // the fixed 70% face haircut; oracle-active mode uses conservative TWAP.
-    const backing = pool ? kickBacking(pool, v, now) : free;
+    // Shared M1/L2 mirror: inactive-or-floored-out oracle uses the fixed 70%
+    // face haircut; only fully active endogenous mode uses conservative TWAP.
+    const backing = pool ? kickBacking(pool, v, now, oracleActive) : free;
     const neededLiq = required(obligations, liqThreshold);
     if (backing >= neededLiq) continue;
     console.log(`    undercovered at ${oracleNote} terms: backing ${backing} < required ${neededLiq}`);

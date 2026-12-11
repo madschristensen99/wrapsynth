@@ -12,12 +12,12 @@ const vault = {
   coLpShares: 1000n,
 };
 const staticPool = { oracleEnabled: 0, buckets: [], totalShares: 0n };
-assert.equal(kickBacking(staticPool, vault, 0), 795n);
+assert.equal(kickBacking(staticPool, vault, 0, false), 795n);
 
 // Once governance enables the oracle, unavailable windows fail closed to zero
 // deployed backing rather than using the static haircut.
 const oraclePool = { ...staticPool, oracleEnabled: 1 };
-assert.equal(kickBacking(oraclePool, vault, 0), 95n);
+assert.equal(kickBacking(oraclePool, vault, 0, true), 95n);
 
 // M2 mirror regression: the production 1bp/s input clamp turns a 2x five-second
 // spike into only a 0.05% reference move.

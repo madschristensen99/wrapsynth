@@ -69,6 +69,29 @@ fn transfer_from_vault_collateral<'info>(
     )
 }
 
+/// Record the actual grace→auction transition. The Dutch clock is deliberately
+/// anchored here rather than at kick time: keepers may need additional time to
+/// unwind co-LP and resolve committed burns, and that operational time must not
+/// consume bidder price-discovery time (L3).
+fn mark_auction_open(auction: &mut Auction, vault: &mut Vault) -> Result<()> {
+    let now = Clock::get()?.unix_timestamp;
+    auction.auction_opened = true;
+    auction.open_time = now;
+    auction.auction_end = now + AUCTION_OPEN_DELAY_SECONDS + AUCTION_DURATION_SECONDS;
+    vault.liquidation_nonce = vault
+        .liquidation_nonce
+        .checked_add(1)
+        .ok_or(WrapSynthError::MathOverflow)?;
+    vault.mint_nonce = vault
+        .mint_nonce
+        .checked_add(1)
+        .ok_or(WrapSynthError::MathOverflow)?;
+    auction.offered_collateral = vault
+        .collateral_amount
+        .saturating_sub(vault.locked_collateral);
+    Ok(())
+}
+
 // ─── kick ────────────────────────────────────────────────────────────────────
 
 pub fn kick(ctx: Context<Kick>) -> Result<()> {
@@ -107,7 +130,8 @@ pub fn kick(ctx: Context<Kick>) -> Result<()> {
             &ctx.accounts.market_pool,
             vault,
             obligations,
-            liquidation_threshold
+            liquidation_threshold,
+            risk.active
         ),
         WrapSynthError::VaultHealthyEndogenous
     );
@@ -202,8 +226,12 @@ fn start_kick<'info>(
     auction.kicker = kicker.key();
     auction.bond = bond;
     auction.kick_time = now;
+    // Fallback no-bid deadline if keeper work never manages to open the auction.
+    // Once open_auction succeeds this timestamp is re-anchored to the actual
+    // open time plus the full open-delay/duration (L3).
     auction.auction_end =
         now + KICK_GRACE_SECONDS + AUCTION_OPEN_DELAY_SECONDS + AUCTION_DURATION_SECONDS;
+    auction.open_time = 0;
     auction.offered_collateral = 0;
     auction.auction_opened = false;
     auction.active = true;
@@ -396,10 +424,9 @@ pub fn open_auction(ctx: Context<OpenAuction>) -> Result<()> {
         auction.vault == vault_key_for(vault),
         WrapSynthError::InvalidValue
     );
-    require!(
-        kick_phase(auction) != KickPhase::Grace,
-        WrapSynthError::BidNotOpen
-    );
+    let phase = kick_phase(auction);
+    require!(phase != KickPhase::Grace, WrapSynthError::BidNotOpen);
+    require!(phase != KickPhase::Ended, WrapSynthError::InvalidStatus);
     if !auction.auction_opened {
         require!(
             vault.active_burn_count == 0,
@@ -409,18 +436,7 @@ pub fn open_auction(ctx: Context<OpenAuction>) -> Result<()> {
             vault.deployed_collateral == 0,
             WrapSynthError::UnresolvedBurns
         );
-        auction.auction_opened = true;
-        vault.liquidation_nonce = vault
-            .liquidation_nonce
-            .checked_add(1)
-            .ok_or(WrapSynthError::MathOverflow)?;
-        vault.mint_nonce = vault
-            .mint_nonce
-            .checked_add(1)
-            .ok_or(WrapSynthError::MathOverflow)?;
-        auction.offered_collateral = vault
-            .collateral_amount
-            .saturating_sub(vault.locked_collateral);
+        mark_auction_open(auction, vault)?;
         msg!(
             "Auction opened on vault {}: {} collateral offered",
             vault.lp_address,
@@ -579,18 +595,7 @@ pub fn resolve_kick(ctx: Context<ResolveKick>) -> Result<()> {
             vault.active_burn_count == 0 && vault.deployed_collateral == 0,
             WrapSynthError::UnresolvedBurns
         );
-        auction.auction_opened = true;
-        vault.liquidation_nonce = vault
-            .liquidation_nonce
-            .checked_add(1)
-            .ok_or(WrapSynthError::MathOverflow)?;
-        vault.mint_nonce = vault
-            .mint_nonce
-            .checked_add(1)
-            .ok_or(WrapSynthError::MathOverflow)?;
-        auction.offered_collateral = vault
-            .collateral_amount
-            .saturating_sub(vault.locked_collateral);
+        mark_auction_open(auction, vault)?;
     }
     let global_debt_index = ctx.accounts.global_state.load()?.global_debt_index;
     if get_actual_debt(vault.normalized_debt, global_debt_index) == 0 {
@@ -799,16 +804,7 @@ fn resolve_kick_to_frozen_inline<'info>(
             old.active_burn_count == 0 && old.deployed_collateral == 0,
             WrapSynthError::UnresolvedBurns
         );
-        auction.auction_opened = true;
-        old.liquidation_nonce = old
-            .liquidation_nonce
-            .checked_add(1)
-            .ok_or(WrapSynthError::MathOverflow)?;
-        old.mint_nonce = old
-            .mint_nonce
-            .checked_add(1)
-            .ok_or(WrapSynthError::MathOverflow)?;
-        auction.offered_collateral = old.collateral_amount.saturating_sub(old.locked_collateral);
+        mark_auction_open(auction, old)?;
     }
     old.frozen = true;
     old.last_kick_resolved = Clock::get()?.unix_timestamp;
@@ -843,7 +839,10 @@ fn resolve_kick_to_frozen_inline<'info>(
 }
 
 pub(crate) fn current_x_bps_at(auction: &Auction, now: i64) -> u64 {
-    let start = auction.kick_time + KICK_GRACE_SECONDS + AUCTION_OPEN_DELAY_SECONDS;
+    if !auction.auction_opened || auction.open_time == 0 {
+        return HAIRCUT_FLOOR_BPS;
+    }
+    let start = auction.open_time + AUCTION_OPEN_DELAY_SECONDS;
     if now <= start {
         return HAIRCUT_FLOOR_BPS;
     }

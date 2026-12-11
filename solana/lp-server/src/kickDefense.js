@@ -235,7 +235,8 @@ export class KickDefense {
     const debt = actualDebt(vault, BigInt(global.globalDebtIndex.toString()));
     if (!vault.active || vault.frozen || debt === 0n) return;
 
-    const backing = kickBacking(pool, vault, now);
+    const risk = endogenousRisk(pool, now);
+    const backing = kickBacking(pool, vault, now, !!risk);
     const declared = BigInt(vault.thresholdLamportsPerWsxmr.toString());
     const declaredNeed = required(debt, declared);
     if (declaredNeed > 0n && backing * 100n < declaredNeed * 110n) {
@@ -285,7 +286,6 @@ export class KickDefense {
     if (Date.now() - this.lastCureAttemptAt < 20_000) return;
     this.lastCureAttemptAt = Date.now();
 
-    const risk = endogenousRisk(pool, now);
     const cureThreshold = risk ? risk.mintThreshold : declared;
     const need = required(debt, cureThreshold);
     const target = need * (BPS + CURE_MARGIN_BPS) / BPS;
@@ -305,7 +305,7 @@ export class KickDefense {
       this.log(`[kick-defense] direct cure deposit failed: ${e.message?.slice(0, 180)} — trying co-LP unwind`);
       await this.unwindPositions();
       const freshVault = await this.client.fetchRetry(() => this.client.program.account.vault.fetch(this.vault));
-      const freshBacking = kickBacking(pool, freshVault, now);
+      const freshBacking = kickBacking(pool, freshVault, now, !!risk);
       const freshDebt = actualDebt(freshVault, BigInt(global.globalDebtIndex.toString()));
       const freshNeed = required(freshDebt, cureThreshold) * (BPS + CURE_MARGIN_BPS) / BPS;
       deficit = freshNeed > freshBacking ? freshNeed - freshBacking : 1n;

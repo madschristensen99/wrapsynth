@@ -107,6 +107,7 @@ fn make_vault(collateral: u64, debt: u64, debt_index: u64) -> Vault {
         frozen: false,
         reauction_used: false,
         last_kick_resolved: 0,
+        last_forced_exit_at: 0,
         active: true,
         bump: 0,
     }
@@ -141,6 +142,7 @@ fn empty_market_pool() -> MarketPool {
         last_swap_slot: 0,
         wsxmr_fees_unclaimed: 0,
         oracle_enabled: 0,
+        bootstrap_caps_configured: 0,
         pending_bootstrap_debt_cap: 0,
         pending_bootstrap_vault_debt_cap: 0,
         bootstrap_cap_update_after: 0,
@@ -286,13 +288,13 @@ fn static_mode_kick_backing_uses_face_haircut_not_market_direction() {
     let mut vault = make_vault(0, 0, INITIAL_DEBT_INDEX);
     vault.co_lp_shares = 500_000;
     vault.deployed_collateral = 600_000;
-    assert_eq!(kick_backing(&pool, &vault), 420_000);
+    assert_eq!(kick_backing(&pool, &vault, false), 420_000);
 
     pool.collateral_reserve = 1;
-    assert_eq!(kick_backing(&pool, &vault), 420_000);
+    assert_eq!(kick_backing(&pool, &vault, false), 420_000);
     let mut oracle_pool = pool_with_constant_twap(price, window);
     oracle_pool.oracle_enabled = 1;
-    assert_eq!(kick_backing(&oracle_pool, &vault), 350_000);
+    assert_eq!(kick_backing(&oracle_pool, &vault, true), 350_000);
 }
 
 #[test]
@@ -631,6 +633,7 @@ fn dutch_haircut_curve_ascends_from_floor_to_start() {
         auction_end: active_start + AUCTION_DURATION_SECONDS,
         offered_collateral: 1_000_000_000,
         auction_opened: true,
+        open_time: kick_time + KICK_GRACE_SECONDS,
         active: true,
         is_reauction: false,
         bump: 0,
@@ -721,6 +724,7 @@ fn mid_handshake_kick_accounting_excludes_bonded_pending_mint() {
         &vault,
         debt,
         MIN_THRESHOLD_COLLATERAL,
+        false,
     ));
     // Demonstrates why the old double-counting rule produced a false kick.
     assert!(!market_liquidation_coverage_ok(
@@ -728,6 +732,7 @@ fn mid_handshake_kick_accounting_excludes_bonded_pending_mint() {
         &vault,
         debt + vault.pending_debt,
         MIN_THRESHOLD_COLLATERAL,
+        false,
     ));
 }
 
@@ -757,19 +762,19 @@ fn static_mode_kick_boundary_is_eighty_percent_not_mint_capacity() {
     assert_eq!(static_threshold, 9_600_000_000);
 
     let near_capacity = make_vault((MIN_THRESHOLD_COLLATERAL - 1) as u64, debt, INITIAL_DEBT_INDEX);
-    assert!(market_liquidation_coverage_ok(&pool, &near_capacity, debt, static_threshold));
+    assert!(market_liquidation_coverage_ok(&pool, &near_capacity, debt, static_threshold, false));
 
     let at_bar = make_vault(static_threshold as u64, debt, INITIAL_DEBT_INDEX);
-    assert!(market_liquidation_coverage_ok(&pool, &at_bar, debt, static_threshold));
+    assert!(market_liquidation_coverage_ok(&pool, &at_bar, debt, static_threshold, false));
 
     let below_bar = make_vault(static_threshold as u64 - 1, debt, INITIAL_DEBT_INDEX);
-    assert!(!market_liquidation_coverage_ok(&pool, &below_bar, debt, static_threshold));
+    assert!(!market_liquidation_coverage_ok(&pool, &below_bar, debt, static_threshold, false));
 
     // Between the kick and cure bars the vault is not kickable, but a grace cure
     // correctly does not complete until full declared coverage is restored.
     let middle = make_vault(static_threshold as u64 + 1, debt, INITIAL_DEBT_INDEX);
-    assert!(market_liquidation_coverage_ok(&pool, &middle, debt, static_threshold));
-    assert!(!market_liquidation_coverage_ok(&pool, &middle, debt, MIN_THRESHOLD_COLLATERAL));
+    assert!(market_liquidation_coverage_ok(&pool, &middle, debt, static_threshold, false));
+    assert!(!market_liquidation_coverage_ok(&pool, &middle, debt, MIN_THRESHOLD_COLLATERAL, false));
 }
 
 #[test]
@@ -801,16 +806,16 @@ fn burn_lock_is_kick_neutral_for_every_permitted_size() {
         let (_, total_lock) = burn_total_lock(amount, reward_bps);
         assert!(total_lock <= collateral, "test size must be lockable");
         let mut vault = make_vault(collateral, debt, INITIAL_DEBT_INDEX);
-        assert!(market_liquidation_coverage_ok(&pool, &vault, debt, static_threshold));
+        assert!(market_liquidation_coverage_ok(&pool, &vault, debt, static_threshold, false));
 
         vault.locked_collateral = total_lock;
         vault.burn_locked_collateral = total_lock;
         vault.pending_burn_debt = amount;
         vault.active_burn_count = 1;
 
-        assert_eq!(kick_backing(&pool, &vault), collateral);
+        assert_eq!(kick_backing(&pool, &vault, false), collateral);
         assert!(
-            market_liquidation_coverage_ok(&pool, &vault, debt, static_threshold),
+            market_liquidation_coverage_ok(&pool, &vault, debt, static_threshold, false),
             "burn size {amount} must not make an at-capacity vault kickable"
         );
         assert!(vault.burn_locked_collateral <= vault.locked_collateral);
@@ -837,7 +842,7 @@ fn burn_resolution_preserves_the_kick_coverage_lower_bound() {
     vault.burn_locked_collateral = total_lock;
     vault.pending_burn_debt = burn_amount;
     vault.active_burn_count = 1;
-    let before = coverage_margin(kick_backing(&pool, &vault), debt, MIN_THRESHOLD_COLLATERAL);
+    let before = coverage_margin(kick_backing(&pool, &vault, false), debt, MIN_THRESHOLD_COLLATERAL);
 
     // Slash: par leaves the vault, the rest of the lock is released, debt burns.
     let mut slashed = vault;
@@ -848,7 +853,7 @@ fn burn_resolution_preserves_the_kick_coverage_lower_bound() {
     slashed.pending_burn_debt = 0;
     slashed.active_burn_count = 0;
     let slash_margin = coverage_margin(
-        kick_backing(&pool, &slashed),
+        kick_backing(&pool, &slashed, false),
         debt - burn_amount,
         MIN_THRESHOLD_COLLATERAL,
     );
@@ -869,7 +874,7 @@ fn burn_resolution_preserves_the_kick_coverage_lower_bound() {
     settled.pending_burn_debt = 0;
     settled.active_burn_count = 0;
     let settle_margin = coverage_margin(
-        kick_backing(&pool, &settled),
+        kick_backing(&pool, &settled, false),
         debt - burn_amount,
         MIN_THRESHOLD_COLLATERAL,
     );

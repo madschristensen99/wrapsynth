@@ -412,8 +412,9 @@ pub fn market_liquidation_coverage_ok(
     vault: &Vault,
     obligations: u64,
     liquidation_threshold: u128,
+    oracle_active: bool,
 ) -> bool {
-    let backing = crate::utils::math::kick_backing(pool, vault);
+    let backing = crate::utils::math::kick_backing(pool, vault, oracle_active);
     backing >= crate::utils::math::required_collateral(obligations, liquidation_threshold)
 }
 

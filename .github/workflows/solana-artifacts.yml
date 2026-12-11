@@ -1,0 +1,23 @@
+name: solana-generated-artifacts
+on:
+  pull_request:
+  push:
+    branches: [main]
+jobs:
+  artifacts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Solana/Agave toolchain
+        run: |
+          sh -c "$(curl -sSfL https://release.anza.xyz/stable/install)"
+          echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
+      - name: Install Anchor CLI
+        run: cargo install --locked anchor-cli --version 0.31.1
+      - name: Verify committed IDL and types
+        working-directory: solana/anchor-program
+        run: bash scripts/check-generated-artifacts.sh

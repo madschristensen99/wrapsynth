@@ -195,12 +195,14 @@ export const STATIC_LIQUIDATION_BPS = 8_000n;
 /// plus deployed co-LP backing. Static mode uses fixed face haircut because the
 /// oracle-disabled deployment has no sanctioned market price input; oracle-active
 /// mode uses the conservative TWAP reconstruction.
-export function kickBacking(pool, vault, now) {
+export function kickBacking(pool, vault, now, oracleActive) {
   const free = toBig(vault.collateralAmount) - toBig(vault.lockedCollateral);
   const burnLock = toBig(vault.burnLockedCollateral) < toBig(vault.lockedCollateral)
     ? toBig(vault.burnLockedCollateral)
     : toBig(vault.lockedCollateral);
-  const deployed = toBig(pool.oracleEnabled)
+  // L2 mirror: key valuation on the fully evaluated risk engine being ACTIVE,
+  // not merely governance-enabled. Enabled-but-floor-inactive uses static face.
+  const deployed = oracleActive
     ? deployedBackingTwap(pool, vault, now)
     : toBig(vault.deployedCollateral) * DEPLOYED_COLP_COLLATERAL_HAIRCUT_BPS / BPS_DENOMINATOR;
   return free + burnLock + deployed;

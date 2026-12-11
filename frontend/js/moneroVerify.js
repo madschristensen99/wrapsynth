@@ -182,11 +182,20 @@ export async function verifyTxPaysAddress(daemonUrl, txid, address, viewKeyLeHex
         if (tip) confirmations = Math.max(0, tip - tx.block_height);
     }
 
+    // A non-zero unlock_time makes the output consensus-unspendable until the
+    // requested height/time. It is not a valid burn payout even if the output
+    // decodes to the shared address; auto-confirming it would release the LP's
+    // collateral lock while the holder cannot spend the XMR (M2).
+    const unlockTime = Number(txJson.unlock_time || tx.unlock_time || 0);
+    if (unlockTime !== 0) {
+        return { found: false, timeLocked: true, unlockTime, confirmations, blockHeight: tx.block_height, inPool };
+    }
+
     const match = matchTxOutputs(txJson, viewKeyScalar, spendPubPoint, G, edlib);
     if (match) {
-        return { found: true, amount: match.amount, confirmations, blockHeight: tx.block_height, inPool, outputIndex: match.outputIndex };
+        return { found: true, timeLocked: false, unlockTime: 0, amount: match.amount, confirmations, blockHeight: tx.block_height, inPool, outputIndex: match.outputIndex };
     }
-    return { found: false, confirmations, blockHeight: tx.block_height, inPool };
+    return { found: false, timeLocked: false, unlockTime: 0, confirmations, blockHeight: tx.block_height, inPool };
 }
 
 /**
@@ -247,6 +256,8 @@ export async function verifyTxPaysAddressQuorum(daemonUrls, txid, address, viewK
         const amount = amounts.length ? amounts.reduce((min, a) => a < min ? a : min, amounts[0]) : null;
         return {
             found: true,
+            timeLocked: false,
+            unlockTime: 0,
             amount,
             confirmations: confirmations === Number.POSITIVE_INFINITY ? 0 : confirmations,
             blockHeight: best[0].blockHeight,
@@ -259,8 +270,11 @@ export async function verifyTxPaysAddressQuorum(daemonUrls, txid, address, viewK
         };
     }
 
+    const locked = settled.find(r => r.reachable && r.timeLocked);
     return {
         found: false,
+        timeLocked: !!locked,
+        unlockTime: locked ? locked.unlockTime : 0,
         amount: null,
         confirmations: 0,
         blockHeight: null,
@@ -290,6 +304,7 @@ export async function scanBlocksForPayment(daemonUrl, fromHeight, toHeight, addr
     const spendPubPoint = edlib.ExtendedPoint.fromHex(spendPub);
     const viewKeyScalar = scReduce(hexToBytes(viewKeyLeHex));
     const found = [];
+    const lockedFound = [];
 
     const from = Math.max(0, fromHeight);
     const to = Math.max(from, toHeight);
@@ -371,9 +386,13 @@ export async function scanBlocksForPayment(daemonUrl, fromHeight, toHeight, addr
             try { txJson = JSON.parse(t.as_json); } catch { continue; }
             const match = matchTxOutputs(txJson, viewKeyScalar, spendPubPoint, G, edlib);
             if (match) {
-                found.push({ txid: txJobs[b * 50 + j].txid, height: txJobs[b * 50 + j].height, amount: match.amount, outputIndex: match.outputIndex });
+                const unlockTime = Number(txJson.unlock_time || t.unlock_time || 0);
+                const rec = { txid: txJobs[b * 50 + j].txid, height: txJobs[b * 50 + j].height, amount: match.amount, outputIndex: match.outputIndex, timeLocked: unlockTime !== 0, unlockTime };
+                // Keep an otherwise-valid locked candidate only as diagnostic
+                // fallback. It must never hide or outrank a spendable payout.
+                if (unlockTime !== 0) lockedFound.push(rec); else found.push(rec);
             }
         }
     }
-    return found;
+    return found.length ? found : lockedFound;
 }

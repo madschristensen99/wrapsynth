@@ -19,6 +19,7 @@ const CU = (u) => ComputeBudgetProgram.setComputeUnitLimit({ units: u });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const MINT_FEE_BPS = 100n;
 const BURN_REWARD_BPS = 50n;
+const VAULT_COLLATERAL_LAMPORTS = process.env.E2E_VAULT_COLLATERAL_LAMPORTS || '6000000000';
 
 const c = WrapSynthClient.fromDevnet(process.env.LP_KEYPAIR || (process.env.HOME + '/.config/solana/id.json'));
 const lp = c.payer;
@@ -79,14 +80,14 @@ if (!(await c.conn.getAccountInfo(vaultPda))) {
   await rpcIx(c.program.methods.setVaultMarketMetrics(Number(MINT_FEE_BPS), Number(BURN_REWARD_BPS)).accounts({
     lp: lp.publicKey, vault: vaultPda,
   }), []);
-  await depositSolCollateral(new BN('6000000000'));
-  console.log('[vault] configured + 6 SOL deposited');
+  await depositSolCollateral(new BN(VAULT_COLLATERAL_LAMPORTS));
+  console.log(`[vault] configured + ${Number(VAULT_COLLATERAL_LAMPORTS) / 1e9} SOL deposited`);
 } else {
   const v = await c.fetchRetry(() => c.program.account.vault.fetch(vaultPda));
   console.log('[vault] exists — collateral:', v.collateralAmount.toString(), 'debt:', v.normalizedDebt.toString());
   if (v.collateralAmount.toString() === '0') {
-    await depositSolCollateral(new BN('6000000000'));
-    console.log('[vault] deposited 6 SOL');
+    await depositSolCollateral(new BN(VAULT_COLLATERAL_LAMPORTS));
+    console.log(`[vault] deposited ${Number(VAULT_COLLATERAL_LAMPORTS) / 1e9} SOL`);
   }
 }
 

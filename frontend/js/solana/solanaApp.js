@@ -2270,10 +2270,15 @@ function burnSecretBytes(st) {
     return Uint8Array.from(sec);
 }
 
-function setBurnScanStatus(text) {
+function setBurnScanStatus(text, danger = false) {
     const el = $('sol-burn-scan-status');
-    if (el) el.textContent = text;
-    setSolBurnLoading(text, 'Trustlessly scanning Monero with your burn view key. The on-chain receipt confirmation is submitted automatically after enough confirmations.');
+    if (el) {
+        el.textContent = text;
+        el.style.color = danger ? 'var(--error,#ff5f5f)' : 'var(--muted)';
+    }
+    setSolBurnLoading(text, danger
+        ? 'The detected Monero payout is time-locked and is not a valid payment. Do not confirm receipt.'
+        : 'Trustlessly scanning Monero with your burn view key. The on-chain receipt confirmation is submitted automatically after enough confirmations.');
 }
 
 function updateBurnManualButton(st, minConf = MONERO_CONFIG.confirmations || 10) {
@@ -2284,7 +2289,14 @@ function updateBurnManualButton(st, minConf = MONERO_CONFIG.confirmations || 10)
     const confs = Number(st?.paymentConfirmations || 0);
     const earlySafe = verified && !st?.paymentInPool && confs >= 2;
     btn.classList.toggle('ghost', !earlySafe);
-    if (earlySafe) {
+    btn.disabled = !!st?.timeLockedPayment && !verified;
+    if (st?.timeLockedPayment && !verified) {
+        btn.textContent = 'Time-locked payout detected — do not confirm';
+        if (note) {
+            note.style.color = 'var(--error,#ff5f5f)';
+            note.textContent = `SECURITY WARNING: payout ${st.timeLockedPayment.txid || ''} has a nonzero Monero unlock_time. It is not spendable and must not be confirmed. Wait for a valid unlocked payment or contact support.`;
+        }
+    } else if (earlySafe) {
         btn.textContent = `XMR verified — confirm receipt now (${confs}/${minConf} confirmations)`;
         if (note) {
             note.style.color = 'var(--teal)';
@@ -2388,15 +2400,34 @@ async function startBurnVerifier(idHex) {
                     continue;
                 }
                 const m = matches[0];
+                if (m.timeLocked) {
+                    st.timeLockedPayment = { txid: m.txid, height: m.height, unlockTime: m.unlockTime };
+                    updateSolBurnStorage(idHex, { scanCursor: st.scanCursor, timeLockedPayment: st.timeLockedPayment });
+                    setBurnScanStatus(`SECURITY WARNING: LP payment ${short(m.txid, 8)} is time-locked (unlock_time ${m.unlockTime}) — do not confirm`, true);
+                    log(`burn ${idHex.slice(0, 8)} rejected time-locked LP payment candidate: ${m.txid.slice(0, 12)}…`);
+                    await sleep(10000);
+                    continue;
+                }
+                st.timeLockedPayment = null;
                 st.moneroTxHash = m.txid;
                 st.moneroTxHeight = m.height;
-                updateSolBurnStorage(idHex, { moneroTxHash: m.txid, moneroTxHeight: m.height, scanCursor: st.scanCursor });
+                updateSolBurnStorage(idHex, { moneroTxHash: m.txid, moneroTxHeight: m.height, scanCursor: st.scanCursor, timeLockedPayment: null });
                 log(`burn ${idHex.slice(0, 8)} LP payment candidate found: ${m.txid.slice(0, 12)}… at height ${m.height}`);
             }
 
             const configuredNodes = MONERO_CONFIG.publicNodes?.[MONERO_CONFIG.networkType] || [];
             const nodes = [...new Set([daemonUrl, ...configuredNodes])].slice(0, 4);
             const res = await verifyMod.verifyTxPaysAddressQuorum(nodes, st.moneroTxHash, st.sharedAddress, viewKeyLe, 2);
+            if (res.timeLocked) {
+                st.timeLockedPayment = { txid: st.moneroTxHash, unlockTime: res.unlockTime };
+                st.paymentVerified = false;
+                st.paymentConfirmations = Number(res.confirmations || 0);
+                st.paymentInPool = !!res.inPool;
+                updateBurnManualButton(st, minConf);
+                setBurnScanStatus(`SECURITY WARNING: LP payment is time-locked (unlock_time ${res.unlockTime}) — do not confirm`, true);
+                await sleep(10000);
+                continue;
+            }
             const amountSufficient = res.amount != null && BigInt(res.amount.toString()) >= expectedAtomic;
             const amountXmr = res.amount != null ? (Number(res.amount) / 1e12).toFixed(8) : 'unknown';
             st.paymentVerified = !!(res.found && amountSufficient);

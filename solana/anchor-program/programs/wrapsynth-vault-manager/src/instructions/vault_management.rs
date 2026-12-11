@@ -8,7 +8,7 @@ use anchor_spl::token_interface::{Mint, TokenAccount};
 use crate::constants::*;
 use crate::errors::WrapSynthError;
 use crate::state::{Auction, GlobalState, KickPhase, PendingReturns, Vault, VaultAllowlistEntry};
-use crate::utils::market::coverage_threshold;
+use crate::utils::market::{coverage_threshold, coverage_threshold_with_risk};
 use crate::utils::math::{
     deployed_collateral_backing, free_collateral, get_actual_debt, required_collateral,
     kick_backing,
@@ -82,6 +82,7 @@ pub fn create_vault(ctx: Context<CreateVault>) -> Result<()> {
     vault.frozen = false;
     vault.reauction_used = false;
     vault.last_kick_resolved = 0;
+    vault.last_forced_exit_at = 0;
     vault.active = true;
     vault.bump = ctx.bumps.vault;
 
@@ -190,7 +191,7 @@ pub fn deposit_collateral(ctx: Context<DepositCollateral>, amount: u64) -> Resul
     if vault.kick_active {
         if let Some(auction) = ctx.accounts.auction.as_mut() {
             if auction.active && kick_phase(auction) == KickPhase::Grace {
-                let threshold = coverage_threshold(&mut ctx.accounts.market_pool, vault)?;
+                let (threshold, risk) = coverage_threshold_with_risk(&mut ctx.accounts.market_pool, vault)?;
                 // Cures are stricter than kicks: burn debt remains fully in
                 // obligations while its exact reserve is added back to backing,
                 // and the LP must restore coverage at the mint/coverage threshold.
@@ -198,7 +199,7 @@ pub fn deposit_collateral(ctx: Context<DepositCollateral>, amount: u64) -> Resul
                     vault.normalized_debt,
                     ctx.accounts.global_state.load()?.global_debt_index,
                 );
-                if kick_backing(&ctx.accounts.market_pool, vault)
+                if kick_backing(&ctx.accounts.market_pool, vault, risk.active)
                     >= required_collateral(obligations, threshold)
                 {
                     // M5: the refund accounts are mandatory — the LP cannot cure
@@ -326,13 +327,25 @@ pub fn cancel_kick_bond_to_lp<'info>(
     Ok(refunded)
 }
 
-/// Current kick phase from wall-clock.
+/// Current kick phase from wall-clock. Before open_auction, the post-grace
+/// keeper-work period is non-biddable OpenDelay but consumes no auction time:
+/// the protective open delay and price curve start only when the auction is
+/// actually opened (L3).
 pub fn kick_phase(auction: &Auction) -> KickPhase {
     let now = Clock::get().map(|c| c.unix_timestamp).unwrap_or(0);
     if now < auction.kick_time + KICK_GRACE_SECONDS {
         return KickPhase::Grace;
     }
-    if now < auction.kick_time + KICK_GRACE_SECONDS + AUCTION_OPEN_DELAY_SECONDS {
+    if !auction.auction_opened || auction.open_time == 0 {
+        // Liveness fallback: an auction that never opens can still resolve after
+        // the original worst-case kick timeline. A successful open resets
+        // auction_end and starts the full bidder clock from open_time.
+        if auction.auction_end != 0 && now >= auction.auction_end {
+            return KickPhase::Ended;
+        }
+        return KickPhase::OpenDelay;
+    }
+    if now < auction.open_time + AUCTION_OPEN_DELAY_SECONDS {
         return KickPhase::OpenDelay;
     }
     if now < auction.auction_end {
@@ -486,12 +499,12 @@ pub fn repay_debt(ctx: Context<RepayDebt>, wsxmr_amount: u64) -> Result<()> {
     // covered. Full repayment trivially satisfies this; partial GRACE repayment
     // can still cancel if enough collateral backing remains.
     if had_active_kick {
-        let threshold = coverage_threshold(&mut ctx.accounts.market_pool, vault)?;
+        let (threshold, risk) = coverage_threshold_with_risk(&mut ctx.accounts.market_pool, vault)?;
         let post_debt = get_actual_debt(vault.normalized_debt, global_debt_index);
         // Match deposit-cure accounting: full debt is the obligation and only
         // the exact in-flight burn reserve is added back to backing.
         let obligations = post_debt;
-        if kick_backing(&ctx.accounts.market_pool, vault)
+        if kick_backing(&ctx.accounts.market_pool, vault, risk.active)
             >= required_collateral(obligations, threshold)
         {
             // M5: the refund accounts are mandatory — the LP cannot cure

@@ -73,6 +73,10 @@ pub struct Vault {
     pub reauction_used: bool,
     /// Timestamp of the last kick resolution — enforces KICK_COOLDOWN_SECONDS
     pub last_kick_resolved: i64,
+    /// Timestamp of the latest holder force-settle/slash. While recent and the
+    /// idle redemption buffer is below floor, anyone may recall this vault's
+    /// co-LP collateral back to idle escrow (H1 holder-exit forcing function).
+    pub last_forced_exit_at: i64,
     pub active: bool,
     pub bump: u8,
 }

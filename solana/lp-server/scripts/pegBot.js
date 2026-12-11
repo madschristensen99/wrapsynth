@@ -18,8 +18,9 @@
 //   PEG_MAX_TRADE_PCT                default 25 (% of relevant wallet balance)
 //   PEG_SLIPPAGE_BPS                 default 25
 //   PEG_MIN_SOL                      default 0.01
-//   PEG_REFERENCE_XMR_USD            optional fixed reference for tests/devnet
-//   PEG_COLLATERAL_USD               optional fixed collateral USD price (auto-fetched for WSOL, 1 for stablecoins)
+//   PEG_REFERENCE_XMR_USD            optional fixed reference for tests/devnet (must pair with collateral env)
+//   PEG_COLLATERAL_USD               optional fixed collateral USD price for tests/devnet
+//   REFERENCE_MAX_DIVERGENCE_BPS     max independent-source divergence, default 200 (2%)
 //   PEG_DRY_RUN                      default 1; set 0 to send swaps
 
 import {
@@ -31,7 +32,7 @@ import {
 import { ComputeBudgetProgram } from '@solana/web3.js';
 import BN from 'bn.js';
 import { WrapSynthClient, wsol } from '../../client/client.js';
-import { referenceXmrUsd, referenceSolUsd } from '../../client/referencePrice.js';
+import { referenceXmrSol, referenceXmrUsd } from '../../client/referencePrice.js';
 
 const INTERVAL_MS = Number(process.env.PEG_INTERVAL_MS || 15_000);
 const DRIFT_BPS = BigInt(process.env.PEG_DRIFT_BPS || 30);
@@ -43,6 +44,9 @@ const HEARTBEAT_TICKS = 8;
 const WSXMR_UNIT = 100_000_000n;
 const BPS = 10_000n;
 
+if (!DRY_RUN && !process.env.PEG_BOT_KEYPAIR) {
+  throw new Error('PEG_BOT_KEYPAIR is required for live operation — do not reuse the LP key for peg keeping');
+}
 const keypairPath = process.env.PEG_BOT_KEYPAIR
   || process.env.LP_KEYPAIR
   || `${process.env.HOME}/.config/solana/id.json`;
@@ -99,11 +103,6 @@ export function inputTowardTarget(collateralIn, maxIn, collateralReserve, wsxmrR
   return lo;
 }
 
-async function referenceCollateralUsd() {
-  if (!c.isNativeWsol) return { price: 1, src: 'fixed-1' };
-  return referenceSolUsd();
-}
-
 async function tokenBalance(ata, tokenProgram) {
   try {
     return BigInt((await getAccount(c.conn, ata, undefined, tokenProgram)).amount.toString());
@@ -119,10 +118,25 @@ async function tick() {
   busy = true;
   ticks++;
   try {
-    const ref = await referenceXmrUsd();
-    if (!ref || !(ref.price > 0)) {
-      console.log('[peg-sol] no XMR reference price — skipping');
-      return;
+    let ref;
+    let collRef;
+    if (c.isNativeWsol) {
+      // For WSOL collateral the keeper needs only the cross-validated XMR/SOL
+      // ratio. Never act on a single first-answering source (M3).
+      const ratioRef = await referenceXmrSol();
+      if (!ratioRef || !(ratioRef.ratio > 0)) {
+        console.log('[peg-sol] no cross-checked XMR/SOL reference — skipping');
+        return;
+      }
+      ref = { price: ratioRef.xmrUsd, src: ratioRef.src, ratio: ratioRef.ratio };
+      collRef = { price: ratioRef.solUsd, src: ratioRef.src };
+    } else {
+      ref = await referenceXmrUsd();
+      if (!ref || !(ref.price > 0)) {
+        console.log('[peg-sol] no cross-checked XMR reference — skipping');
+        return;
+      }
+      collRef = { price: 1, src: 'fixed-1' };
     }
     const pool = await c.fetchRetry(() => c.program.account.marketPool.fetch(c.marketPool));
     const collateralReserve = BigInt(pool.collateralReserve.toString());
@@ -132,11 +146,6 @@ async function tick() {
       return;
     }
 
-    const collRef = await referenceCollateralUsd();
-    if (!collRef || !(collRef.price > 0)) {
-      console.log('[peg-sol] no collateral reference price — skipping');
-      return;
-    }
     const collateralScale = 10 ** c.collateralDecimals;
     const target = BigInt(Math.round((ref.price / collRef.price) * collateralScale));
     const spot = spotPrice(collateralReserve, wsxmrReserve);

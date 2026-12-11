@@ -37,8 +37,13 @@ pub struct Auction {
     pub bond: u64,
     /// Kick timestamp
     pub kick_time: i64,
-    /// kick_time + GRACE + OPEN_DELAY + DURATION — no-bid resolution point
+    /// open_time + OPEN_DELAY + DURATION — no-bid resolution point. Zero until
+    /// the auction is actually opened; the price clock must not consume auction
+    /// time while keepers are still unwinding positions/resolving burns.
     pub auction_end: i64,
+    /// Timestamp when open_auction transitioned the kick. The Dutch price curve
+    /// and open delay start here, not at the original kick timestamp.
+    pub open_time: i64,
     /// Free collateral snapshotted at open_auction (collateral base units)
     pub offered_collateral: u64,
     /// True once open_auction() ran the grace→auction transition
@@ -60,6 +65,6 @@ pub enum KickPhase {
 }
 
 impl Auction {
-    /// 8 disc + 32*2 + 8*4 + 1*4 = 110 → pad to 128
+    /// 8 disc + 32*2 + 8*5 + 1*4 = 118 → pad to 128
     pub const LEN: usize = 128;
 }

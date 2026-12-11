@@ -74,7 +74,7 @@ pub const STATIC_LIQUIDATION_BPS: u64 = 8_000;
 /// Permissionless expiry window for abandoned burn proposals. After this window
 /// the unclaimed wsXMR restoration is closed and the corresponding vault debt is
 /// extinguished, bounding the declined-proposal griefing vector.
-pub const ABANDONED_CLAIM_WINDOW: i64 = 30 * 86_400;
+pub const ABANDONED_CLAIM_WINDOW: i64 = 7 * 86_400;
 
 // Timeouts (seconds)
 #[cfg(feature = "test-lifecycle")]
@@ -199,6 +199,20 @@ pub const BOOTSTRAP_CAP_PROPOSAL_TTL_SECONDS: i64 = 86_400;
 pub const SECURITY_FLAG_TIMELOCK_SECONDS: i64 = 5;
 #[cfg(not(feature = "test-lifecycle"))]
 pub const SECURITY_FLAG_TIMELOCK_SECONDS: i64 = 86_400;
+
+/// Activation window for a scheduled security-flag weakening. Like bootstrap
+/// cap increases, stale oracle-enable/allowlist-disable proposals must be
+/// re-proposed from current conditions rather than applied months later.
+#[cfg(feature = "test-lifecycle")]
+pub const SECURITY_FLAG_PROPOSAL_TTL_SECONDS: i64 = 60;
+#[cfg(not(feature = "test-lifecycle"))]
+pub const SECURITY_FLAG_PROPOSAL_TTL_SECONDS: i64 = 86_400;
+
+/// How long a force-settled or slashed burn leaves a vault eligible for
+/// permissionless co-LP recall while its idle redemption buffer is below floor.
+/// The recall pays no value to the caller; it only returns the vault-owned leg
+/// to the vault escrow so holder exits can continue when the LP is offline.
+pub const PERMISSIONLESS_COLP_RECALL_WINDOW_SECONDS: i64 = 86_400;
 
 // PDA seeds
 pub const GLOBAL_STATE_SEED: &[u8] = b"global_state";
