@@ -172,7 +172,7 @@ export class Cranks {
         // LP crank performs that finalizer so debt cannot become permanently
         // unburnable merely because nobody else notices the expiry.
         const abandoned = !!req.abandoned;
-        const ABANDONED_CLAIM_WINDOW = 7 * 86400;
+        const ABANDONED_CLAIM_WINDOW = 30 * 86400;
         if (abandoned && now >= deadline + ABANDONED_CLAIM_WINDOW) {
           try {
             await this.client.rpcIx(
@@ -231,6 +231,7 @@ export class Cranks {
                 caller: this.client.payer.publicKey,
                 vault: this.vault,
                 coLpRequest: pubkey,
+                globalState: this.client.globalState,
                 marketPool: this.client.marketPool,
                 wsxmrMint: this.client.wsxmrMint,
                 userWsxmrAta: this.wsxmrAta(req.user),

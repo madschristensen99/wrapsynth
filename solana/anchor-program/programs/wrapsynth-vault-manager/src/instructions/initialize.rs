@@ -76,7 +76,6 @@ pub fn handler(ctx: Context<Initialize>) -> Result<()> {
     global.collateral_mint = ctx.accounts.collateral_mint.key();
     global.pending_authority = Pubkey::default();
     global.market_pool = Pubkey::default();
-    global.pauser = Pubkey::default();
     global.global_total_debt = 0;
     global.global_debt_index = INITIAL_DEBT_INDEX;
     global.global_pending_collateral = 0;
@@ -86,13 +85,12 @@ pub fn handler(ctx: Context<Initialize>) -> Result<()> {
     global.request_nonce = 0;
     global.vault_count = 0;
     global.bump = ctx.bumps.global_state;
-    global.mint_paused = 0;
     // Capped-beta default: nobody can create a vault until the authority
     // explicitly allowlists that LP. This prevents Sybil vaults from bypassing
     // per-vault caps or manufacturing oracle activation credit.
     global.vault_allowlist_enabled = 1;
     global.allowlist_disable_after = 0;
-    global._reserved = [0u8; 5];
+    global._reserved = [0u8; 6];
 
     // Manual Token-2022 mint allocation/initialization. Anchor 0.30/0.31's
     // InterfaceAccount<Mint> init path double-invokes InitializeMint2 on Token-2022.
@@ -217,35 +215,6 @@ pub fn accept_authority(ctx: Context<AcceptAuthority>) -> Result<()> {
     global.authority = ctx.accounts.new_authority.key();
     global.pending_authority = Pubkey::default();
     msg!("Protocol authority transferred: {} -> {}", prev, global.authority);
-    Ok(())
-}
-
-/// Configure the emergency pause role. The zero address disables the role.
-pub fn set_pauser(ctx: Context<UpdateGlobalAuthority>, pauser: Pubkey) -> Result<()> {
-    let global = &mut ctx.accounts.global_state.load_mut()?;
-    require!(
-        ctx.accounts.authority.key() == global.authority,
-        WrapSynthError::OnlyDeployer
-    );
-    global.pauser = pauser;
-    msg!("Protocol pauser set to {}", pauser);
-    Ok(())
-}
-
-/// Emergency kill-switch for new mint initiation. Burns, reveals, finalizations,
-/// co-LP unwinds, collateral withdrawals, and liquidations remain live so users can exit.
-/// The dedicated pauser role can only pause; unpausing requires the authority.
-pub fn set_mint_paused(ctx: Context<UpdateGlobalAuthority>, paused: bool) -> Result<()> {
-    let global = &mut ctx.accounts.global_state.load_mut()?;
-    let signer = ctx.accounts.authority.key();
-    let is_authority = signer == global.authority;
-    let is_pauser = global.pauser != Pubkey::default() && signer == global.pauser;
-    require!(
-        is_authority || (is_pauser && paused),
-        WrapSynthError::OnlyDeployer
-    );
-    global.mint_paused = u8::from(paused);
-    msg!("Protocol mint_paused set to {}", paused);
     Ok(())
 }
 

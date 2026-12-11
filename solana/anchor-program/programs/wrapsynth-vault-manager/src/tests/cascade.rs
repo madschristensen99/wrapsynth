@@ -59,7 +59,6 @@ fn make_global() -> GlobalState {
         collateral_mint: Default::default(),
         pending_authority: Default::default(),
         market_pool: Default::default(),
-        pauser: Default::default(),
         global_total_debt: 0,
         global_debt_index: INITIAL_DEBT_INDEX,
         global_pending_collateral: 0,
@@ -69,10 +68,9 @@ fn make_global() -> GlobalState {
         request_nonce: 0,
         vault_count: 0,
         bump: 0,
-        mint_paused: 0,
         vault_allowlist_enabled: 1,
         allowlist_disable_after: 0,
-        _reserved: [0u8; 5],
+        _reserved: [0u8; 6],
     }
 }
 
@@ -442,6 +440,7 @@ fn par_math_roundtrip() {
     assert_eq!(required_lamports(WSXMR_DECIMALS, t), t as u64);
 }
 
+
 #[test]
 fn cascade_bid_math_commutative() {
     // 5 vaults at varying coverage vs their declared threshold. Coverage is
@@ -572,7 +571,7 @@ fn burn_request_nonce_invalidation() {
         threshold_at_request: 1_500_000_000,
         secret_hash: [0u8; 32],
         lp_public_spend_key: [0u8; 32],
-        lp_public_view_key: [0u8; 32],
+        reserved_lp_public_view_key: [0u8; 32],
         revealed_secret: [0u8; 32],
         user_secret: [0u8; 32],
         auction_slash_claim: 0,

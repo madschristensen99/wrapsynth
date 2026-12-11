@@ -233,8 +233,8 @@ export class BurnPipeline {
         await this.assertPayoutBudget(id);
         await this.client.rpcIx(
           this.client.program.methods.proposeHash(
-            Array.from(commitment), Array.from(lpPub), Array.from(lpPub)
-          ).accounts({ lp: lp.publicKey, vault: this.vault, burnRequest: pda }),
+            Array.from(commitment), Array.from(lpPub)
+          ).accounts({ lp: lp.publicKey, vault: this.vault, burnRequest: pda, globalState: this.client.globalState }),
           []
         );
         proposalSubmitted = true;
@@ -602,6 +602,7 @@ export class BurnPipeline {
         .accounts({
           caller: this.client.payer.publicKey,
           burnRequest: pda,
+          globalState: this.client.globalState,
         }),
       []
     );

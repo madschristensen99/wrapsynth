@@ -198,7 +198,7 @@ for (let i = 0; i < 240; i++) {
     if (!seen) console.log('WARN: scan inconclusive — confirming anyway (rehearsal)');
     console.log('confirming monero lock…');
     await c.rpcIx(c.program.methods.confirmMoneroLock().accounts({
-      user: user.publicKey, burnRequest: burnPda,
+      user: user.publicKey, burnRequest: burnPda, globalState: c.globalState,
     }), []);
     break;
   }

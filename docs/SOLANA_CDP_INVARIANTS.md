@@ -1,12 +1,6 @@
 # Solana CDP invariant spec + adversarial self-review (first pass)
 
-Program reviewed: `DtHeijz8eBf3WfqmRHSTaZ9cMwqwfrzWJpycERnWRHHE`. **This is superseded historical review evidence**: the current devnet deployment is `DanLmaHtXQrhYPS9bCqiTxXbyPcPuTfQK3aDGFmGXt7d`, and post-review layout/hash changes require a fresh freeze+soak before mainnet. The current
-R2/R3-hardened source-build binary hash is sha256
-`6faf16eb0b5d7aba3b1958fd89f84e45d0322a76616de5fa3549556bf5104b8a`; it was
-deployed to devnet in upgrade transaction
-`2bTfNBfgDVCqoLLGKmxdts7DoMJwFLNcKn4HLVFyKZmNjcRwazDXNVbhZZN7ka5SraNA5QZxFA75PnV8Z5qZSpxA`.
-Treat any hash here as a dated review artifact: rebuild and re-record before
-relying on this review for a later deployment.
+Program reviewed: `DtHeijz8eBf3WfqmRHSTaZ9cMwqwfrzWJpycERnWRHHE`. **This is superseded historical review evidence** and does not cover the current source tree. The currently deployed devnet program is `2vCLnjBEyb95nDLQLrRpy5Sx2MbyzxZepMoDf5mkefCP`, but the December mainnet-readiness remediation in this tree changes the instruction surface again and has not been deployed. The old R2/R3-hardened source-build binary hash was sha256 `6faf16eb0b5d7aba3b1958fd89f84e45d0322a76616de5fa3549556bf5104b8a` (devnet upgrade transaction `2bTfNBfgDVCqoLLGKmxdts7DoMJwFLNcKn4HLVFyKZmNjcRwazDXNVbhZZN7ka5SraNA5QZxFA75PnV8Z5qZSpxA`). Treat every hash here as a dated review artifact: rebuild, redeploy, re-review, and re-record before relying on this document for any later deployment.
 Scope: `solana/anchor-program/programs/wrapsynth-vault-manager/src` (8,386 lines
 at review time).
 Purpose: the exact properties the system must maintain, and the adversarial

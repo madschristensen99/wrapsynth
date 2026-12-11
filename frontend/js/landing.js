@@ -232,7 +232,7 @@ async function readChainStats(key, client, hub, wsXMR, parseAbi, formatUnits) {
 // read through the same bundled client the app workspace uses.
 async function readSolanaStats(key) {
     const out = { supply: 0, vaults: 0, tvlUsd: 0, debtUsd: 0, xmrUsd: state.xmrUsd || 0, collUsd: 0 };
-    const sdk = await import('./solana/sdk.js?v=10');
+    const sdk = await import('./solana/sdk.js?v=14');
     const { conn, cfg: scfg, program } = sdk;
     const LAMPORTS = sdk.web3.LAMPORTS_PER_SOL;
 
@@ -272,7 +272,7 @@ async function readSolanaStats(key) {
 // reserves; with a USD-denominated collateral token this is displayable as USD.
 async function readSolanaPoolPair(key) {
     try {
-        const sdk = await import('./solana/sdk.js?v=10');
+        const sdk = await import('./solana/sdk.js?v=14');
         const pool = await sdk.program.account.marketPool.fetch(sdk.cfg.marketPool);
         const collateral = Number(pool.collateralReserve.toString()) / 1e6;
         const wsxmr = Number(pool.wsxmrReserve.toString()) / 1e8;

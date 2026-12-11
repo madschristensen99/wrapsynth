@@ -1530,6 +1530,8 @@ pub struct CancelCoLPRequest<'info> {
     pub vault: Box<Account<'info, Vault>>,
     #[account(mut, seeds = [CO_LP_REQUEST_SEED, co_lp_request.user.as_ref(), co_lp_request.request_id.as_ref()], bump = co_lp_request.bump, constraint = co_lp_request.vault == vault.key() @ WrapSynthError::InvalidCoLPRequest)]
     pub co_lp_request: Box<Account<'info, CoLPRequest>>,
+    #[account(seeds = [GLOBAL_STATE_SEED], bump)]
+    pub global_state: AccountLoader<'info, GlobalState>,
     #[account(seeds = [MARKET_POOL_SEED], bump = market_pool.bump)]
     pub market_pool: Box<Account<'info, MarketPool>>,
     #[account(constraint = wsxmr_mint.key() == market_pool.wsxmr_mint @ WrapSynthError::InvalidMarketPool)]

@@ -152,7 +152,6 @@ async function tick() {
   if (openBurns.some((r) => r.expired)) alerts.push('expired_open_burn_requests');
   if (openCoLp.some((r) => r.expired)) alerts.push('expired_open_colp_requests');
   if (vaults.some((v) => v.kickActive || v.frozen)) alerts.push('vault_kick_or_freeze_active');
-  if (globalState && Number(globalState.mintPaused) !== 0) alerts.push('mint_paused');
   if (errors.length) alerts.push('rpc_or_scan_errors');
 
   const row = {
@@ -162,7 +161,6 @@ async function tick() {
     global: globalState && {
       totalDebt: bi(globalState.globalTotalDebt).toString(),
       nonce: bi(globalState.requestNonce).toString(),
-      mintPaused: Number(globalState.mintPaused),
       pendingSol: bi(globalState.globalPendingSol).toString(),
     },
     market: pool && {

@@ -122,8 +122,6 @@ pub enum WrapSynthError {
     BootstrapDebtCapExceeded,
     #[msg("Invalid wsXMR mint or token account")]
     InvalidWsxmrAccount,
-    #[msg("Minting is paused by protocol governance")]
-    MintPaused,
     #[msg("Vault creator is not allowlisted by protocol governance")]
     VaultNotAllowlisted,
     #[msg("Invalid or incomplete authority transfer")]

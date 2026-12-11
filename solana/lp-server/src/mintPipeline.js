@@ -144,14 +144,6 @@ export class MintPipeline {
       .some((k) => k.toBase58() === initiator);
   }
 
-  async mintPaused() {
-    const global = await this.client.fetchRetry(() =>
-      this.client.program.account.globalState.fetch(this.client.globalState)
-    );
-    return Number(global.mintPaused) !== 0;
-  }
-
-
   async mintCoverageGuard(req) {
     // Mirror the LP engagement policy, not the chain gate: measure the vault as
     // if this mint succeeds, at declared par terms, with the deployed co-LP leg
@@ -191,12 +183,6 @@ export class MintPipeline {
   // ── Stage 1: provide_lp_key ────────────────────────────────────────────
   async provideKeys(id, pda, req, meta) {
     const lp = this.client.payer;
-
-    if (await this.mintPaused().catch(() => false)) {
-      meta.autoProcessError = 'mint-paused';
-      this.log(`[mint ${id.slice(0, 8)}] not engaging — protocol mint pause is active`);
-      return;
-    }
 
     if (!(await this.minterAllowed(req).catch(() => false))) {
       meta.autoProcessError = 'minter-not-whitelisted';
@@ -389,12 +375,6 @@ export class MintPipeline {
         this.log(`[mint ${id.slice(0, 8)}] deposit scan failed: ${e.message} — will retry next tick`);
         return;
       }
-    }
-
-    if (await this.mintPaused().catch(() => false)) {
-      meta.autoProcessError = 'mint-paused';
-      this.log(`[mint ${id.slice(0, 8)}] deposit seen but protocol mint pause is active — not readying new debt`);
-      return;
     }
 
     // Deposit verified → set_mint_ready

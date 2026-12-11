@@ -330,19 +330,11 @@ async function main() {
     console.log("bootstrap debt caps already configured");
   }
 
-  // ── 5. Beta governance roles and vault creator allowlist ────────────────
-  // PAUSER is optional but strongly recommended: it can pause new mints without
-  // holding any unpause/cap/governance power. BETA_VAULT_LPS is a comma-separated
-  // list of LP pubkeys permitted to create the capped-beta vault set.
+  // ── 5. Beta vault creator allowlist ─────────────────────────────────────
+  // BETA_VAULT_LPS is a comma-separated list of LP pubkeys permitted to create
+  // the capped-beta vault set. There is intentionally no pause/kill-switch role:
+  // the protocol has no emergency-stop surface at all.
   const governanceTxs = {};
-  if (process.env.PAUSER) {
-    const pauser = new PublicKey(process.env.PAUSER);
-    const tx = await program.methods.setPauser(pauser)
-      .accounts({ authority: admin.publicKey, globalState })
-      .transaction();
-    governanceTxs.setPauser = await sendAndConfirm(tx, [admin]);
-    console.log("configured pauser:", pauser.toBase58(), governanceTxs.setPauser);
-  }
   governanceTxs.vaultAllowlist = {};
   for (const raw of (process.env.BETA_VAULT_LPS || "").split(",").map((x) => x.trim()).filter(Boolean)) {
     const lp = new PublicKey(raw);

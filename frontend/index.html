@@ -197,6 +197,63 @@
   .seq-tags{display:flex;gap:8px;flex-wrap:wrap}
   .seq-tag{font-family:'JetBrains Mono';font-size:11px;color:var(--muted);
     border:1px solid var(--line);border-radius:5px;padding:3px 8px;background:rgba(255,255,255,.03)}
+  .oracle-flow{width:100%;min-width:0}
+  .oracle-input-row{display:grid;grid-template-columns:1fr auto 1fr auto 1fr;gap:10px;align-items:stretch}
+  .oracle-card{min-width:0;background:rgba(255,255,255,.025);border:1px solid var(--line-2);
+    border-radius:12px;padding:15px 16px;text-align:left;display:flex;flex-direction:column;gap:7px}
+  .oracle-card.xmr{border-color:rgba(255,122,61,.35)}
+  .oracle-card.teal{border-color:rgba(62,252,224,.3)}
+  .oracle-card.amber{border-color:rgba(255,217,94,.35);background:rgba(255,217,94,.035)}
+  .oracle-card-head{display:flex;align-items:center;gap:9px}
+  .oracle-num{font-family:'JetBrains Mono';font-weight:600;font-size:11px;color:#0c0c14;
+    background:var(--teal);border-radius:6px;padding:2px 6px;flex:0 0 auto}
+  .oracle-card.xmr .oracle-num{background:var(--xmr)}
+  .oracle-card.amber .oracle-num{background:var(--amber)}
+  .oracle-title{font-family:'Plus Jakarta Sans';font-weight:700;font-size:14px;color:var(--fg);line-height:1.25}
+  .oracle-body{font-size:13px;color:#e8e8f4;line-height:1.45}
+  .oracle-note{font-size:12px;color:#b9b9cf;line-height:1.45}
+  .oracle-arrow{display:flex;align-items:center;justify-content:center;color:var(--teal);
+    font-size:22px;line-height:1;opacity:.75;padding:0 2px}
+  .oracle-split{height:30px;position:relative;margin-top:-1px}
+  .oracle-split::before{content:'';position:absolute;left:calc(83.333% - .5px);top:0;width:1px;height:14px;
+    background:rgba(62,252,224,.45)}
+  .oracle-split::after{content:'';position:absolute;left:16.666%;right:16.666%;top:14px;height:1px;
+    background:rgba(62,252,224,.45)}
+  .oracle-split i{position:absolute;top:14px;width:1px;height:16px;background:rgba(62,252,224,.45)}
+  .oracle-split i::after{content:'';position:absolute;left:-3px;bottom:0;border-left:3.5px solid transparent;
+    border-right:3.5px solid transparent;border-top:5px solid rgba(62,252,224,.55)}
+  .oracle-split i:nth-child(1){left:16.666%}
+  .oracle-split i:nth-child(2){left:50%}
+  .oracle-split i:nth-child(3){left:calc(83.333% - 1px)}
+  .oracle-branches{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+  .oracle-branch{min-width:0;align-self:start}
+  .oracle-branch-label{font-family:'JetBrains Mono';font-size:10.5px;color:var(--teal);
+    text-transform:uppercase;letter-spacing:.08em;margin-bottom:8px;text-align:center}
+  .oracle-branch-label.warn{color:var(--amber)}
+  .oracle-branch-stack{display:flex;flex-direction:column;gap:10px}
+  .oracle-down{align-self:center;font-family:'JetBrains Mono';font-size:11px;color:var(--muted);
+    border:1px solid var(--line-2);border-radius:999px;padding:4px 10px;background:rgba(255,255,255,.025)}
+  .oracle-principle{margin-top:16px;padding:13px 16px;border-radius:11px;text-align:center;
+    border:1px solid rgba(255,217,94,.3);background:rgba(255,217,94,.055);color:var(--muted);
+    font-size:13px;line-height:1.5}
+  .oracle-principle b{color:var(--amber);font-weight:600}
+  .seq-details{margin:0 0 14px;border:1px solid var(--line-2);border-radius:10px;
+    background:rgba(255,255,255,.018);padding:11px 14px}
+  .seq-details summary{cursor:pointer;color:var(--fg);font-family:'Plus Jakarta Sans';
+    font-weight:600;font-size:13px;outline:none}
+  .seq-details summary::marker{color:var(--teal)}
+  .seq-details p{color:var(--muted);font-size:13px;line-height:1.55;margin-top:10px}
+  .seq-details ul{color:var(--muted);font-size:13px;line-height:1.55;margin:8px 0 2px 18px}
+  .seq-details li+li{margin-top:5px}
+  @media(max-width:760px){
+    .oracle-input-row{grid-template-columns:1fr}
+    .oracle-arrow{min-height:22px;transform:rotate(90deg)}
+    .oracle-split{height:22px}
+    .oracle-split::after,.oracle-split i{display:none}
+    .oracle-split::before{left:calc(50% - .5px);height:22px}
+    .oracle-branches{grid-template-columns:1fr;gap:16px}
+    .oracle-branch-label{text-align:left}
+  }
 
   /* STEPS */
   .steps{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-top:44px}
@@ -1074,8 +1131,9 @@ function copyAddr(btn){
     },
     {
       flow:true,
-      desc:"Wrapsynth does not ask a trusted third-party oracle what XMR is worth. Each deployment watches its own wsXMR/collateral market. Trades and protocol-recognized full-range liquidity build time-weighted price and depth windows. Minting uses the highest window at 150% coverage, so pushing the pool price down cannot loosen backing requirements. Liquidation uses the lowest window at 120%, so a brief pump cannot condemn a healthy vault. If liquidity, continuity, or price coherence is insufficient, the engine degrades or fails closed and minting falls back to static floors and hard bootstrap caps. The oracle never sells collateral: it only gates new risk and objective liquidation challenges. Dutch auctions discover the actual execution price. Endogenous pricing removes trusted feed operators, but it does not make manipulation impossible — security still depends on sustained liquidity and open-market defense. Exact windows and activation parameters are deployment-specific: EVM deployments currently sample 2h/6h/24h V3 pool observations, while Solana uses configured windows in its program-owned market.",
-      tags:["No trusted feed operator","Multi-window market pricing","Max window gates mints","Min window gates liquidations","Fails closed when degraded","Auction execution only"]
+      desc:"WrapSynth does not use Chainlink, Pyth, or a trusted price operator. It watches the wsXMR/collateral market on each deployment. When that market has enough sustained liquidity, its time-averaged prices help decide minting requirements and liquidation challenges. If the evidence is weak, the protocol falls back to conservative static limits. The oracle never sells collateral: public auctions determine execution prices.",
+      more:'<details class="seq-details"><summary>Technical details: windows, activation, and attack resistance</summary><p>Exact windows and activation parameters are deployment-specific. EVM deployments currently sample 2h/6h/24h V3 pool observations; Solana uses configured windows in its program-owned market.</p><ul><li>Minting uses the highest active window at 150% coverage; liquidation uses the lowest active window at 120%.</li><li>Only protocol-recognized full-range liquidity receives oracle-security credit, after a conservative haircut for circular or attacker-controlled liquidity.</li><li>Activation requires sustained liquidity and depth, broad agreement across price windows, and enough manipulation cost relative to permitted system risk.</li><li>If liquidity disappears, history is incomplete, or windows diverge, the engine degrades or fails closed; minting falls back to static floors and bootstrap caps.</li><li>Endogenous pricing removes trusted feed operators, but manipulation is made costly, not impossible; security still depends on sustained liquidity and open-market defense.</li></ul></details>',
+      tags:["No trusted price operator","Market-priced risk gates","Auction-priced execution"]
     },
     {
       desc:"When the endogenous market engine is active, kick() is objectively gated: the vault must be below market-priced liquidation coverage. Before activation, a bonded permissionless challenge remains. The LP's grace cancel works only if depositing collateral or repaying debt restores effective coverage. After grace, in-flight burns settle and co-LP unwinds; the Dutch offer then ascends from 5% toward 100% of offered collateral. A bid() pays the vault's full wsXMR debt and receives the current X(t)% — the auction, never the TWAP, discovers the collateral execution price. In fallback mode a clearing X* at or below 80% classifies the kick as wrongful and pays the bond to the LP. If nobody bids, the vault freezes (never drains): one reauction can retry discovery, and backstopVault lets a healthy LP assume the debt + collateral as the manual escape.",
@@ -1114,40 +1172,39 @@ function copyAddr(btn){
     return lines;
   }
 
-  function flowBox(x,y,w,h,title,lines,color){
-    var c=color==='xmr'?'#ff7a3d':color==='amber'?'#ffd95e':'#3efce0';
-    var s='<rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+h+'" rx="10" fill="#161621" stroke="'+c+'" stroke-width="1.4" opacity="0.96"/>';
-    s+='<text x="'+(x+w/2)+'" y="'+(y+25)+'" text-anchor="middle" fill="'+c+'" font-family="Plus Jakarta Sans" font-weight="700" font-size="14">'+title+'</text>';
-    lines.forEach(function(line,i){
-      s+='<text x="'+(x+w/2)+'" y="'+(y+47+i*17)+'" text-anchor="middle" fill="#a8a8c0" font-family="Inter" font-size="11.5">'+line+'</text>';
-    });
-    return s;
-  }
-
-  function flowArrow(d){
-    return '<path d="'+d+'" fill="none" stroke="#3efce0" stroke-width="1.5" opacity="0.55" marker-end="url(#oracle-arrow)"/>';
-  }
-
   function renderOracleFlow(){
-    var s='<svg viewBox="0 0 980 560" xmlns="http://www.w3.org/2000/svg" style="font-family:Inter,sans-serif">';
-    s+='<defs><marker id="oracle-arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 z" fill="#3efce0" opacity="0.8"/></marker></defs>';
-    s+=flowBox(30,28,270,86,'Open market activity',['swaps + full-range','canonical liquidity'],'xmr');
-    s+=flowBox(355,28,270,86,'Time-weighted evidence',['short / medium / long','price + depth windows'],'teal');
-    s+=flowBox(680,28,270,104,'Confidence gates',['readable · deep · sustained','coherent price windows','manipulation-cost scaled'],'teal');
-    s+=flowArrow('M300 71 L355 71');
-    s+=flowArrow('M625 71 L680 71');
-    s+=flowBox(90,205,330,112,'Mint admission',['highest window × 150% coverage','stricter backing for new risk','pushing price down cannot loosen terms'],'xmr');
-    s+=flowBox(560,205,330,112,'Liquidation trigger',['lowest window × 120% coverage','slow to condemn healthy vaults','objective challenge, never direct seizure'],'xmr');
-    s+=flowArrow('M815 132 L815 162 L255 162 L255 205');
-    s+=flowArrow('M815 132 L815 162 L725 162 L725 205');
-    s+=flowBox(325,390,330,82,'Dutch auction',['discovers actual execution price','oracle never sets seizure price'],'teal');
-    s+=flowArrow('M255 317 L255 350 L490 350 L490 390');
-    s+=flowArrow('M725 317 L725 350 L490 350 L490 390');
-    s+='<rect x="30" y="496" width="920" height="48" rx="9" fill="rgba(255,217,94,0.045)" stroke="#ffd95e" stroke-width="1" stroke-dasharray="5 4" opacity="0.85"/>';
-    s+='<text x="490" y="516" text-anchor="middle" fill="#ffd95e" font-family="Inter" font-size="12">Degraded or insufficient evidence → bootstrap/static mode: hard caps, fixed floors, or paused market-priced minting</text>';
-    s+='<text x="490" y="535" text-anchor="middle" fill="#a8a8c0" font-family="Inter" font-size="11.5">Security depends on sustained liquidity and open-market defense — manipulation is made costly, not impossible</text>';
-    s+='</svg>';
-    return s;
+    function step(num,title,body,note,color){
+      return '<div class="oracle-card '+color+'">'
+        +'<div class="oracle-card-head"><span class="oracle-num">'+num+'</span><span class="oracle-title">'+title+'</span></div>'
+        +'<div class="oracle-body">'+body+'</div>'
+        +'<div class="oracle-note">'+note+'</div>'
+        +'</div>';
+    }
+    var arrow='<div class="oracle-arrow" aria-hidden="true">→</div>';
+    return '<div class="oracle-flow">'
+      +'<div class="oracle-input-row">'
+      +step('1','Pool activity','Trades and eligible full-range liquidity','The protocol watches its own wsXMR/collateral market.','xmr')
+      +arrow
+      +step('2','Market history','Price and liquidity across multiple time windows','Exact windows are deployment-specific.','teal')
+      +arrow
+      +step('3','Safety check','Is there enough reliable market evidence?','Deeper, persistent liquidity is harder to manipulate.','teal')
+      +'</div>'
+      +'<div class="oracle-split" aria-hidden="true"><i></i><i></i><i></i></div>'
+      +'<div class="oracle-branches">'
+      +'<div class="oracle-branch"><div class="oracle-branch-label">Strong evidence → minting</div><div class="oracle-branch-stack">'
+      +step('4A','Minting rule','Use the highest time-averaged price; new mints need at least 150% collateral backing.','Pushing the pool price down cannot make minting easier.','xmr')
+      +'</div></div>'
+      +'<div class="oracle-branch"><div class="oracle-branch-label">Strong evidence → vault health</div><div class="oracle-branch-stack">'
+      +step('4B','Liquidation check','Use the lowest time-averaged price; vaults below 120% collateral backing can be challenged.','A brief price spike cannot put a healthy vault up for liquidation.','xmr')
+      +'<div class="oracle-down">if the vault does not recover ↓</div>'
+      +step('5','Collateral auction','Bidders set the actual collateral sale price','The oracle only opens the challenge; it never prices the sale.','teal')
+      +'</div></div>'
+      +'<div class="oracle-branch"><div class="oracle-branch-label warn">Weak evidence → fallback</div><div class="oracle-branch-stack">'
+      +step('!','Fallback safety mode','Fixed floors and bootstrap caps','Use conservative fixed limits rather than an untrusted market price.','amber')
+      +'</div></div>'
+      +'</div>'
+      +'<div class="oracle-principle"><b>Gatekeeper, not seller.</b> The oracle can tighten minting rules or allow a liquidation challenge; it never sells collateral or sets the sale price.</div>'
+      +'</div>';
   }
 
   function renderSVG(d,di){
@@ -1229,6 +1286,7 @@ function copyAddr(btn){
     panel.innerHTML='<div class="seq-card">'
       +'<div class="seq-diagram">'+visual+'</div>'
       +'<div class="seq-desc">'+d.desc+'</div>'
+      +(d.more||'')
       +'<div class="seq-tags">'+d.tags.map(function(t){return '<span class="seq-tag">'+t+'</span>'}).join('')+'</div>'
       +'</div>';
     container.appendChild(panel);

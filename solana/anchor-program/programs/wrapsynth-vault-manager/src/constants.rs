@@ -74,7 +74,7 @@ pub const STATIC_LIQUIDATION_BPS: u64 = 8_000;
 /// Permissionless expiry window for abandoned burn proposals. After this window
 /// the unclaimed wsXMR restoration is closed and the corresponding vault debt is
 /// extinguished, bounding the declined-proposal griefing vector.
-pub const ABANDONED_CLAIM_WINDOW: i64 = 7 * 86_400;
+pub const ABANDONED_CLAIM_WINDOW: i64 = 30 * 86_400;
 
 // Timeouts (seconds)
 #[cfg(feature = "test-lifecycle")]

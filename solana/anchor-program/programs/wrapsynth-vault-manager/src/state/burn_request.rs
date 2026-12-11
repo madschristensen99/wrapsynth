@@ -49,8 +49,9 @@ pub struct BurnRequest {
     pub secret_hash: [u8; 32],
     /// LP's Ed25519 public spend key (x-coordinate) — set at propose_hash
     pub lp_public_spend_key: [u8; 32],
-    /// LP's Ed25519 public view key (x-coordinate) — set at propose_hash
-    pub lp_public_view_key: [u8; 32],
+    /// Reserved layout slot. Burn payout addresses use the user's view key;
+    /// the legacy LP public-view-key argument was meaningless and is not stored.
+    pub reserved_lp_public_view_key: [u8; 32],
     /// LP's revealed Ed25519 secret (set by reveal_burn_secret / finalize_burn)
     pub revealed_secret: [u8; 32],
     /// User's revealed Ed25519 spend secret. This is distinct from the LP secret:

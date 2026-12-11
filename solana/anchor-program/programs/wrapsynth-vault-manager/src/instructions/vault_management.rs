@@ -44,7 +44,6 @@ pub fn create_vault(ctx: Context<CreateVault>) -> Result<()> {
         );
     }
     let vault = &mut ctx.accounts.vault;
-    require!(!vault.active, WrapSynthError::VaultAlreadyExists);
     {
         let global = &mut ctx.accounts.global_state.load_mut()?;
         global.vault_count = global
@@ -688,16 +687,83 @@ pub fn deactivate_vault(ctx: Context<DeactivateVault>) -> Result<()> {
     let vault = &mut ctx.accounts.vault;
     require!(vault.active, WrapSynthError::VaultNotActive);
     require!(!vault.kick_active, WrapSynthError::KickActive);
-    require!(vault.normalized_debt == 0, WrapSynthError::InsufficientDebt);
+    require!(!vault.frozen, WrapSynthError::VaultFrozen);
     require!(
-        vault.collateral_amount == 0 && vault.deployed_collateral == 0,
+        vault.normalized_debt == 0 && vault.pending_debt == 0 && vault.pending_burn_debt == 0,
+        WrapSynthError::InsufficientDebt
+    );
+    require!(
+        vault.collateral_amount == 0
+            && vault.locked_collateral == 0
+            && vault.burn_locked_collateral == 0
+            && vault.deployed_collateral == 0
+            && vault.deployed_wsxmr == 0
+            && vault.co_lp_shares == 0,
         WrapSynthError::InsufficientCollateral
     );
     require!(
         vault.active_burn_count == 0,
         WrapSynthError::UnresolvedBurns
     );
+    require!(
+        vault.pending_mint_count == 0,
+        WrapSynthError::PendingMintLock
+    );
     vault.active = false;
+    Ok(())
+}
+
+/// Reactivate a previously deactivated vault. Vault accounts are permanent
+/// PDAs (their collateral escrow is permanent too), so deactivation must be a
+/// reversible operational state rather than a one-way loss of the LP key.
+pub fn reactivate_vault(ctx: Context<ReactivateVault>) -> Result<()> {
+    let allowlist_enabled = ctx.accounts.global_state.load()?.vault_allowlist_enabled != 0;
+    if allowlist_enabled {
+        let entry = ctx
+            .accounts
+            .vault_allowlist_entry
+            .as_ref()
+            .ok_or(WrapSynthError::VaultNotAllowlisted)?;
+        let (expected_entry, expected_bump) = Pubkey::find_program_address(
+            &[VAULT_ALLOWLIST_SEED, ctx.accounts.lp.key().as_ref()],
+            &crate::ID,
+        );
+        require!(
+            entry.key() == expected_entry
+                && entry.lp == ctx.accounts.lp.key()
+                && entry.bump == expected_bump
+                && entry.allowed,
+            WrapSynthError::VaultNotAllowlisted
+        );
+    }
+
+    let vault = &mut ctx.accounts.vault;
+    require!(!vault.active, WrapSynthError::VaultAlreadyExists);
+    require!(!vault.kick_active, WrapSynthError::KickActive);
+    require!(!vault.frozen, WrapSynthError::VaultFrozen);
+    require!(
+        vault.normalized_debt == 0 && vault.pending_debt == 0 && vault.pending_burn_debt == 0,
+        WrapSynthError::InsufficientDebt
+    );
+    require!(
+        vault.collateral_amount == 0
+            && vault.locked_collateral == 0
+            && vault.burn_locked_collateral == 0
+            && vault.deployed_collateral == 0
+            && vault.deployed_wsxmr == 0
+            && vault.co_lp_shares == 0,
+        WrapSynthError::InsufficientCollateral
+    );
+    require!(
+        vault.active_burn_count == 0,
+        WrapSynthError::UnresolvedBurns
+    );
+    require!(
+        vault.pending_mint_count == 0,
+        WrapSynthError::PendingMintLock
+    );
+    vault.active = true;
+    msg!("Vault reactivated for LP: {}", ctx.accounts.lp.key());
     Ok(())
 }
 
@@ -831,4 +897,17 @@ pub struct DeactivateVault<'info> {
     pub vault: Box<Account<'info, Vault>>,
     #[account(seeds = [GLOBAL_STATE_SEED], bump)]
     pub global_state: AccountLoader<'info, GlobalState>,
+}
+
+#[derive(Accounts)]
+pub struct ReactivateVault<'info> {
+    #[account(mut)]
+    pub lp: Signer<'info>,
+    #[account(mut, seeds = [VAULT_SEED, lp.key().as_ref()], bump = vault.bump, constraint = vault.lp_address == lp.key() @ WrapSynthError::Unauthorized)]
+    pub vault: Box<Account<'info, Vault>>,
+    #[account(seeds = [GLOBAL_STATE_SEED], bump)]
+    pub global_state: AccountLoader<'info, GlobalState>,
+    /// Governance allowlist entry for this LP. Pass null only when the global
+    /// allowlist is disabled; the handler performs full PDA/owner validation.
+    pub vault_allowlist_entry: Option<Box<Account<'info, VaultAllowlistEntry>>>,
 }

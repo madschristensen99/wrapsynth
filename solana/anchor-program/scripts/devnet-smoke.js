@@ -140,6 +140,7 @@ const colpRequestOf = (id, owner) => L.findPda([L.CO_LP_REQUEST_SEED, owner.toBu
 const send = L.sendAndConfirm;
 async function rpc(name, builder, signers, payer = admin) {
   const tx = await builder.transaction();
+  tx.instructions.unshift(CU());
   const sig = await send(tx, [payer, ...signers]);
   evidence.transactions[name] = sig;
   console.log(`[tx] ${name}: ${sig}`);
@@ -1152,17 +1153,16 @@ async function main() {
     program.methods
       .proposeHash(
         Array.from(lpBurn.commitment),
-        Array.from(lpBurn.pubKey),
         Array.from(lpBurn.pubKey)
       )
-      .accounts({ lp: lp.publicKey, vault, burnRequest: burnPda }),
+      .accounts({ lp: lp.publicKey, vault, burnRequest: burnPda, globalState }),
     [lp]
   );
   await rpc(
     "burn_confirm_lock",
     program.methods
       .confirmMoneroLock()
-      .accounts({ user: user.publicKey, burnRequest: burnPda }),
+      .accounts({ user: user.publicKey, burnRequest: burnPda, globalState }),
     [user]
   );
   await rpcCu(

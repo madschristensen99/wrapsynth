@@ -209,7 +209,7 @@ pub fn request_burn(
     burn_req.threshold_at_request = threshold;
     burn_req.secret_hash = [0u8; 32];
     burn_req.lp_public_spend_key = [0u8; 32];
-    burn_req.lp_public_view_key = [0u8; 32];
+    burn_req.reserved_lp_public_view_key = [0u8; 32];
     burn_req.revealed_secret = [0u8; 32];
     burn_req.user_secret = [0u8; 32];
     burn_req.auction_slash_claim = 0;
@@ -376,15 +376,10 @@ pub fn propose_hash(
     ctx: Context<ProposeHash>,
     secret_hash: [u8; 32],
     lp_public_spend_key: [u8; 32],
-    lp_public_view_key: [u8; 32],
 ) -> Result<()> {
     require!(secret_hash != [0u8; 32], WrapSynthError::InvalidSecret);
     require!(
         lp_public_spend_key != [0u8; 32],
-        WrapSynthError::InvalidCommitment
-    );
-    require!(
-        lp_public_view_key != [0u8; 32],
         WrapSynthError::InvalidCommitment
     );
     require!(
@@ -417,7 +412,10 @@ pub fn propose_hash(
 
     request.secret_hash = secret_hash;
     request.lp_public_spend_key = lp_public_spend_key;
-    request.lp_public_view_key = lp_public_view_key;
+    // Burn payout addresses intentionally use only the user's view key. The
+    // legacy lp-public-view-key storage slot stays zeroed/reserved rather than
+    // accepting a meaningless unchecked key.
+    request.reserved_lp_public_view_key = [0u8; 32];
     request.status = BurnStatus::Proposed;
     request.deadline = clock.unix_timestamp + BURN_COMMIT_TIMEOUT;
     emit_burn_lifecycle(request, BURN_EVENT_PROPOSED);
@@ -1160,7 +1158,41 @@ pub fn expire_abandoned_burn(ctx: Context<ExpireAbandonedBurn>) -> Result<()> {
     Ok(())
 }
 
+// ─── close_burn_request ─────────────────────────────────────────────────────
+
+/// Close a terminal burn request and refund its rent to the user. This is
+/// deliberately user-signed rather than permissionless: completed burn accounts
+/// contain the revealed LP secret used to construct the Monero claim keys, so
+/// the user must explicitly decide when that recovery evidence is no longer
+/// needed on-chain.
+pub fn close_burn_request(ctx: Context<CloseBurnRequest>) -> Result<()> {
+    let request = &ctx.accounts.burn_request;
+    let terminal = match request.status {
+        BurnStatus::Completed => true,
+        BurnStatus::Cancelled => !request.abandoned,
+        BurnStatus::Slashed => request.auction_slash_claim == 0,
+        _ => false,
+    };
+    require!(terminal, WrapSynthError::InvalidStatus);
+    msg!("Burn request closed: {:?}", request.request_id);
+    Ok(())
+}
+
 // ─── Accounts ────────────────────────────────────────────────────────────────
+
+#[derive(Accounts)]
+pub struct CloseBurnRequest<'info> {
+    #[account(mut)]
+    pub user: Signer<'info>,
+    #[account(
+        mut,
+        close = user,
+        seeds = [BURN_REQUEST_SEED, user.key().as_ref(), burn_request.request_id.as_ref()],
+        bump = burn_request.bump,
+        constraint = burn_request.user == user.key() @ WrapSynthError::Unauthorized,
+    )]
+    pub burn_request: Box<Account<'info, BurnRequest>>,
+}
 
 #[derive(Accounts)]
 #[instruction(wsxmr_amount: u64, claim_commitment: [u8; 32], user_public_key: [u8; 32], user_view_key: [u8; 32], request_id: [u8; 32], min_burn_reward_bps: u16)]
@@ -1300,6 +1332,9 @@ pub struct ProposeHash<'info> {
         constraint = burn_request.lp_vault == vault.key() @ WrapSynthError::Unauthorized,
     )]
     pub burn_request: Box<Account<'info, BurnRequest>>,
+
+    #[account(seeds = [GLOBAL_STATE_SEED], bump)]
+    pub global_state: AccountLoader<'info, GlobalState>,
 }
 
 #[derive(Accounts)]
@@ -1313,6 +1348,9 @@ pub struct ConfirmMoneroLock<'info> {
         constraint = burn_request.user == user.key() @ WrapSynthError::Unauthorized,
     )]
     pub burn_request: Box<Account<'info, BurnRequest>>,
+
+    #[account(seeds = [GLOBAL_STATE_SEED], bump)]
+    pub global_state: AccountLoader<'info, GlobalState>,
 }
 
 #[derive(Accounts)]
@@ -1327,6 +1365,9 @@ pub struct RevealBurnSecret<'info> {
         bump = burn_request.bump,
     )]
     pub burn_request: Box<Account<'info, BurnRequest>>,
+
+    #[account(seeds = [GLOBAL_STATE_SEED], bump)]
+    pub global_state: AccountLoader<'info, GlobalState>,
 }
 
 #[derive(Accounts)]

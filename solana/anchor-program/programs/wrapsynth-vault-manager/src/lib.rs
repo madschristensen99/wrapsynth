@@ -35,14 +35,6 @@ pub mod wrapsynth_vault_manager {
         initialize::accept_authority(ctx)
     }
 
-    pub fn set_pauser(ctx: Context<UpdateGlobalAuthority>, pauser: Pubkey) -> Result<()> {
-        initialize::set_pauser(ctx, pauser)
-    }
-
-    pub fn set_mint_paused(ctx: Context<UpdateGlobalAuthority>, paused: bool) -> Result<()> {
-        initialize::set_mint_paused(ctx, paused)
-    }
-
     pub fn set_vault_allowlist_enabled(
         ctx: Context<UpdateGlobalAuthority>,
         enabled: bool,
@@ -135,6 +127,10 @@ pub mod wrapsynth_vault_manager {
         vault_management::deactivate_vault(ctx)
     }
 
+    pub fn reactivate_vault(ctx: Context<ReactivateVault>) -> Result<()> {
+        vault_management::reactivate_vault(ctx)
+    }
+
     // ── Minting Flow ──────────────────────────────────────────────────────────
 
     pub fn initiate_mint(
@@ -204,6 +200,10 @@ pub mod wrapsynth_vault_manager {
         mint_flow::sweep_unclaimed_expired_mint(ctx)
     }
 
+    pub fn close_mint_request(ctx: Context<CloseMintRequest>) -> Result<()> {
+        mint_flow::close_mint_request(ctx)
+    }
+
     // ── Burning Flow (3-step handshake) ───────────────────────────────────────
 
     pub fn request_burn(
@@ -234,9 +234,8 @@ pub mod wrapsynth_vault_manager {
         ctx: Context<ProposeHash>,
         secret_hash: [u8; 32],
         lp_public_spend_key: [u8; 32],
-        lp_public_view_key: [u8; 32],
     ) -> Result<()> {
-        burn_flow::propose_hash(ctx, secret_hash, lp_public_spend_key, lp_public_view_key)
+        burn_flow::propose_hash(ctx, secret_hash, lp_public_spend_key)
     }
 
     pub fn confirm_monero_lock(ctx: Context<ConfirmMoneroLock>) -> Result<()> {
@@ -287,6 +286,10 @@ pub mod wrapsynth_vault_manager {
     /// unburnable debt in the system.
     pub fn expire_abandoned_burn(ctx: Context<ExpireAbandonedBurn>) -> Result<()> {
         burn_flow::expire_abandoned_burn(ctx)
+    }
+
+    pub fn close_burn_request(ctx: Context<CloseBurnRequest>) -> Result<()> {
+        burn_flow::close_burn_request(ctx)
     }
 
     // ── Auction Liquidation (permissionless kick → Dutch auction) ────────────

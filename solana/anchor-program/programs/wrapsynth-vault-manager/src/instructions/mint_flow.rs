@@ -55,10 +55,6 @@ pub fn initiate_mint(
         ctx.accounts.recipient.key() != Pubkey::default(),
         WrapSynthError::ZeroAddress
     );
-    require!(
-        ctx.accounts.global_state.load()?.mint_paused == 0,
-        WrapSynthError::MintPaused
-    );
 
     let vault = &mut ctx.accounts.vault;
     require!(vault.active, WrapSynthError::VaultNotActive);
@@ -224,10 +220,6 @@ pub fn provide_lp_key(
         WrapSynthError::InvalidStatus
     );
     require!(
-        ctx.accounts.global_state.load()?.mint_paused == 0,
-        WrapSynthError::MintPaused
-    );
-    require!(
         ctx.accounts.lp.key() == ctx.accounts.vault.lp_address,
         WrapSynthError::Unauthorized
     );
@@ -362,10 +354,6 @@ pub fn set_mint_ready(ctx: Context<SetMintReady>) -> Result<()> {
         WrapSynthError::InvalidStatus
     );
     require!(
-        ctx.accounts.global_state.load()?.mint_paused == 0,
-        WrapSynthError::MintPaused
-    );
-    require!(
         ctx.accounts.lp.key() == ctx.accounts.vault.lp_address,
         WrapSynthError::Unauthorized
     );
@@ -381,6 +369,10 @@ pub fn set_mint_ready(ctx: Context<SetMintReady>) -> Result<()> {
     );
 
     let vault = &mut ctx.accounts.vault;
+    // Like provide_lp_key, the LP must not move an interactive mint further
+    // into obligation while the vault is in dispute or frozen.
+    require!(!vault.kick_active, WrapSynthError::KickActive);
+    require!(!vault.frozen, WrapSynthError::VaultFrozen);
 
     // Snapshot the effective coverage threshold — market-priced when active,
     // otherwise the LP quote/static floor. This becomes the mint's par settlement rate.
@@ -1075,7 +1067,37 @@ pub fn sweep_unclaimed_expired_mint(ctx: Context<SweepUnclaimedExpiredMint>) -> 
     Ok(())
 }
 
+// ─── close_mint_request ─────────────────────────────────────────────────────
+
+/// Close a terminal mint request and refund its rent to the initiator. This is
+/// deliberately user-signed rather than permissionless: completed mint accounts
+/// can still be useful Monero recovery evidence until the user has exported or
+/// swept the deposit, so only the owner of the rent may choose to discard it.
+pub fn close_mint_request(ctx: Context<CloseMintRequest>) -> Result<()> {
+    let request = &ctx.accounts.mint_request;
+    require!(
+        request.status == MintStatus::Completed || request.status == MintStatus::Cancelled,
+        WrapSynthError::InvalidStatus
+    );
+    msg!("Mint request closed: {:?}", request.request_id);
+    Ok(())
+}
+
 // ─── Accounts ────────────────────────────────────────────────────────────────
+
+#[derive(Accounts)]
+pub struct CloseMintRequest<'info> {
+    #[account(mut)]
+    pub initiator: Signer<'info>,
+    #[account(
+        mut,
+        close = initiator,
+        seeds = [MINT_REQUEST_SEED, initiator.key().as_ref(), mint_request.request_id.as_ref()],
+        bump = mint_request.bump,
+        constraint = mint_request.initiator == initiator.key() @ WrapSynthError::Unauthorized,
+    )]
+    pub mint_request: Box<Account<'info, MintRequest>>,
+}
 
 #[derive(Accounts)]
 #[instruction(xmr_amount: u64, claim_commitment: [u8; 32], user_public_key: [u8; 32], request_id: [u8; 32], max_fee_bps: u16, max_griefing_deposit: u64)]

@@ -119,7 +119,9 @@ async function txrec(name, tx, signers, payer = admin) {
   return sig;
 }
 async function rpc(name, builder, signers, payer = admin) {
-  return txrec(name, await builder.transaction(), signers, payer);
+  const tx = await builder.transaction();
+  tx.instructions.unshift(CU());
+  return txrec(name, tx, signers, payer);
 }
 async function createAtas(owner) {
   const tx = new Transaction();

@@ -201,8 +201,14 @@ export async function sendAndConfirm(conn, tx, signers, opts = {}) {
  * Anchor builder → built tx → HTTP send/confirm. Payer must be included in
  * signers (it is the fee payer set by builder.transaction()).
  */
-export async function rpcIx(conn, builder, signers, { paceMs = 2000 } = {}) {
+export async function rpcIx(conn, builder, signers, { paceMs = 2000, computeUnits = 400_000 } = {}) {
   const tx = await builder.transaction();
+  // Several request/account handshakes sit just above the chain's 200k default
+  // once oracle accrual is active. Give ordinary keeper transactions a bounded
+  // safety margin unless the caller already chose an explicit budget.
+  if (!tx.instructions.some((ix) => ix.programId.equals(ComputeBudgetProgram.programId))) {
+    tx.instructions.unshift(ComputeBudgetProgram.setComputeUnitLimit({ units: computeUnits }));
+  }
   const sig = await sendAndConfirm(conn, tx, signers);
   if (paceMs) await sleep(paceMs);
   return sig;

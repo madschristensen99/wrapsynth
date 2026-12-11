@@ -285,7 +285,7 @@ export function showResumeBanner(swaps, onResume, onResolve) {
             && swap.publicSpendKey !== '0x0000000000000000000000000000000000000000000000000000000000000000';
         // Burns in active states can always resume — burnFlow.resume() will try to
         // restore the agent from seed storage even without the saved publicSpendKey.
-        const activeBurnStates = ['evm-request', 'lp-propose', 'confirm-lock', 'lp-finalize', 'sweeping', 'sweep-failed'];
+        const activeBurnStates = ['evm-request', 'lp-propose', 'confirm-lock', 'lp-finalize', 'sweeping', 'sweep-failed', 'recovery'];
         const isActiveBurn = swap.type === 'burn' && activeBurnStates.includes(swap.state);
         const canResume = hasValidKey || isActiveBurn;
         // A mint is only truly claimable if the LP has verified it AND we still have the secret.
@@ -357,6 +357,7 @@ function formatSwapState(state) {
         'lp-finalize': 'LP Finalizing',
         'sweeping': 'Sweeping XMR',
         'sweep-failed': 'XMR claim keys',
+        'recovery': 'Recovery available',
         'committed': 'Committed',
         'completed': 'Complete',
         'expired': 'Expired',

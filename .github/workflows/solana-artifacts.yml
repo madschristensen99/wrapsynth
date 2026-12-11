@@ -14,10 +14,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install Solana/Agave toolchain
         run: |
-          sh -c "$(curl -sSfL https://release.anza.xyz/stable/install)"
+          sh -c "$(curl -sSfL https://release.anza.xyz/v4.4.2/install)"
           echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
       - name: Install Anchor CLI
-        run: cargo install --locked anchor-cli --version 0.31.1
+        run: cargo install --locked anchor-cli --version 0.31.2
       - name: Verify committed IDL and types
         working-directory: solana/anchor-program
         run: bash scripts/check-generated-artifacts.sh

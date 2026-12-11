@@ -45888,8 +45888,11 @@ async function sendAndConfirm(conn2, tx, signers, opts = {}) {
   }
   throw new Error("confirmation timeout: " + sig);
 }
-async function rpcIx(conn2, builder, signers, { paceMs = 2e3 } = {}) {
+async function rpcIx(conn2, builder, signers, { paceMs = 2e3, computeUnits = 4e5 } = {}) {
   const tx = await builder.transaction();
+  if (!tx.instructions.some((ix) => ix.programId.equals(import_web398.ComputeBudgetProgram.programId))) {
+    tx.instructions.unshift(import_web398.ComputeBudgetProgram.setComputeUnitLimit({ units: computeUnits }));
+  }
   const sig = await sendAndConfirm(conn2, tx, signers);
   if (paceMs) await sleep(paceMs);
   return sig;
@@ -48302,6 +48305,30 @@ var idl_default = {
           }
         },
         {
+          name: "global_state",
+          pda: {
+            seeds: [
+              {
+                kind: "const",
+                value: [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108,
+                  95,
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
           name: "market_pool",
           pda: {
             seeds: [
@@ -48977,6 +49004,116 @@ var idl_default = {
       ]
     },
     {
+      name: "close_burn_request",
+      discriminator: [
+        104,
+        33,
+        227,
+        72,
+        234,
+        61,
+        98,
+        156
+      ],
+      accounts: [
+        {
+          name: "user",
+          writable: true,
+          signer: true
+        },
+        {
+          name: "burn_request",
+          writable: true,
+          pda: {
+            seeds: [
+              {
+                kind: "const",
+                value: [
+                  98,
+                  117,
+                  114,
+                  110,
+                  95,
+                  114,
+                  101,
+                  113,
+                  117,
+                  101,
+                  115,
+                  116
+                ]
+              },
+              {
+                kind: "account",
+                path: "user"
+              },
+              {
+                kind: "account",
+                path: "burn_request.request_id",
+                account: "BurnRequest"
+              }
+            ]
+          }
+        }
+      ],
+      args: []
+    },
+    {
+      name: "close_mint_request",
+      discriminator: [
+        110,
+        107,
+        165,
+        251,
+        73,
+        53,
+        214,
+        194
+      ],
+      accounts: [
+        {
+          name: "initiator",
+          writable: true,
+          signer: true
+        },
+        {
+          name: "mint_request",
+          writable: true,
+          pda: {
+            seeds: [
+              {
+                kind: "const",
+                value: [
+                  109,
+                  105,
+                  110,
+                  116,
+                  95,
+                  114,
+                  101,
+                  113,
+                  117,
+                  101,
+                  115,
+                  116
+                ]
+              },
+              {
+                kind: "account",
+                path: "initiator"
+              },
+              {
+                kind: "account",
+                path: "mint_request.request_id",
+                account: "MintRequest"
+              }
+            ]
+          }
+        }
+      ],
+      args: []
+    },
+    {
       name: "confirm_monero_lock",
       discriminator: [
         39,
@@ -49024,6 +49161,30 @@ var idl_default = {
                 kind: "account",
                 path: "burn_request.request_id",
                 account: "BurnRequest"
+              }
+            ]
+          }
+        },
+        {
+          name: "global_state",
+          pda: {
+            seeds: [
+              {
+                kind: "const",
+                value: [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108,
+                  95,
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
               }
             ]
           }
@@ -51529,6 +51690,30 @@ var idl_default = {
               }
             ]
           }
+        },
+        {
+          name: "global_state",
+          pda: {
+            seeds: [
+              {
+                kind: "const",
+                value: [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108,
+                  95,
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              }
+            ]
+          }
         }
       ],
       args: [
@@ -51543,15 +51728,6 @@ var idl_default = {
         },
         {
           name: "lp_public_spend_key",
-          type: {
-            array: [
-              "u8",
-              32
-            ]
-          }
-        },
-        {
-          name: "lp_public_view_key",
           type: {
             array: [
               "u8",
@@ -51714,6 +51890,81 @@ var idl_default = {
           }
         }
       ]
+    },
+    {
+      name: "reactivate_vault",
+      discriminator: [
+        245,
+        50,
+        143,
+        70,
+        114,
+        220,
+        25,
+        251
+      ],
+      accounts: [
+        {
+          name: "lp",
+          writable: true,
+          signer: true
+        },
+        {
+          name: "vault",
+          writable: true,
+          pda: {
+            seeds: [
+              {
+                kind: "const",
+                value: [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                kind: "account",
+                path: "lp"
+              }
+            ]
+          }
+        },
+        {
+          name: "global_state",
+          pda: {
+            seeds: [
+              {
+                kind: "const",
+                value: [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108,
+                  95,
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          name: "vault_allowlist_entry",
+          docs: [
+            "Governance allowlist entry for this LP. Pass null only when the global",
+            "allowlist is disabled; the handler performs full PDA/owner validation."
+          ],
+          optional: true
+        }
+      ],
+      args: []
     },
     {
       name: "reauction",
@@ -53661,6 +53912,30 @@ var idl_default = {
               }
             ]
           }
+        },
+        {
+          name: "global_state",
+          pda: {
+            seeds: [
+              {
+                kind: "const",
+                value: [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108,
+                  95,
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              }
+            ]
+          }
         }
       ],
       args: [
@@ -54141,56 +54416,6 @@ var idl_default = {
       ]
     },
     {
-      name: "set_mint_paused",
-      discriminator: [
-        122,
-        112,
-        56,
-        49,
-        172,
-        101,
-        49,
-        228
-      ],
-      accounts: [
-        {
-          name: "authority",
-          signer: true
-        },
-        {
-          name: "global_state",
-          writable: true,
-          pda: {
-            seeds: [
-              {
-                kind: "const",
-                value: [
-                  103,
-                  108,
-                  111,
-                  98,
-                  97,
-                  108,
-                  95,
-                  115,
-                  116,
-                  97,
-                  116,
-                  101
-                ]
-              }
-            ]
-          }
-        }
-      ],
-      args: [
-        {
-          name: "paused",
-          type: "bool"
-        }
-      ]
-    },
-    {
       name: "set_mint_ready",
       discriminator: [
         109,
@@ -54487,56 +54712,6 @@ var idl_default = {
         {
           name: "enabled",
           type: "bool"
-        }
-      ]
-    },
-    {
-      name: "set_pauser",
-      discriminator: [
-        22,
-        198,
-        152,
-        61,
-        2,
-        13,
-        145,
-        238
-      ],
-      accounts: [
-        {
-          name: "authority",
-          signer: true
-        },
-        {
-          name: "global_state",
-          writable: true,
-          pda: {
-            seeds: [
-              {
-                kind: "const",
-                value: [
-                  103,
-                  108,
-                  111,
-                  98,
-                  97,
-                  108,
-                  95,
-                  115,
-                  116,
-                  97,
-                  116,
-                  101
-                ]
-              }
-            ]
-          }
-        }
-      ],
-      args: [
-        {
-          name: "pauser",
-          type: "pubkey"
         }
       ]
     },
@@ -56649,31 +56824,26 @@ var idl_default = {
     },
     {
       code: 6060,
-      name: "MintPaused",
-      msg: "Minting is paused by protocol governance"
-    },
-    {
-      code: 6061,
       name: "VaultNotAllowlisted",
       msg: "Vault creator is not allowlisted by protocol governance"
     },
     {
-      code: 6062,
+      code: 6061,
       name: "InvalidAuthorityTransfer",
       msg: "Invalid or incomplete authority transfer"
     },
     {
-      code: 6063,
+      code: 6062,
       name: "CapIncreaseTimelocked",
       msg: "Bootstrap debt-cap increase is still timelocked"
     },
     {
-      code: 6064,
+      code: 6063,
       name: "RedemptionNotOpen",
       msg: "Par redemption is not open until the auction has opened"
     },
     {
-      code: 6065,
+      code: 6064,
       name: "SecurityFlagTimelocked",
       msg: "Security-flag change is still timelocked"
     }
@@ -56953,9 +57123,10 @@ var idl_default = {
             }
           },
           {
-            name: "lp_public_view_key",
+            name: "reserved_lp_public_view_key",
             docs: [
-              "LP's Ed25519 public view key (x-coordinate) \u2014 set at propose_hash"
+              "Reserved layout slot. Burn payout addresses use the user's view key;",
+              "the legacy LP public-view-key argument was meaningless and is not stored."
             ],
             type: {
               array: [
@@ -57300,14 +57471,6 @@ var idl_default = {
             type: "pubkey"
           },
           {
-            name: "pauser",
-            docs: [
-              "Optional emergency pause role. It can pause new mints but cannot unpause",
-              "or exercise any other authority power."
-            ],
-            type: "pubkey"
-          },
-          {
             name: "global_total_debt",
             docs: [
               "Total wsXMR debt across all vaults (8 decimals)"
@@ -57383,13 +57546,6 @@ var idl_default = {
             type: "u8"
           },
           {
-            name: "mint_paused",
-            docs: [
-              "Non-zero pauses new mint initiation while keeping burns/exits/liquidations live"
-            ],
-            type: "u8"
-          },
-          {
             name: "vault_allowlist_enabled",
             docs: [
               "Non-zero requires every new vault LP to have a governance-created",
@@ -57405,7 +57561,7 @@ var idl_default = {
             type: {
               array: [
                 "u8",
-                5
+                6
               ]
             }
           }

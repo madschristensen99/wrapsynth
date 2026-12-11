@@ -216,7 +216,7 @@ console.log('[lp]  propose_hash landed');
 
 // Devnet: SKIP_BURN_XMR_SEND means no real XMR — user confirms blind.
 await rpcIx(c.program.methods.confirmMoneroLock().accounts({
-  user: user.publicKey, burnRequest: burnPda }), [user]);
+  user: user.publicKey, burnRequest: burnPda, globalState: c.globalState }), [user]);
 console.log('[user] confirmed monero lock (devnet — no real XMR)');
 await waitBurnStatus('completed', 60);
 

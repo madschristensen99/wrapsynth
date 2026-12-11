@@ -1134,6 +1134,30 @@ export type WrapsynthVaultManager = {
           }
         },
         {
+          "name": "globalState",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108,
+                  95,
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
           "name": "marketPool",
           "pda": {
             "seeds": [
@@ -1809,6 +1833,116 @@ export type WrapsynthVaultManager = {
       ]
     },
     {
+      "name": "closeBurnRequest",
+      "discriminator": [
+        104,
+        33,
+        227,
+        72,
+        234,
+        61,
+        98,
+        156
+      ],
+      "accounts": [
+        {
+          "name": "user",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "burnRequest",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  98,
+                  117,
+                  114,
+                  110,
+                  95,
+                  114,
+                  101,
+                  113,
+                  117,
+                  101,
+                  115,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "user"
+              },
+              {
+                "kind": "account",
+                "path": "burn_request.request_id",
+                "account": "burnRequest"
+              }
+            ]
+          }
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "closeMintRequest",
+      "discriminator": [
+        110,
+        107,
+        165,
+        251,
+        73,
+        53,
+        214,
+        194
+      ],
+      "accounts": [
+        {
+          "name": "initiator",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "mintRequest",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  105,
+                  110,
+                  116,
+                  95,
+                  114,
+                  101,
+                  113,
+                  117,
+                  101,
+                  115,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "initiator"
+              },
+              {
+                "kind": "account",
+                "path": "mint_request.request_id",
+                "account": "mintRequest"
+              }
+            ]
+          }
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "confirmMoneroLock",
       "discriminator": [
         39,
@@ -1856,6 +1990,30 @@ export type WrapsynthVaultManager = {
                 "kind": "account",
                 "path": "burn_request.request_id",
                 "account": "burnRequest"
+              }
+            ]
+          }
+        },
+        {
+          "name": "globalState",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108,
+                  95,
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
               }
             ]
           }
@@ -4361,6 +4519,30 @@ export type WrapsynthVaultManager = {
               }
             ]
           }
+        },
+        {
+          "name": "globalState",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108,
+                  95,
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              }
+            ]
+          }
         }
       ],
       "args": [
@@ -4375,15 +4557,6 @@ export type WrapsynthVaultManager = {
         },
         {
           "name": "lpPublicSpendKey",
-          "type": {
-            "array": [
-              "u8",
-              32
-            ]
-          }
-        },
-        {
-          "name": "lpPublicViewKey",
           "type": {
             "array": [
               "u8",
@@ -4546,6 +4719,81 @@ export type WrapsynthVaultManager = {
           }
         }
       ]
+    },
+    {
+      "name": "reactivateVault",
+      "discriminator": [
+        245,
+        50,
+        143,
+        70,
+        114,
+        220,
+        25,
+        251
+      ],
+      "accounts": [
+        {
+          "name": "lp",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "lp"
+              }
+            ]
+          }
+        },
+        {
+          "name": "globalState",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108,
+                  95,
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "vaultAllowlistEntry",
+          "docs": [
+            "Governance allowlist entry for this LP. Pass null only when the global",
+            "allowlist is disabled; the handler performs full PDA/owner validation."
+          ],
+          "optional": true
+        }
+      ],
+      "args": []
     },
     {
       "name": "reauction",
@@ -6493,6 +6741,30 @@ export type WrapsynthVaultManager = {
               }
             ]
           }
+        },
+        {
+          "name": "globalState",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108,
+                  95,
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              }
+            ]
+          }
         }
       ],
       "args": [
@@ -6973,56 +7245,6 @@ export type WrapsynthVaultManager = {
       ]
     },
     {
-      "name": "setMintPaused",
-      "discriminator": [
-        122,
-        112,
-        56,
-        49,
-        172,
-        101,
-        49,
-        228
-      ],
-      "accounts": [
-        {
-          "name": "authority",
-          "signer": true
-        },
-        {
-          "name": "globalState",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  103,
-                  108,
-                  111,
-                  98,
-                  97,
-                  108,
-                  95,
-                  115,
-                  116,
-                  97,
-                  116,
-                  101
-                ]
-              }
-            ]
-          }
-        }
-      ],
-      "args": [
-        {
-          "name": "paused",
-          "type": "bool"
-        }
-      ]
-    },
-    {
       "name": "setMintReady",
       "discriminator": [
         109,
@@ -7319,56 +7541,6 @@ export type WrapsynthVaultManager = {
         {
           "name": "enabled",
           "type": "bool"
-        }
-      ]
-    },
-    {
-      "name": "setPauser",
-      "discriminator": [
-        22,
-        198,
-        152,
-        61,
-        2,
-        13,
-        145,
-        238
-      ],
-      "accounts": [
-        {
-          "name": "authority",
-          "signer": true
-        },
-        {
-          "name": "globalState",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  103,
-                  108,
-                  111,
-                  98,
-                  97,
-                  108,
-                  95,
-                  115,
-                  116,
-                  97,
-                  116,
-                  101
-                ]
-              }
-            ]
-          }
-        }
-      ],
-      "args": [
-        {
-          "name": "pauser",
-          "type": "pubkey"
         }
       ]
     },
@@ -9481,31 +9653,26 @@ export type WrapsynthVaultManager = {
     },
     {
       "code": 6060,
-      "name": "mintPaused",
-      "msg": "Minting is paused by protocol governance"
-    },
-    {
-      "code": 6061,
       "name": "vaultNotAllowlisted",
       "msg": "Vault creator is not allowlisted by protocol governance"
     },
     {
-      "code": 6062,
+      "code": 6061,
       "name": "invalidAuthorityTransfer",
       "msg": "Invalid or incomplete authority transfer"
     },
     {
-      "code": 6063,
+      "code": 6062,
       "name": "capIncreaseTimelocked",
       "msg": "Bootstrap debt-cap increase is still timelocked"
     },
     {
-      "code": 6064,
+      "code": 6063,
       "name": "redemptionNotOpen",
       "msg": "Par redemption is not open until the auction has opened"
     },
     {
-      "code": 6065,
+      "code": 6064,
       "name": "securityFlagTimelocked",
       "msg": "Security-flag change is still timelocked"
     }
@@ -9785,9 +9952,10 @@ export type WrapsynthVaultManager = {
             }
           },
           {
-            "name": "lpPublicViewKey",
+            "name": "reservedLpPublicViewKey",
             "docs": [
-              "LP's Ed25519 public view key (x-coordinate) — set at propose_hash"
+              "Reserved layout slot. Burn payout addresses use the user's view key;",
+              "the legacy LP public-view-key argument was meaningless and is not stored."
             ],
             "type": {
               "array": [
@@ -10132,14 +10300,6 @@ export type WrapsynthVaultManager = {
             "type": "pubkey"
           },
           {
-            "name": "pauser",
-            "docs": [
-              "Optional emergency pause role. It can pause new mints but cannot unpause",
-              "or exercise any other authority power."
-            ],
-            "type": "pubkey"
-          },
-          {
             "name": "globalTotalDebt",
             "docs": [
               "Total wsXMR debt across all vaults (8 decimals)"
@@ -10215,13 +10375,6 @@ export type WrapsynthVaultManager = {
             "type": "u8"
           },
           {
-            "name": "mintPaused",
-            "docs": [
-              "Non-zero pauses new mint initiation while keeping burns/exits/liquidations live"
-            ],
-            "type": "u8"
-          },
-          {
             "name": "vaultAllowlistEnabled",
             "docs": [
               "Non-zero requires every new vault LP to have a governance-created",
@@ -10237,7 +10390,7 @@ export type WrapsynthVaultManager = {
             "type": {
               "array": [
                 "u8",
-                5
+                6
               ]
             }
           }

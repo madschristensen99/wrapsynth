@@ -19,7 +19,7 @@ Owner decision record: capped-beta risk envelope accepted; final launch still re
 - [ ] Upgrade authority transferred to multisig same day as deployment
 - [ ] Keeper (cranks + liquidator) running on independent infrastructure
 - [ ] Frontend pointed at mainnet manifest with beta-warning copy
-- [ ] Kill-switch criteria written down and agreed (see §6)
+- [ ] Incident-response criteria written down and agreed (see §6)
 - [ ] H1/H2 remediation regression-tested on the frozen commit
 - [ ] Independent review of the exact frozen commit completed
 
@@ -64,12 +64,14 @@ defense = arb-imposed hold cost ≈ 5–20× pool depth at 2–10min arb latency
 
 1. **Set the mainnet program id first**: generate/grind the mainnet deploy
    keypair, put its pubkey in `declare_id!` (`programs/wrapsynth-vault-manager/src/lib.rs`)
-   AND in `Anchor.toml` `[programs.mainnet]`, commit both, THEN
-   `cargo build-sbf` production — record sha256 of `target/deploy/wrapsynth_vault_manager.so`,
+   AND in `Anchor.toml` `[programs.mainnet]`, commit both, THEN build the production
+   sBPFv3 artifact with the pinned Agave toolchain (`PATH="$HOME/agave-4.4.2/solana-release/bin:$PATH" cargo-build-sbf --manifest-path programs/wrapsynth-vault-manager/Cargo.toml --arch v3`
+   from `solana/anchor-program`, after touching `src/lib.rs` to defeat arch-insensitive caching) — record sha256 of `target/deploy/wrapsynth_vault_manager.so`,
    the commit hash, and tag the commit. The program id is compiled into every
    PDA seed derivation, so changing `declare_id!` after building silently
-   invalidates the recorded hash. Never reuse the devnet id `DtHeijz…` (its
-   deploy keypair is not mainnet-custodied) or the retired `38jbc…` id.
+   invalidates the recorded hash. Never reuse any devnet id (`DtHeijz…`, closed `DanLma…`, or current
+   `2vCLnj…`; their deploy keypairs are not mainnet-custodied) or the retired
+   `38jbc…` id.
 2. Deploy program with vanity keypair if grind succeeded (`monero…` prefix),
    else fresh keypair. Verify dump == build byte-exact. Note the byte-exact
    check is only meaningful because `Cargo.lock` and `package-lock.json` are
@@ -84,8 +86,7 @@ defense = arb-imposed hold cost ≈ 5–20× pool depth at 2–10min arb latency
    `BOOTSTRAP_VAULT_CAP_RAW` (no silent defaults for real money). The setup
    script verifies both the deployed ProgramData bytes and the compile-time
    production build profile before initializing state, so a stale test-lifecycle
-   `target/deploy` artifact cannot be promoted. Set `PAUSER`
-   to the dedicated emergency pause key and `BETA_VAULT_LPS` to the comma-separated
+   `target/deploy` artifact cannot be promoted. Set `BETA_VAULT_LPS` to the comma-separated
    initial LP allowlist; otherwise create those entries before any LP provisioning.
 4. Run `node scripts/sync-frontend-config.js mainnet` — copies the config into
    the browser bundle inputs, writes `frontend/deployment.solana.json`, and
@@ -93,7 +94,7 @@ defense = arb-imposed hold cost ≈ 5–20× pool depth at 2–10min arb latency
    banners/labels/explorer links automatically from the manifest cluster.
 5. **Transfer upgrade authority to a time-locked Squads multisig** — same day,
    plus two-step `transfer_authority` + `accept_authority` for
-   `GlobalState.authority` (controls unpause, bootstrap caps, and the
+   `GlobalState.authority` (controls bootstrap caps and the
    ratchet-only `set_market_floors` oracle floor governance — floors can only be
    raised, never lowered). Do not use a bare 2-of-3 for the upgrade authority:
    configure the multisig transaction time lock so the 48h notice policy below
@@ -144,14 +145,21 @@ are always exactly the user-credited amounts.
 
 - Upgrade authority: time-locked Squads multisig (min 2-of-3). Keys: owner's
   two hardware or hot+cold split + a third trusted party or institution. The
-  multisig transaction time lock must be at least 48h for non-emergency
-  upgrades; the 48h policy is therefore system-enforced, not just documented.
-- Emergency upgrades inside the time lock require a separately documented
-  exploit response and immediate public disclosure. Holder exit is always
-  available: healthy vaults use the interactive burn flow, while kicked or
-  frozen vaults use atomic `redeem_par` — a single transaction that burns
-  wsXMR, pays the lesser of par and pro-rata backing and reduces debt with nothing left in flight
-  (N1/N2/C1/H1).
+  multisig transaction time lock must be at least 48h for ALL program upgrades,
+  including exploit-response upgrades; there is no emergency upgrade path inside
+  the lock. The protocol deliberately has NO pause or kill-switch mechanism:
+  no key — not the authority, not any operator — can halt mints, swaps, co-LP,
+  burns, or withdrawals. This is a deliberate design decision (no admin freeze
+  power over user funds) and it means a live bug cannot be stopped on-chain for
+  the full 48h upgrade timelock. Emergency response inside those 48h is limited
+  to operator shutdown (LP server/keepers), reconciliation, user notification,
+  and holder exit. Do not represent the timelock as
+  bypassable: either a transaction waits 48h or it is not a program upgrade.
+  Any emergency upgrade additionally requires a separately documented exploit
+  response and immediate public disclosure. Holder exit when the burn path is
+  live uses the interactive burn flow; kicked or frozen vaults use atomic
+  `redeem_par` — a single transaction that burns wsXMR, pays the lesser of par
+  and pro-rata backing and reduces debt with nothing left in flight (N1/N2/C1/H1).
 - `reconcile_global_debt` requires exactly `vault_count` unique canonical vault
   PDAs, so partial reconciliation cannot lower `global_total_debt` or loosen the
   bootstrap caps. The transaction-size/account-load limit still makes very large
@@ -168,23 +176,14 @@ are always exactly the user-credited amounts.
 | monerod (mainnet, local) | this machine | always |
 | rehearsal-style watchdog on own vaults | daily report | — |
 
-## 6. Kill-switch criteria — pre-committed
+## 6. Incident-response criteria — pre-committed
 
-The ratio criterion is AUTOMATED, not manual (M1): run
-`node scripts/killSwitch.js --loop 300` alongside the other keepers. It reads
-the EXTERNAL XMR/SOL market reference (Kraken/Yahoo/CoinGecko failover — the
-same sources as the peg keeper) each interval and submits `set_mint_paused`
-when the ratio crosses `KILL_SWITCH_SPOT_RAW` (default 10 SOL per wsXMR,
-inside the compiled 12 SOL floor). The protocol pool's own spot is logged for
-comparison and only used as a fallback when every external source is
-unreachable, since the pool is the price most likely to lag in a depeg. Run
-the kill-switch payer as the dedicated least-privileged `GlobalState.pauser`
-key, never as the governance authority: the pauser can only pause new mints,
-while unpausing still requires the authority/multisig. This separation remains
-valid after authority moves to Squads and avoids making emergency response wait
-for multisig latency.
-
-Halt new mints (deactivate vaults) and notify users to burn+exit if ANY:
+The protocol has no on-chain pause or kill switch (deliberate design decision —
+no admin freeze power). Incident response is therefore entirely off-chain and
+advisory: stop the LP server and keepers, publish a user warning, and coordinate
+holder exit. Write down and agree the escalation contacts and the exact
+announcement channels before launch. Treat ANY of the following as a
+stop-operators-and-notify-users incident:
 - peg keeper inventory exhausted twice in 24h (defense failing) — the keeper
   self-reports inventory depletion vs pool reserves every trade;
 - any liquidation settles at a loss vs par;
@@ -194,6 +193,12 @@ Halt new mints (deactivate vaults) and notify users to burn+exit if ANY:
   stale) — collateral is WSOL, so a SOL crash squeezes vault coverage just
   as much as an XMR rally; evaluate both assets, not XMR/USD alone;
 - any Solana mainnet instability event affecting liquidation timing.
+
+When the XMR/SOL ratio approaches the 12 SOL/wsXMR par floor, floor-priced
+vaults become underbacked in market terms while staying unkickable. There is
+no automated on-chain response to this regime; the mitigation is the beta debt
+caps bounding total exposure plus public warning so holders can burn/redeem
+and exit before backing erodes further.
 
 ## 7. Known accepted risks (no audit — disclosed to beta users)
 
@@ -221,16 +226,22 @@ Halt new mints (deactivate vaults) and notify users to burn+exit if ANY:
    roughly 2x a typical XMR market price (1.63x the 30-day high of 7.37 SOL at
    writing, more whenever XMR trades lower). If XMR/SOL rises toward 12, floor
    vaults stay unkickable while their backing falls below the debt's market
-   value; solvency in that regime rests on the external-price kill switch and
-   manual threshold management, both off-chain actions. Users must understand:
+   value; solvency in that regime rests entirely on off-chain incident response
+   and holder exit — the protocol has no pause or kill switch, so nobody can
+   freeze in-flight mints or force a stop. Users must understand:
    (a) every LP failure path pays holders the SOL par floor, not market value;
-   (b) the beta debt caps bound total exposure, not individual loss; (c) if the
-   kill switch fires, in-flight mints are frozen but burns/redemptions stay open.
-7b. Terminal request accounts are not yet closeable (audit L2). User rent
-   locked in completed/expired mint and burn PDAs is small per request but not
-   presently recoverable, and LP account scans grow monotonically. This is a
-   hygiene/operational cost rather than a solvency hole; close-on-terminal
-   instructions remain required post-beta hardening work.
+   (b) the beta debt caps bound total exposure, not individual loss; (c) in an
+   incident the only protections are the caps, the auction/liquidation machinery
+   itself, and their own decision to burn/redeem and exit.
+7b. Terminal mint and burn request accounts can be closed by their owner after
+   completion/cancellation/final slash resolution, returning rent. Closing a
+   burn account also discards the on-chain revealed-secret recovery evidence, so
+   wallets must export/verify Monero recovery data before offering that action;
+   scan growth is bounded but historical evidence is no longer available
+   on-chain once users close accounts. Abandoned-proposal wsXMR claims remain
+   open for 30 days after the confirmation deadline; after that permissionless
+   expiry extinguishes the corresponding debt and the unclaimed wsXMR cannot be
+   restored, so the deadline must be shown wherever recovery is offered.
 8. P1 deferred for the initial capped beta: the vault owner key and the LP hot
    operator key are not yet separate on-chain roles. The LP host therefore still
    controls withdrawals and vault-term changes for its own vault. This is
