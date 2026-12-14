@@ -17,7 +17,7 @@ import {
     vaultPda, pendingReturns, collateralAccounts, nextNonce, auctionPda, auctionBondEscrow, vaultCollateralAta,
     listVaults, pdas, accounts, secrets, wsol,
     accruePoolLocal, sampleWindowTwap, deployedBackingTwap, kickBacking as sharedKickBacking,
-} from './sdk.js?v=14';
+} from './sdk.js?v=15';
 import { computeDepositAddress, computeBurnAddress, validateMintLpKeyBinding } from '../moneroCrypto.js?v=3.74';
 import {
     initUI, showResumeBanner, hideResumeBanner,
@@ -2196,7 +2196,7 @@ async function doBurnInner() {
         const pre = [wsol.ensureCollateralAtaInstruction(wallet.publicKey, wallet.publicKey, cfg.collateralMint)];
         const post = wsol.unwrapSolInstructions(wallet.publicKey, cfg.collateralMint);
         setStatus('redeeming…');
-        setSolBurnLoading('Redeeming at par…', 'The vault is in liquidation — burning wsXMR and paying par collateral atomically.');
+        setSolBurnLoading('Redeeming collateral…', 'The vault is in liquidation — burning wsXMR for pro-rata capped collateral (up to par) atomically.');
         try {
             await walletTx(program.methods.redeemPar(new BN(wsxmrAmt.toString())).accounts({
                 user: wallet.publicKey,
@@ -2214,7 +2214,7 @@ async function doBurnInner() {
             }).preInstructions(pre).postInstructions(post), wallet);
             setStatus('redeemed');
             hideStep('sol-burn');
-            log(`redeemed ${fmtWsxmr(wsxmrAmt)} wsXMR at par from the liquidating vault — collateral is in your wallet`);
+            log(`redeemed ${fmtWsxmr(wsxmrAmt)} wsXMR from the liquidating vault (pro-rata capped up to par) — collateral is in your wallet`);
         } catch (e) {
             setStatus('failed');
             hideStep('sol-burn');

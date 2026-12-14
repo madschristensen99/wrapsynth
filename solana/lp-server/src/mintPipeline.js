@@ -27,6 +27,7 @@ import * as moneroCrypto from '../moneroCrypto.js';
 import * as moneroWallet from '../moneroWallet.js';
 import { cfg } from './config.js';
 import { Alerter } from './alerts.js';
+import { recoverSecretFromTxHistory } from './secretRecovery.js';
 import { sendAndConfirm } from '../../client/connection.js';
 import { bigintSqrt, deployedBackingTwap } from '../../client/marketMath.js';
 
@@ -62,14 +63,95 @@ export class MintPipeline {
     const reqs = await this.client.fetchRetry(() =>
       this.client.scanMintRequests(this.vault, SCAN)
     );
-    for (const { pubkey, request } of reqs) this.maybeProcess(pubkey, request);
+    const liveIds = new Set();
+    for (const { pubkey, request } of reqs) {
+      liveIds.add(hex(request.requestId));
+      this.maybeProcess(pubkey, request);
+    }
+    await this.reconcileVanished(liveIds);
     // prune finished entries from tracked
     for (const id of this.tracked.keys()) {
-      if (!reqs.some((r) => hex(r.request.requestId) === id)) {
+      if (!liveIds.has(id)) {
         // still tracked but no longer returned by scan — check status once
         const e = this.tracked.get(id);
         if (e.finalStatus && DONE.has(e.finalStatus)) this.tracked.delete(id);
       }
+    }
+  }
+
+  async reconcileVanished(liveIds) {
+    const now = Date.now();
+    for (const [id, entry] of Object.entries(this.store.data || {})) {
+      if (liveIds.has(id) || this.inFlight.has(id)) continue;
+      if (!entry?.lpSecret || !entry?.pda) continue;
+      if (entry.swept || entry.sweepStatus === 'swept' || entry.vanishedNoSecret) continue;
+      if (entry.sweepNextAttemptAt && entry.sweepNextAttemptAt > now) continue;
+
+      const pda = new PublicKey(entry.pda);
+      let revealedBuf = entry.recoveredSecretHex ? Buffer.from(entry.recoveredSecretHex, 'hex') : null;
+      if (!revealedBuf) {
+        const info = await this.client.fetchRetry(() => this.client.conn.getAccountInfo(pda)).catch(() => undefined);
+        if (info === undefined) continue; // transient RPC failure
+        if (info !== null) {
+          // Account still exists on-chain (e.g. cancelled after vault liquidation with revealed secret).
+          try {
+            const req = await this.refreshReq(pda);
+            const rev = Buffer.from(req.revealedSecret || []);
+            if (rev.length === 32 && !rev.equals(Buffer.alloc(32))) {
+              revealedBuf = rev;
+              this.store.set(id, { recoveredSecretHex: rev.toString('hex') });
+            } else {
+              const st = accounts.statusName(req.status);
+              if (DONE.has(st)) this.store.set(id, { status: st, vanishedNoSecret: true });
+              continue;
+            }
+          } catch {
+            continue;
+          }
+        } else {
+          // PDA vanished (closed) before sweep finished — recover secret from tx history.
+          const found = await recoverSecretFromTxHistory({
+            connection: this.client.conn,
+            programId: this.client.programId,
+            pda,
+            instructionNames: ['reveal_secret'],
+          }).catch((e) => {
+            this.log(`[mint ${id.slice(0, 8)}] tx-history secret recovery failed: ${e.message ?? e}`);
+            return undefined;
+          });
+          if (found === undefined) continue;
+          if (found?.secret) {
+            revealedBuf = found.secret;
+            this.store.set(id, {
+              recoveredSecretHex: found.secret.toString('hex'),
+              recoveredSecretTx: found.signature,
+            });
+            this.log(`[mint ${id.slice(0, 8)}] recovered revealed_secret for closed PDA from tx ${found.signature}`);
+            await this.alerter.alert(
+              `mint-vanished-recovered:${id}`,
+              `CRITICAL: MintRequest PDA ${entry.pda} closed before sweep; recovered revealed_secret from tx ${found.signature} and retrying sweep`,
+            );
+          } else {
+            const risky = ['ready', 'secretRevealed', 'completed'].includes(entry.status);
+            if (risky) {
+              await this.alerter.alert(
+                `mint-vanished-unrecovered:${id}`,
+                `CRITICAL: MintRequest PDA ${entry.pda} (last status=${entry.status}) vanished before sweep and reveal_secret was not found in recent tx history — manual inspection required`,
+              );
+              this.store.set(id, {
+                sweepStatus: 'vanished-unrecovered',
+                sweepNextAttemptAt: now + cfg.sweepRetryMaxMs,
+              });
+            } else {
+              this.store.set(id, { vanishedNoSecret: true });
+            }
+            continue;
+          }
+        }
+      }
+
+      const meta = this.tracked.get(id) || { pda: entry.pda, status: 'completed' };
+      await this.sweepIfNeeded(id, pda, { revealedSecret: revealedBuf }, meta, { terminal: true });
     }
   }
 

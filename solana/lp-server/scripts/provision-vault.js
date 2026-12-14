@@ -30,7 +30,6 @@ console.log('lp SOL balance:', ((await c.conn.getBalance(lp.publicKey)) / 1e9).t
 
 if (!(await c.conn.getAccountInfo(vaultPda))) {
   console.log('[vault] creating');
-  const rentFloor = await c.conn.getMinimumBalanceForRentExemption(0);
   const createIx = await c.program.methods.createVault().accounts({
     lp: lp.publicKey, vault: vaultPda, globalState: c.globalState,
     vaultAllowlistEntry: c.vaultAllowlistPda(lp.publicKey),
@@ -39,8 +38,7 @@ if (!(await c.conn.getAccountInfo(vaultPda))) {
     collateralTokenProgram: TOKEN_PROGRAM_ID,
     systemProgram: SystemProgram.programId,
   }).instruction();
-  await send(new Transaction().add(createIx, SystemProgram.transfer({
-    fromPubkey: lp.publicKey, toPubkey: vaultCollateralEscrow, lamports: rentFloor })), [lp]);
+  await send(new Transaction().add(createIx), [lp]);
   console.log('[vault] created');
 } else {
   console.log('[vault] exists');

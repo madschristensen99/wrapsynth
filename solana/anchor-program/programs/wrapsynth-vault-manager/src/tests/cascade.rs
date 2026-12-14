@@ -100,6 +100,7 @@ fn make_vault(collateral: u64, debt: u64, debt_index: u64) -> Vault {
         deployed_wsxmr: 0,
         co_lp_shares: 0,
         pending_burn_debt: 0,
+        abandoned_burn_debt: 0,
         max_co_lp_range_bps: DEFAULT_CO_LP_RANGE_BPS,
         kick_active: false,
         frozen: false,
@@ -897,4 +898,28 @@ fn repayable_and_unwind_burnable_debt_exclude_inflight_burns() {
     assert_eq!(unwind_burn, 5);
     assert_eq!(vault_wsxmr_share - unwind_burn, 3);
     assert_eq!(debt, pending_burn + repayable);
+}
+
+#[test]
+fn abandoned_burn_debt_preserves_pro_rata_auction_and_backstop_invariants() {
+    let wsxmr_unit: u64 = 100_000_000;
+    let total_debt = 2 * wsxmr_unit;
+    let abandoned = wsxmr_unit;
+    let bid_debt = total_debt.saturating_sub(abandoned);
+    let offered = 20_000_000_000u64;
+    let effective_offered =
+        (((offered as u128).saturating_mul(bid_debt as u128)) / (total_debt as u128)) as u64;
+    assert_eq!(bid_debt, wsxmr_unit);
+    assert_eq!(effective_offered, 10_000_000_000);
+
+    let pending_burn = wsxmr_unit / 2;
+    let available = total_debt
+        .saturating_sub(pending_burn)
+        .saturating_sub(abandoned);
+    assert_eq!(available, wsxmr_unit / 2);
+
+    #[cfg(not(feature = "test-lifecycle"))]
+    assert_eq!(SECRET_CLOSE_GRACE_SECONDS, 7 * 86_400);
+    #[cfg(feature = "test-lifecycle")]
+    assert_eq!(SECRET_CLOSE_GRACE_SECONDS, 10);
 }

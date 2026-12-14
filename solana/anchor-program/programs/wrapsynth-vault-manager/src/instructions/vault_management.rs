@@ -59,6 +59,7 @@ pub fn create_vault(ctx: Context<CreateVault>) -> Result<()> {
     vault.normalized_debt = 0;
     vault.pending_debt = 0;
     vault.pending_burn_debt = 0;
+    vault.abandoned_burn_debt = 0;
     vault.threshold_lamports_per_wsxmr = MIN_THRESHOLD_COLLATERAL;
     vault.max_mint_wsxmr = 0;
     vault.mint_griefing_deposit = 0;
@@ -438,7 +439,9 @@ pub fn repay_debt(ctx: Context<RepayDebt>, wsxmr_amount: u64) -> Result<()> {
     // In-flight burns already reserve the right to settle this much debt. The LP
     // cannot repay that portion too — doing so burns LP wsXMR without reducing a
     // real remaining obligation once the burn settles.
-    let repayable = debt.saturating_sub(vault.pending_burn_debt);
+    let repayable = debt
+        .saturating_sub(vault.pending_burn_debt)
+        .saturating_sub(vault.abandoned_burn_debt);
     require!(repayable > 0, WrapSynthError::InsufficientDebt);
 
     let had_active_kick = vault.kick_active;

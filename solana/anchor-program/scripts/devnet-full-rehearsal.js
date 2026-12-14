@@ -398,7 +398,7 @@ async function phaseBid() {
   }
   await rpc("bid", program.methods.bid().accounts({
     bidder: admin.publicKey, vault, auction: auctionOf(vault), collateralMint,
-    kickerCollateralAta: collAta(admin.publicKey), bidderCollateralAta: collAta(admin.publicKey),
+    bidderCollateralAta: collAta(admin.publicKey),
     kickerPendingReturns: pendingOf(admin.publicKey), programCollateralPool: programCollateralVault,
     bondEscrow: bondEscrowOf(vault), globalState, wsxmrMint,
     bidderWsxmrAta: wsAta(admin.publicKey), vaultCollateralEscrow: vaultEscrowOf(vault),

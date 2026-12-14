@@ -35,6 +35,7 @@ import {
   ACCOUNT_SIZE,
 } from '@solana/spl-token';
 import { WrapSynthClient, wsol } from '../../client/client.js';
+import { referenceXmrSol, referenceXmrUsd } from '../../client/referencePrice.js';
 import {
   accruePoolLocal,
   sampleWindowTwap,
@@ -143,33 +144,17 @@ let extPriceAt = 0;
 async function fetchExternalPricePerWsxmr() {
   if (process.env.BID_REF_PRICE_RAW) return BigInt(process.env.BID_REF_PRICE_RAW);
   if (extPriceCache && Date.now() - extPriceAt < 45_000) return extPriceCache;
-  const fetchKraken = async (pair) => {
-    const r = await fetch(`https://api.kraken.com/0/public/Ticker?pair=${pair}`, { signal: AbortSignal.timeout(8000) });
-    const j = await r.json();
-    const k = Object.keys(j.result || {})[0];
-    return k ? Number(j.result[k].c[0]) : 0;
-  };
-  const fetchCg = async (id) => {
-    const r = await fetch(`https://api.coingecko.com/api/v3/simple/price?ids=${id}&vs_currencies=usd`, { signal: AbortSignal.timeout(8000) });
-    return Number((await r.json())?.[id]?.usd || 0);
-  };
-  let xmrUsd = 0;
-  for (const fn of [() => fetchKraken('XMRUSD'), () => fetchCg('monero')]) {
-    try { xmrUsd = await fn(); if (xmrUsd > 0) break; } catch {}
+  let collPerXmr = 0;
+  if (c.isNativeWsol) {
+    const ref = await referenceXmrSol().catch(() => null);
+    collPerXmr = ref?.ratio || 0;
+  } else {
+    const ref = await referenceXmrUsd().catch(() => null);
+    const collUsd = Number(process.env.PEG_COLLATERAL_USD || 1);
+    if (ref?.price > 0 && collUsd > 0) collPerXmr = ref.price / collUsd;
   }
-  if (!(xmrUsd > 0)) return null;
-  let collUsd = Number(process.env.PEG_COLLATERAL_USD || 0);
-  if (!(collUsd > 0)) {
-    if (!c.isNativeWsol) {
-      collUsd = 1;
-    } else {
-      for (const fn of [() => fetchKraken('SOLUSD'), () => fetchCg('solana')]) {
-        try { collUsd = await fn(); if (collUsd > 0) break; } catch {}
-      }
-    }
-  }
-  if (!(collUsd > 0)) return null;
-  const raw = BigInt(Math.round((xmrUsd / collUsd) * (10 ** c.collateralDecimals)));
+  if (!(collPerXmr > 0)) return null;
+  const raw = BigInt(Math.round(collPerXmr * (10 ** c.collateralDecimals)));
   if (raw > 0n) {
     extPriceCache = raw;
     extPriceAt = Date.now();
@@ -498,7 +483,6 @@ async function pass() {
               vault: vaultKey,
               auction: aucKey,
               collateralMint: c.collateralMint,
-              kickerCollateralAta: getAssociatedTokenAddressSync(c.collateralMint, auction.kicker, true, TOKEN_PROGRAM_ID),
               kickerPendingReturns: c.pendingReturns(auction.kicker),
               programCollateralPool: c.programCollateralVault,
               bondEscrow,
@@ -517,13 +501,21 @@ async function pass() {
 
       if (phase !== 'ACTIVE' || !auction.auctionOpened) continue;
 
-      // ACTIVE + opened: bid only when profitable AND our wsXMR covers full debt.
-      if (debt === 0n) continue;
+      // ACTIVE + opened: bid only when profitable AND our wsXMR covers circulating debt.
+      const abandonedDebt = BigInt(v.abandonedBurnDebt?.toString() || 0);
+      const bidDebt = debt > abandonedDebt ? debt - abandonedDebt : 0n;
+      if (bidDebt === 0n) continue;
       let bidPool = null;
       try {
         bidPool = await c.fetchRetry(() => c.program.account.marketPool.fetch(c.marketPool));
       } catch {}
-      const prof = await evaluateBidProfitability(auction, debt, bidPool, now);
+      const effectiveAuction = bidDebt < debt
+        ? {
+            ...auction,
+            offeredCollateral: (BigInt(auction.offeredCollateral.toString()) * bidDebt) / debt,
+          }
+        : auction;
+      const prof = await evaluateBidProfitability(effectiveAuction, bidDebt, bidPool, now);
       if (!prof.ok) {
         console.log(
           `    skip bid (${prof.reason}): X=${prof.xBps}bps payout=${prof.payout} < minPayout=${prof.minPayout} (debtCost=${prof.debtCost}, margin=${BID_MIN_PROFIT_BPS}bps)`
@@ -536,15 +528,13 @@ async function pass() {
       const bal = await getAccount(c.conn, ata, undefined, TOKEN_2022_PROGRAM_ID)
         .then((a) => BigInt(a.amount.toString()))
         .catch(() => 0n);
-      if (bal < debt) {
-        console.log(`    active auction profitable at X=${prof.xBps}bps, need ${debt} wsXMR — have ${bal}`);
+      if (bal < bidDebt) {
+        console.log(`    active auction profitable at X=${prof.xBps}bps, need ${bidDebt} wsXMR — have ${bal}`);
         continue;
       }
       try {
-        const kickerCollAta = getAssociatedTokenAddressSync(c.collateralMint, auction.kicker, true, TOKEN_PROGRAM_ID);
         const bidderCollAta = getAssociatedTokenAddressSync(c.collateralMint, me.publicKey, true, TOKEN_PROGRAM_ID);
         const pre = await ataCreations([
-          { ata: kickerCollAta, owner: auction.kicker, mint: c.collateralMint, programId: TOKEN_PROGRAM_ID },
           { ata: bidderCollAta, owner: me.publicKey, mint: c.collateralMint, programId: TOKEN_PROGRAM_ID },
         ]);
         const post = wsol.unwrapSolInstructions(me.publicKey, c.collateralMint);
@@ -554,7 +544,6 @@ async function pass() {
             vault: vaultKey,
             auction: aucKey,
             collateralMint: c.collateralMint,
-            kickerCollateralAta: kickerCollAta,
             kickerPendingReturns: c.pendingReturns(auction.kicker),
             programCollateralPool: c.programCollateralVault,
             bidderCollateralAta: bidderCollAta,
@@ -568,7 +557,7 @@ async function pass() {
           }).preInstructions(pre).postInstructions(post),
           []
         );
-        console.log(`    BID — cleared ${debt} debt at X=${prof.xBps}bps (payout ${prof.payout} >= min ${prof.minPayout}) — ${sig}`);
+        console.log(`    BID — cleared ${bidDebt} debt at X=${prof.xBps}bps (payout ${prof.payout} >= min ${prof.minPayout}) — ${sig}`);
       } catch (e) {
         console.log(`    bid failed: ${e.message?.slice(0, 120)}`);
       }

@@ -938,8 +938,22 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
       "LP must receive exactly the configured mint fee"
     );
 
-    // Terminal request rent is recoverable by the initiator. The closed PDA
-    // must be gone, not merely marked with another terminal flag.
+    // F1 regression: closing a completed mint immediately (atomic reveal +
+    // finalize + close) must be rejected so the LP has the grace window to
+    // sweep the Monero deposit from revealed_secret.
+    await expectReject(
+      program.methods
+        .closeMintRequest()
+        .accounts({ initiator: user.publicKey, mintRequest: completedMint.req })
+        .signers([user])
+        .rpc(),
+      "DeadlineNotExpired"
+    );
+
+    // Once the secret-close grace window (10s in test-lifecycle, 7d in prod)
+    // elapses, terminal request rent is recoverable by the initiator.
+    const completedReqState = await program.account.mintRequest.fetch(completedMint.req);
+    await waitChainTime(conn, Number(completedReqState.timeout.toString()) + 10);
     await program.methods
       .closeMintRequest()
       .accounts({ initiator: user.publicKey, mintRequest: completedMint.req })
@@ -947,7 +961,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
       .rpc();
     assert.isNull(
       await conn.getAccountInfo(completedMint.req),
-      "closing a completed mint must reclaim the request account"
+      "closing a completed mint after the sweep grace window must reclaim the request account"
     );
   });
 
@@ -3083,7 +3097,6 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
         vault: vault3,
         auction: auc3,
         collateralMint,
-        kickerCollateralAta: keeperCollAta,
         bondEscrow: bondOf(vault3),
         vaultCollateralEscrow: vault3Escrow,
         kickerPendingReturns: pendingOf(keeper.publicKey),
@@ -3572,7 +3585,6 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
           vault,
           auction: auctionOf(vault),
           collateralMint,
-          kickerCollateralAta: kColl,
           kickerPendingReturns: pendingOf(keeper.publicKey),
           programCollateralPool: programCollateralVault,
           bidderCollateralAta: bidderCollAta,
@@ -3589,13 +3601,15 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
       "InvalidWsxmrAccount"
     );
 
+    const kickerPrBeforeBid = BigInt(
+      (await program.account.pendingReturns.fetch(pendingOf(keeper.publicKey))).collateralAmount.toString()
+    );
     await rpcWithCu(
       program.methods.bid().accounts({
         bidder: bidder.publicKey,
         vault,
         auction: auctionOf(vault),
         collateralMint,
-        kickerCollateralAta: kColl,
         kickerPendingReturns: pendingOf(keeper.publicKey),
         programCollateralPool: programCollateralVault,
         bidderCollateralAta: bidderCollAta,
@@ -3612,6 +3626,13 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
     const v = await program.account.vault.fetch(vault);
     assert.isFalse(v.kickActive);
     assert.equal(v.normalizedDebt.toString(), "0");
+    const kickerPrAfterBid = BigInt(
+      (await program.account.pendingReturns.fetch(pendingOf(keeper.publicKey))).collateralAmount.toString()
+    );
+    assert.isTrue(
+      kickerPrAfterBid > kickerPrBeforeBid,
+      "F3: bid() must credit kicker bond + chip to PendingReturns"
+    );
     const bidBal = await getAccount(
       conn,
       bidderCollAta,
@@ -3710,5 +3731,366 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
       );
       assert.equal(after.collateralAmount.toString(), "0");
     }
+  });
+
+  it("F1 & F2 regression: abandoned burn does not deadlock whole-debt auction and secret-bearing burn close respects grace", async function () {
+    this.timeout(180000);
+    // Dedicated fresh LP vault so debt & collateral are completely isolated.
+    const lpAb = Keypair.generate();
+    const holderAb = Keypair.generate();
+    await airdrop(lpAb.publicKey, 10);
+    await airdrop(holderAb.publicKey, 5);
+    const lpAbCollAta = await createCollAta(collateralMint, lpAb.publicKey);
+    const holderAbCollAta = await createCollAta(collateralMint, holderAb.publicKey);
+    await mintTo(conn, admin, collateralMint, lpAbCollAta, admin, 100_000_000_000n, [], undefined, TOKEN_PROGRAM_ID); // 100 SOL
+    const lpAbWsxmrAta = await createToken2022Ata(wsxmrMint, lpAb.publicKey);
+    const holderAbWsxmrAta = await createToken2022Ata(wsxmrMint, holderAb.publicKey);
+    await program.methods
+      .initializePendingReturns()
+      .accounts({
+        owner: holderAb.publicKey,
+        pendingReturns: pendingOf(holderAb.publicKey),
+        systemProgram: SystemProgram.programId,
+      })
+      .signers([holderAb])
+      .rpc();
+
+    const [vaultAb] = findPda([VAULT_SEED, lpAb.publicKey.toBuffer()], programId);
+    const [vaultAbEscrow] = findPda([VAULT_COLLATERAL_SEED, vaultAb.toBuffer()], programId);
+    const [allowAb] = findPda([VAULT_ALLOWLIST_SEED, lpAb.publicKey.toBuffer()], programId);
+    await program.methods
+      .setVaultAllowlist(lpAb.publicKey, true)
+      .accounts({
+        authority: admin.publicKey,
+        globalState,
+        vaultAllowlistEntry: allowAb,
+        systemProgram: SystemProgram.programId,
+      })
+      .rpc();
+    await program.methods
+      .createVault()
+      .accounts({
+        lp: lpAb.publicKey,
+        vault: vaultAb,
+        globalState,
+        vaultAllowlistEntry: allowAb,
+        collateralMint,
+        vaultCollateralEscrow: vaultAbEscrow,
+        collateralTokenProgram: TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      })
+      .signers([lpAb])
+      .rpc();
+    const mpBeforeAb = await program.account.marketPool.fetch(marketPool);
+    if (BigInt(mpBeforeAb.bootstrapDebtCap.toString()) === 0n) {
+      await setCaps(100n * WSXMR_UNIT, 50n * WSXMR_UNIT);
+    }
+    // 12 SOL/wsXMR threshold, short burn timeout (15s), 30 SOL deposit.
+    await program.methods
+      .setThreshold(new BN(MIN_THRESHOLD.toString()))
+      .accounts({ lp: lpAb.publicKey, vault: vaultAb })
+      .signers([lpAb])
+      .rpc();
+    await program.methods
+      .setBurnTimeout(new BN(15))
+      .accounts({ lp: lpAb.publicKey, vault: vaultAb })
+      .signers([lpAb])
+      .rpc();
+    await program.methods
+      .depositCollateral(new BN((30_000_000_000n).toString()))
+      .accounts({
+        lp: lpAb.publicKey,
+        vault: vaultAb,
+        globalState,
+        marketPool,
+        auction: null,
+        collateralMint,
+        lpCollateralAta: lpAbCollAta,
+        vaultCollateralEscrow: vaultAbEscrow,
+        bondEscrow: null,
+        kickerPendingReturns: null,
+        programCollateralPool: null,
+        collateralTokenProgram: TOKEN_PROGRAM_ID,
+      })
+      .signers([lpAb])
+      .rpc();
+
+    // Mint 0.2 wsXMR to holderAb (total vault debt = 0.2 wsXMR, 0% fee).
+    const mintAmt = 20_000_000n;
+    const xmrAmt = mintAmt * XMR_TO_WSXMR_DIVISOR;
+    const mSec = makeSecret();
+    const mLpSec = makeSecret();
+    const mNonce = newRequestNonce();
+    const mId = mintRequestId(holderAb.publicKey, vaultAb, xmrAmt, mSec.commitment, mNonce);
+    const [mReq] = findPda([MINT_REQUEST_SEED, holderAb.publicKey.toBuffer(), mId], programId);
+    await rpcWithCu(
+      program.methods
+        .initiateMint(
+          new BN(xmrAmt.toString()),
+          Array.from(mSec.commitment),
+          Array.from(mSec.pubKey),
+          Array.from(mId),
+          0,
+          new BN(0)
+        )
+        .accounts({
+          initiator: holderAb.publicKey,
+          recipient: holderAb.publicKey,
+          vault: vaultAb,
+          globalState,
+          marketPool,
+          mintRequest: mReq,
+          solEscrow,
+          initiatorPendingReturns: pendingOf(holderAb.publicKey),
+          systemProgram: SystemProgram.programId,
+        }),
+      [holderAb]
+    );
+    await rpcWithCu(
+      program.methods
+        .provideLpKey(
+          Array.from(mLpSec.pubKey),
+          Array.from(mLpSec.pubKey),
+          Array.from(mLpSec.commitment)
+        )
+        .accounts({
+          lp: lpAb.publicKey,
+          vault: vaultAb,
+          globalState,
+          marketPool,
+          mintRequest: mReq,
+        }),
+      [lpAb]
+    );
+    await rpcWithCu(
+      program.methods
+        .setMintReady()
+        .accounts({
+          lp: lpAb.publicKey,
+          vault: vaultAb,
+          globalState,
+          marketPool,
+          mintRequest: mReq,
+        }),
+      [lpAb]
+    );
+    await rpcWithCu(
+      program.methods
+        .revealSecret(Array.from(mSec.secret))
+        .accounts({
+          caller: holderAb.publicKey,
+          mintRequest: mReq,
+        }),
+      [holderAb]
+    );
+    await rpcWithCu(
+      program.methods
+        .finalizeMint()
+        .accounts({
+          caller: holderAb.publicKey,
+          vault: vaultAb,
+          globalState,
+          marketPool,
+          mintRequest: mReq,
+          wsxmrMint,
+          recipientWsxmrAta: holderAbWsxmrAta,
+          lpWsxmrAta: lpAbWsxmrAta,
+          pendingReturns: pendingOf(holderAb.publicKey),
+          collateralMint,
+          vaultCollateralEscrow: vaultAbEscrow,
+          collateralEscrow: programCollateralVault,
+          collateralTokenProgram: TOKEN_PROGRAM_ID,
+          tokenProgram: TOKEN_2022_PROGRAM_ID,
+          systemProgram: SystemProgram.programId,
+        }),
+      [holderAb]
+    );
+
+    // Holder burns half (0.1 wsXMR), LP proposes hash, user never commits -> LP abandons.
+    const burnHalf = 10_000_000n;
+    const bSec = makeSecret();
+    const bLpSec = makeSecret();
+    const bId = burnRequestId(holderAb.publicKey, vaultAb, burnHalf, newRequestNonce());
+    const [bReq] = findPda([BURN_REQUEST_SEED, holderAb.publicKey.toBuffer(), bId], programId);
+    await rpcWithCu(
+      program.methods
+        .requestBurn(
+          new BN(burnHalf.toString()),
+          Array.from(bSec.commitment),
+          Array.from(bSec.pubKey),
+          Array.from(bSec.pubKey),
+          Array.from(bId),
+          0
+        )
+        .accounts({
+          user: holderAb.publicKey,
+          vault: vaultAb,
+          globalState,
+          marketPool,
+          burnRequest: bReq,
+          userPendingReturns: pendingOf(holderAb.publicKey),
+          wsxmrMint,
+          userWsxmrAta: holderAbWsxmrAta,
+          tokenProgram: TOKEN_2022_PROGRAM_ID,
+          systemProgram: SystemProgram.programId,
+        }),
+      [holderAb]
+    );
+    await rpcWithCu(
+      program.methods
+        .proposeHash(
+          Array.from(bLpSec.commitment),
+          Array.from(bLpSec.pubKey)
+        )
+        .accounts({
+          lp: lpAb.publicKey,
+          vault: vaultAb,
+          burnRequest: bReq,
+          globalState,
+        }),
+      [lpAb]
+    );
+    const bReqProposed = await program.account.burnRequest.fetch(bReq);
+    await waitChainTime(conn, Number(bReqProposed.deadline.toString()) + 1);
+    await rpcWithCu(
+      program.methods.abandonProposedBurn().accounts({
+        lp: lpAb.publicKey,
+        vault: vaultAb,
+        globalState,
+        burnRequest: bReq,
+        systemProgram: SystemProgram.programId,
+      }),
+      [lpAb]
+    );
+
+    const vAfterAbandon = await program.account.vault.fetch(vaultAb);
+    assert.equal(
+      vAfterAbandon.abandonedBurnDebt.toString(),
+      burnHalf.toString(),
+      "F2: abandon_proposed_burn must track abandoned_burn_debt"
+    );
+
+    // Raise threshold so vaultAb becomes kickable while holding 0.1 circulating + 0.1 abandoned debt.
+    await program.methods
+      .setThreshold(new BN((250_000_000_000n).toString()))
+      .accounts({ lp: lpAb.publicKey, vault: vaultAb })
+      .signers([lpAb])
+      .rpc();
+
+    const keeperCollAta2 = collateralAta(collateralMint, keeper.publicKey);
+    await mintTo(conn, admin, collateralMint, keeperCollAta2, admin, 5_000_000_000n, [], undefined, TOKEN_PROGRAM_ID);
+    const aucAb = auctionOf(vaultAb);
+    await rpcWithCu(
+      program.methods.kick().accounts({
+        kicker: keeper.publicKey,
+        vault: vaultAb,
+        auction: aucAb,
+        collateralMint,
+        kickerCollateralAta: keeperCollAta2,
+        kickerPendingReturns: pendingOf(keeper.publicKey),
+        bondEscrow: bondOf(vaultAb),
+        globalState,
+        marketPool,
+        collateralTokenProgram: TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      }),
+      [keeper]
+    );
+    const aucAbState = await program.account.auction.fetch(aucAb);
+    // Wait out grace + open delay (test-lifecycle: 10s + 5s)
+    await waitChainTime(conn, Number(aucAbState.kickTime.toString()) + 16);
+    await rpcWithCu(
+      program.methods.openAuction().accounts({
+        caller: keeper.publicKey,
+        vault: vaultAb,
+        auction: aucAb,
+      }),
+      [keeper]
+    );
+    const aucAbOpen = await program.account.auction.fetch(aucAb);
+    await waitChainTime(conn, Number(aucAbOpen.openTime.toString()) + 12);
+
+    // holderAb holds ONLY the remaining 0.1 wsXMR circulating supply (half of vault debt).
+    // Pre-F2 this deadlocked with InsufficientFunds; post-F2 bid() clears the 0.1 circulating
+    // share and leaves the 0.1 abandoned liability + pro-rata collateral intact on vaultAb.
+    await rpcWithCu(
+      program.methods.bid().accounts({
+        bidder: holderAb.publicKey,
+        vault: vaultAb,
+        auction: aucAb,
+        collateralMint,
+        kickerPendingReturns: pendingOf(keeper.publicKey),
+        programCollateralPool: programCollateralVault,
+        bidderCollateralAta: holderAbCollAta,
+        bondEscrow: bondOf(vaultAb),
+        globalState,
+        wsxmrMint,
+        bidderWsxmrAta: holderAbWsxmrAta,
+        vaultCollateralEscrow: vaultAbEscrow,
+        collateralTokenProgram: TOKEN_PROGRAM_ID,
+        tokenProgram: TOKEN_2022_PROGRAM_ID,
+      }),
+      [holderAb]
+    );
+    const vAfterBid = await program.account.vault.fetch(vaultAb);
+    assert.isFalse(vAfterBid.kickActive, "F2: bid must settle kick without deadlock");
+    assert.equal(
+      vAfterBid.abandonedBurnDebt.toString(),
+      burnHalf.toString(),
+      "F2: abandoned_burn_debt must stay intact until late claim or expiry"
+    );
+    assert.isAbove(
+      Number(vAfterBid.normalizedDebt.toString()),
+      0,
+      "F2: abandoned liability must remain in vault.normalized_debt"
+    );
+    assert.isAbove(
+      Number(vAfterBid.collateralAmount.toString()),
+      0,
+      "F2: abandoned liability's pro-rata collateral must remain in vault"
+    );
+
+    // Now holderAb reclaims the abandoned burn by revealing user_secret.
+    await rpcWithCu(
+      program.methods.resolveDeclinedProposal(Array.from(bSec.secret)).accounts({
+        caller: holderAb.publicKey,
+        vault: vaultAb,
+        globalState,
+        burnRequest: bReq,
+        userPendingReturns: pendingOf(holderAb.publicKey),
+        wsxmrMint,
+        userWsxmrAta: holderAbWsxmrAta,
+        tokenProgram: TOKEN_2022_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      }),
+      [holderAb]
+    );
+    const vAfterLateClaim = await program.account.vault.fetch(vaultAb);
+    assert.equal(
+      vAfterLateClaim.abandonedBurnDebt.toString(),
+      "0",
+      "F2: late claim must clear abandoned_burn_debt"
+    );
+
+    // F1 burn-side regression: user revealed user_secret, so immediate close must fail.
+    await expectReject(
+      program.methods
+        .closeBurnRequest()
+        .accounts({ user: holderAb.publicKey, burnRequest: bReq })
+        .signers([holderAb])
+        .rpc(),
+      "DeadlineNotExpired"
+    );
+    const bReqClaimed = await program.account.burnRequest.fetch(bReq);
+    await waitChainTime(conn, Number(bReqClaimed.deadline.toString()) + 10);
+    await program.methods
+      .closeBurnRequest()
+      .accounts({ user: holderAb.publicKey, burnRequest: bReq })
+      .signers([holderAb])
+      .rpc();
+    assert.isNull(
+      await conn.getAccountInfo(bReq),
+      "F1: burn request must close cleanly once secret-sweep grace expires"
+    );
   });
 });

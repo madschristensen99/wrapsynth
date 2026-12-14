@@ -8,7 +8,7 @@ pub mod utils;
 
 use instructions::*;
 
-declare_id!("2vCLnjBEyb95nDLQLrRpy5Sx2MbyzxZepMoDf5mkefCP");
+declare_id!("6kZK5ERhJci55hatQKiD1QEYFBHeBGKXsJDBXy37JHEr");
 
 #[program]
 pub mod wrapsynth_vault_manager {

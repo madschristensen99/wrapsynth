@@ -11,13 +11,14 @@
 // Crash-safety: the burn secret is persisted BEFORE propose_hash. If the LP
 // crashes after sending XMR, the persisted secret is the only path to recover.
 
-import { SystemProgram, ComputeBudgetProgram } from '@solana/web3.js';
+import { PublicKey, SystemProgram, ComputeBudgetProgram } from '@solana/web3.js';
 import { TOKEN_2022_PROGRAM_ID } from '@solana/spl-token';
 import { secrets, accounts } from '../../client/client.js';
 import * as moneroCrypto from '../moneroCrypto.js';
 import * as moneroWallet from '../moneroWallet.js';
 import { cfg } from './config.js';
 import { Alerter } from './alerts.js';
+import { recoverSecretFromTxHistory, anchorDiscriminator } from './secretRecovery.js';
 
 const ACTIVE = new Set(['requested', 'proposed', 'committed']);
 const TERMINAL = new Set(['completed', 'slashed', 'cancelled']);
@@ -64,12 +65,104 @@ export class BurnPipeline {
     // machine happened to start first. Every lockable burn is proposed: the
     // on-chain MAX_BURN_REQUESTS_PER_VAULT bound is the admission limit, and
     // deliberately expiring excess requests would pay par instead of XMR.
-    for (const { pubkey, request } of reqs) this.observeRequest(pubkey, request);
+    const liveIds = new Set();
+    for (const { pubkey, request } of reqs) {
+      liveIds.add(hex(request.requestId));
+      this.observeRequest(pubkey, request);
+    }
     for (const { pubkey, request } of reqs) this.maybeProcess(pubkey, request);
+    await this.reconcileVanished(liveIds);
     for (const id of this.tracked.keys()) {
       const e = this.tracked.get(id);
       if (e.finalStatus && TERMINAL.has(e.finalStatus)) this.tracked.delete(id);
     }
+  }
+
+  async reconcileVanished(liveIds) {
+    const now = Date.now();
+    for (const [id, entry] of Object.entries(this.store.data || {})) {
+      if (liveIds.has(id) || this.inFlight.has(id)) continue;
+      if (!entry?.lpSecret || !entry?.pda || !entry?.moneroTxHash) continue;
+      if (entry.sweptBack || entry.vanishedCompleted || entry.status === 'completed') continue;
+      if (entry.vanishedNextCheckAt && entry.vanishedNextCheckAt > now) continue;
+
+      const pda = new PublicKey(entry.pda);
+      let userSecretBuf = entry.recoveredUserSecretHex ? Buffer.from(entry.recoveredUserSecretHex, 'hex') : null;
+      if (!userSecretBuf) {
+        const info = await this.client.fetchRetry(() => this.client.conn.getAccountInfo(pda)).catch(() => undefined);
+        if (info === undefined || info !== null) continue;
+
+        const found = await recoverSecretFromTxHistory({
+          connection: this.client.conn,
+          programId: this.client.programId,
+          pda,
+          instructionNames: ['claim_slashed_collateral', 'resolve_declined_proposal'],
+        }).catch((e) => {
+          this.log(`[burn ${id.slice(0, 8)}] tx-history user_secret recovery failed: ${e.message ?? e}`);
+          return undefined;
+        });
+        if (found === undefined) continue;
+        if (found?.secret) {
+          userSecretBuf = found.secret;
+          this.store.set(id, {
+            recoveredUserSecretHex: found.secret.toString('hex'),
+            recoveredUserSecretTx: found.signature,
+          });
+          this.log(`[burn ${id.slice(0, 8)}] recovered user_secret for closed PDA from tx ${found.signature}`);
+          await this.alerter.alert(
+            `burn-vanished-recovered:${id}`,
+            `CRITICAL: BurnRequest PDA ${entry.pda} closed before sweep-back; recovered user_secret from tx ${found.signature} and retrying sweep-back`,
+          );
+        } else {
+          // Check whether settle_burn succeeded normally (user received XMR).
+          const settled = await this._hasConfirmedIx(pda, 'settle_burn').catch(() => null);
+          if (settled === true) {
+            this.store.set(id, { status: 'completed', vanishedCompleted: true });
+          } else if (settled === false) {
+            await this.alerter.alert(
+              `burn-vanished-unrecovered:${id}`,
+              `CRITICAL: BurnRequest PDA ${entry.pda} with relayed XMR tx ${entry.moneroTxHash} vanished without settle_burn or recoverable user_secret — manual inspection required`,
+            );
+            this.store.set(id, { vanishedNextCheckAt: now + cfg.sweepRetryMaxMs });
+          }
+          continue;
+        }
+      }
+
+      const meta = this.tracked.get(id) || { pda: entry.pda, status: 'slashed' };
+      await this.sweepBack(id, { userSecret: userSecretBuf, status: { slashed: {} } }, meta);
+    }
+  }
+
+  async _hasConfirmedIx(pda, ixName) {
+    const disc = anchorDiscriminator(ixName);
+    const progStr = this.client.programId.toBase58();
+    const sigs = await this.client.conn.getSignaturesForAddress(pda, { limit: 25 }, 'confirmed');
+    for (const info of sigs) {
+      if (info.err) continue;
+      const tx = await this.client.conn.getTransaction(info.signature, {
+        maxSupportedTransactionVersion: 0,
+        commitment: 'confirmed',
+      });
+      if (!tx || tx.meta?.err) continue;
+      const msg = tx.transaction?.message;
+      if (!msg) continue;
+      const keys = [];
+      if (typeof msg.getAccountKeys === 'function') {
+        const resolved = msg.getAccountKeys({ accountKeysFromLookups: tx.meta?.loadedAddresses });
+        for (let i = 0; i < resolved.length; i++) keys.push(resolved.get(i)?.toBase58?.() ?? '');
+      } else {
+        for (const k of msg.staticAccountKeys || msg.accountKeys || []) keys.push(typeof k === 'string' ? k : k.toBase58());
+      }
+      for (const ix of msg.compiledInstructions || msg.instructions || []) {
+        if (keys[ix.programIdIndex] !== progStr) continue;
+        const data = typeof ix.data === 'string'
+          ? Buffer.from((await import('@coral-xyz/anchor')).default.utils.bytes.bs58.decode(ix.data))
+          : Buffer.from(ix.data || []);
+        if (data.length >= 8 && data.subarray(0, 8).equals(disc)) return true;
+      }
+    }
+    return false;
   }
 
   observeRequest(pda, req) {

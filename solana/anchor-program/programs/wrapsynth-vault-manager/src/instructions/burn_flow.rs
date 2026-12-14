@@ -111,8 +111,11 @@ pub fn request_burn(
         .pending_burn_debt
         .checked_add(wsxmr_amount)
         .ok_or(WrapSynthError::MathOverflow)?;
+    let cumulative_reserved = cumulative_burn_debt
+        .checked_add(vault.abandoned_burn_debt)
+        .ok_or(WrapSynthError::MathOverflow)?;
     require!(
-        cumulative_burn_debt <= actual_debt,
+        cumulative_reserved <= actual_debt,
         WrapSynthError::BurnExceedsVaultDebt
     );
 
@@ -258,7 +261,9 @@ pub fn redeem_par(ctx: Context<RedeemPar>, wsxmr_amount: u64) -> Result<()> {
     // Redemptions must not consume that reservation ahead of them; otherwise a
     // burn can later settle into zero remaining debt while still paying its par
     // collateral, making the LP pay for the same obligation twice.
-    let redeemable_debt = actual_debt.saturating_sub(vault.pending_burn_debt);
+    let redeemable_debt = actual_debt
+        .saturating_sub(vault.pending_burn_debt)
+        .saturating_sub(vault.abandoned_burn_debt);
     require!(
         wsxmr_amount <= redeemable_debt,
         WrapSynthError::BurnExceedsVaultDebt
@@ -687,6 +692,7 @@ pub fn claim_slashed_collateral(
         ctx.bumps.user_pending_returns,
     )?;
     request.user_secret = user_secret;
+    request.deadline = Clock::get()?.unix_timestamp;
 
     let vault_account_info = ctx.accounts.vault.to_account_info();
     let vault = &mut ctx.accounts.vault;
@@ -726,6 +732,7 @@ pub fn claim_slashed_collateral(
                 COLLATERAL_TOKEN_DECIMALS,
             )?;
         }
+        emit_burn_lifecycle(request, BURN_EVENT_SLASHED);
         msg!(
             "Auction burn slash claimed for {:?}: {} collateral",
             request.request_id,
@@ -1019,6 +1026,7 @@ pub fn resolve_declined_proposal(
         WrapSynthError::InvalidUserSecret
     );
     request.user_secret = user_secret;
+    request.deadline = clock.unix_timestamp;
 
     if !late_claim {
         let vault = &mut ctx.accounts.vault;
@@ -1039,12 +1047,18 @@ pub fn resolve_declined_proposal(
         }
 
         vault.active_burn_count = vault.active_burn_count.saturating_sub(1);
-    vault.pending_burn_debt = vault.pending_burn_debt.saturating_sub(request.wsxmr_amount);
+        vault.pending_burn_debt = vault.pending_burn_debt.saturating_sub(request.wsxmr_amount);
         request.status = BurnStatus::Cancelled;
         emit_burn_lifecycle(request, BURN_EVENT_PROPOSAL_DECLINED);
     } else {
         // Clear the flag so the late claim cannot execute twice.
+        ctx.accounts.vault.abandoned_burn_debt = ctx
+            .accounts
+            .vault
+            .abandoned_burn_debt
+            .saturating_sub(request.wsxmr_amount);
         request.abandoned = false;
+        emit_burn_lifecycle(request, BURN_EVENT_PROPOSAL_DECLINED);
     }
 
     // Restore wsXMR to holder
@@ -1105,6 +1119,10 @@ pub fn abandon_proposed_burn(ctx: Context<AbandonProposedBurn>) -> Result<()> {
 
     vault.active_burn_count = vault.active_burn_count.saturating_sub(1);
     vault.pending_burn_debt = vault.pending_burn_debt.saturating_sub(request.wsxmr_amount);
+    vault.abandoned_burn_debt = vault
+        .abandoned_burn_debt
+        .checked_add(request.wsxmr_amount)
+        .ok_or(WrapSynthError::MathOverflow)?;
 
     // Do NOT restore wsXMR — the user must reveal userSecret via
     // resolve_declined_proposal to reclaim it, which also gives the LP the key
@@ -1139,9 +1157,15 @@ pub fn expire_abandoned_burn(ctx: Context<ExpireAbandonedBurn>) -> Result<()> {
 
     let vault = &mut ctx.accounts.vault;
     let global = &mut ctx.accounts.global_state.load_mut()?;
-    let normalized_burn = normalize_debt(request.wsxmr_amount, global.global_debt_index)
+    let actual_debt = get_actual_debt(vault.normalized_debt, global.global_debt_index);
+    let reducible = actual_debt.saturating_sub(vault.pending_burn_debt);
+    let extinguish = request.wsxmr_amount.min(reducible);
+    let normalized_burn = normalize_debt(extinguish, global.global_debt_index)
         .min(vault.normalized_debt);
     vault.normalized_debt = vault.normalized_debt.saturating_sub(normalized_burn);
+    vault.abandoned_burn_debt = vault
+        .abandoned_burn_debt
+        .saturating_sub(request.wsxmr_amount);
     global.global_total_debt = global
         .global_total_debt
         .saturating_sub(get_actual_debt(normalized_burn, global.global_debt_index));
@@ -1174,6 +1198,13 @@ pub fn close_burn_request(ctx: Context<CloseBurnRequest>) -> Result<()> {
         _ => false,
     };
     require!(terminal, WrapSynthError::InvalidStatus);
+    if request.user_secret != [0u8; 32] {
+        let now = Clock::get()?.unix_timestamp;
+        require!(
+            now >= request.deadline.saturating_add(SECRET_CLOSE_GRACE_SECONDS),
+            WrapSynthError::DeadlineNotExpired
+        );
+    }
     msg!("Burn request closed: {:?}", request.request_id);
     Ok(())
 }

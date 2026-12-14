@@ -5,7 +5,7 @@
  * IDL can be found at `target/idl/wrapsynth_vault_manager.json`.
  */
 export type WrapsynthVaultManager = {
-  "address": "2vCLnjBEyb95nDLQLrRpy5Sx2MbyzxZepMoDf5mkefCP",
+  "address": "6kZK5ERhJci55hatQKiD1QEYFBHeBGKXsJDBXy37JHEr",
   "metadata": {
     "name": "wrapsynthVaultManager",
     "version": "0.1.0",
@@ -847,10 +847,6 @@ export type WrapsynthVaultManager = {
           "name": "collateralMint"
         },
         {
-          "name": "kickerCollateralAta",
-          "writable": true
-        },
-        {
           "name": "bidderCollateralAta",
           "writable": true
         },
@@ -858,9 +854,8 @@ export type WrapsynthVaultManager = {
           "name": "kickerPendingReturns",
           "docs": [
             "Kicker's PendingReturns PDA — created at kick time, so always present.",
-            "Receives the bond refund when the kick cancels because debt hit zero",
-            "(e.g. holders redeemed the vault down at par): a cured or wrongful kick",
-            "must never cost the kicker (M5)."
+            "Receives the bond refund (and chip on bid settlement) so a closed kicker",
+            "WSOL ATA can never block liquidation or zero-debt resolution (M5)."
           ],
           "writable": true,
           "pda": {
@@ -6523,10 +6518,6 @@ export type WrapsynthVaultManager = {
           "name": "collateralMint"
         },
         {
-          "name": "kickerCollateralAta",
-          "writable": true
-        },
-        {
           "name": "bondEscrow",
           "writable": true,
           "pda": {
@@ -11057,6 +11048,16 @@ export type WrapsynthVaultManager = {
               "wsXMR debt reserved by non-terminal burn requests. Debt is reduced only",
               "at settlement, so this separate cumulative reservation prevents parallel",
               "burns from exceeding the vault's actual debt."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "abandonedBurnDebt",
+            "docs": [
+              "wsXMR debt reserved by abandoned proposed burns awaiting late user claim",
+              "or 30-day permissionless expiry. Excluded from circulating auction/repay/",
+              "redeem debt so single-LP auctions cannot deadlock and abandoned liability",
+              "remains backed until claimed or expired."
             ],
             "type": "u64"
           },

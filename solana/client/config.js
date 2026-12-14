@@ -16,13 +16,20 @@ export const DEFAULT_CONFIG_PATH = path.join(
   'devnet',
   'devnet-config.json'
 );
-export const IDL_PATH = path.join(
+const TARGET_IDL_PATH = path.join(
   SOLANA_ROOT,
   'anchor-program',
   'target',
   'idl',
   'wrapsynth_vault_manager.json'
 );
+const COMMITTED_IDL_PATH = path.join(
+  SOLANA_ROOT,
+  'anchor-program',
+  'idl',
+  'wrapsynth_vault_manager.json'
+);
+export const IDL_PATH = fs.existsSync(TARGET_IDL_PATH) ? TARGET_IDL_PATH : COMMITTED_IDL_PATH;
 export const ORACLE_MOCK_IDL_PATH = null;
 
 export function loadConfig(configPath = process.env.DEVNET_CONFIG || DEFAULT_CONFIG_PATH) {

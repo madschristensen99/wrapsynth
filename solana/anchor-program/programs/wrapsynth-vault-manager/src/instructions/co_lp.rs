@@ -237,7 +237,7 @@ pub fn set_oracle_enabled(ctx: Context<SetOracleEnabled>, enabled: bool) -> Resu
     }
     // Risk-increasing direction: activation re-prices every vault's liquidation
     // threshold in one transaction, so it goes through the same two-step
-    // timelock as cap increases. This gives keepers and the pause pipeline a
+    // timelock as cap increases. This gives keepers and holders a
     // full day to review market depth before the new terms go live.
     let now = Clock::get()?.unix_timestamp;
     let proposal_expired = pool.oracle_enable_after > 0
@@ -1100,7 +1100,9 @@ pub fn unwind_co_lp(ctx: Context<UnwindCoLP>) -> Result<()> {
     // value without reducing any obligation, so return only that excess to the
     // LP's wsXMR account.
     let actual_debt_before_burn = get_actual_debt(vault.normalized_debt, global_debt_index);
-    let burnable_debt = actual_debt_before_burn.saturating_sub(vault.pending_burn_debt);
+    let burnable_debt = actual_debt_before_burn
+        .saturating_sub(vault.pending_burn_debt)
+        .saturating_sub(vault.abandoned_burn_debt);
     let vault_wsxmr_burn = vault_wsxmr_total.min(burnable_debt);
     if vault_wsxmr_burn > 0 {
         let seeds: &[&[u8]] = &[MARKET_POOL_SEED, &[market_bump]];

@@ -344,7 +344,10 @@ async function openUserPosition(user, lp, vault, vaultEscrow, wsxmrAmount, tag) 
   const deadline = BigInt(Math.floor(Date.now() / 1000) + 24 * 3600);
   const rid = colpRequestId(user.publicKey, vault, wsxmrAmount, 1n, deadline, n);
   const reqPda = colpRequestOf(rid, user.publicKey);
-  const posPda = colpPositionOf(vault, user.publicKey, n);
+  // position_nonce is u64::from_le_bytes(request_id[0..8]) on-chain (M4), not the
+  // local random nonce that only feeds the request-id hash.
+  const posNonce = rid.readBigUInt64LE(0);
+  const posPda = colpPositionOf(vault, user.publicKey, posNonce);
   if (await conn.getAccountInfo(posPda)) {
     console.log(`[skip] position ${tag} already exists`);
     return 0n;
@@ -544,7 +547,76 @@ async function main() {
       }
     }
     const { vault, vaultEscrow } = await ensureVaultSeeded(lp, expectCollPerPos + COLLATERAL_UNIT / 50n, false);
-    await openUserPosition(user, lp, vault, vaultEscrow, DIST_POS_WS, `dist${i + 1}`);
+    // Fresh-pool constraint: user request/fulfill entries are rejected until the
+    // short TWAP window fully elapses (co_lp.rs require_colp_spot_twap_band —
+    // immature history fails closed for third-party requests). LP direct opens
+    // use the lax bootstrap gate, so distribution vaults self-open here; the
+    // oracle-credit-carrying user positions can be added later once the pool is
+    // mature (they are unnecessary in the static bootstrap-cap launch mode).
+    // Each dist LP therefore needs its own wsXMR leg — top up from the user
+    // stockpile first, then the seed LP remainder.
+    const lpWsBal = await wsBalance(lp.publicKey);
+    if (lpWsBal < DIST_POS_WS) {
+      let needWs = DIST_POS_WS - lpWsBal;
+      for (const src of [user, seedLp]) {
+        if (needWs <= 0n) break;
+        const srcBal = await wsBalance(src.publicKey);
+        const amt = srcBal < needWs ? srcBal : needWs;
+        if (amt <= 0n) continue;
+        const tx = new Transaction().add(
+          createTransferInstruction(
+            wsAta(src.publicKey), wsAta(lp.publicKey), src.publicKey, amt, [], TOKEN_2022_PROGRAM_ID
+          )
+        );
+        await send(tx, [src]);
+        needWs -= amt;
+      }
+    }
+    // Exact proportional collateral must be recomputed per iteration: rounding
+    // shifts the ratio slightly with every open.
+    const poolNow = await program.account.marketPool.fetch(marketPool);
+    const crN = BigInt(poolNow.collateralReserve.toString());
+    const wrN = BigInt(poolNow.wsxmrReserve.toString());
+    const exactCollN = (DIST_POS_WS * crN + wrN - 1n) / wrN;
+    const posNonceDirect = await nonce();
+    const posPdaDirect = colpPositionOf(vault, lp.publicKey, posNonceDirect);
+    if (await conn.getAccountInfo(posPdaDirect)) {
+      console.log(`[skip] dist${i + 1} position exists`);
+      continue;
+    }
+    await rpc(
+      `colp_direct_dist${i + 1}`,
+      program.methods
+        .userOpenCoLp(
+          new BN(DIST_POS_WS.toString()),
+          new BN(exactCollN.toString()),
+          new BN(posNonceDirect.toString())
+        )
+        .accounts({
+          lp: lp.publicKey,
+          vault,
+          globalState,
+          marketPool,
+          coLpPosition: posPdaDirect,
+          collateralMint,
+          wsxmrMint,
+          vaultCollateralEscrow: vaultEscrow,
+          marketCollateralVault,
+          marketWsxmrVault,
+          lpWsxmrAta: wsAta(lp.publicKey),
+          collateralTokenProgram: TOKEN_PROGRAM_ID,
+          tokenProgram: TOKEN_2022_PROGRAM_ID,
+          systemProgram: SystemProgram.programId,
+        }),
+      [lp]
+    );
+    evidence.positions.push({
+      tag: `dist${i + 1}`,
+      vault: vault.toBase58(),
+      wsxmrAmount: DIST_POS_WS.toString(),
+      collateralAmount: exactCollN.toString(),
+      direct: true,
+    });
   }
 
   // ── phase 4: verify floors ─────────────────────────────────────────────

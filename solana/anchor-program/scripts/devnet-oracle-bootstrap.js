@@ -152,7 +152,10 @@ async function openExternalPosition(user, lp, vault, vaultEscrow, shareTarget, e
   const deadline = BigInt(Math.floor(Date.now() / 1000) + 24 * 3600);
   const rid = colpRequestId(user.publicKey, vault, wsxmrAmount, 1n, deadline, n);
   const reqPda = colpRequestOf(rid, user.publicKey);
-  const posPda = colpPositionOf(vault, user.publicKey, n);
+  // position_nonce is u64::from_le_bytes(request_id[0..8]) on-chain (M4), not the
+  // local random nonce that only feeds the request-id hash.
+  const posNonce = rid.readBigUInt64LE(0);
+  const posPda = colpPositionOf(vault, user.publicKey, posNonce);
   await rpc(`oracle_request_${n}`, program.methods.requestCoLp(
     new BN(wsxmrAmount.toString()), new BN("1"), new BN(deadline.toString()), Array.from(rid)
   ).accounts({

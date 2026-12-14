@@ -319,6 +319,10 @@ pub fn resolve_burn_for_auction(ctx: Context<ResolveBurnForAuction>) -> Result<(
             crate::utils::math::release_burn_lock(vault, total_locked);
             vault.active_burn_count = vault.active_burn_count.saturating_sub(1);
             vault.pending_burn_debt = vault.pending_burn_debt.saturating_sub(request.wsxmr_amount);
+            vault.abandoned_burn_debt = vault
+                .abandoned_burn_debt
+                .checked_add(request.wsxmr_amount)
+                .ok_or(WrapSynthError::MathOverflow)?;
             let global = &mut ctx.accounts.global_state.load_mut()?;
             global.global_pending_burn_debt = global
                 .global_pending_burn_debt
@@ -462,11 +466,13 @@ pub fn bid(ctx: Context<Bid>) -> Result<()> {
     require!(auction.auction_opened, WrapSynthError::BidNotOpen);
 
     let global_debt_index = ctx.accounts.global_state.load()?.global_debt_index;
-    let debt = get_actual_debt(vault.normalized_debt, global_debt_index);
+    let total_debt = get_actual_debt(vault.normalized_debt, global_debt_index);
+    let debt = total_debt.saturating_sub(vault.abandoned_burn_debt);
     if debt == 0 {
         // Debt hit zero before a bid concluded the auction — e.g. holders
-        // redeemed the vault down at par. That is a cure outcome, so the kicker
-        // is refunded through PendingReturns exactly like a grace cure (M5).
+        // redeemed the vault down at par, or only abandoned burn liability
+        // remains. That is a cure outcome, so the kicker is refunded through
+        // PendingReturns exactly like a grace cure (M5).
         let refunded = cancel_kick_bond_to_lp(
             vault,
             auction,
@@ -487,13 +493,19 @@ pub fn bid(ctx: Context<Bid>) -> Result<()> {
         return Ok(());
     }
 
+    let effective_offered = if debt < total_debt {
+        (((auction.offered_collateral as u128).saturating_mul(debt as u128)) / (total_debt as u128))
+            .min(u64::MAX as u128) as u64
+    } else {
+        auction.offered_collateral
+    };
     let x_bps = current_x_bps(auction);
-    let bidder_payout = (((auction.offered_collateral as u128)
+    let bidder_payout = (((effective_offered as u128)
         .checked_mul(x_bps as u128)
         .unwrap_or(0))
         / BPS_DENOMINATOR as u128)
         .min(u64::MAX as u128) as u64;
-    let surplus = auction.offered_collateral.saturating_sub(bidder_payout);
+    let surplus = effective_offered.saturating_sub(bidder_payout);
     let chip = (((surplus as u128).checked_mul(CHIP_BPS as u128).unwrap_or(0))
         / BPS_DENOMINATOR as u128) as u64;
     let total_out = bidder_payout.saturating_add(chip);
@@ -506,27 +518,44 @@ pub fn bid(ctx: Context<Bid>) -> Result<()> {
     // already proved undercoverage at kick time, regardless of how small the
     // clearing collateral fraction is: at beta's high static par floor, correct
     // liquidations are expected to clear far below the old fixed 80% "sane"
-    // bound. Refund the bond on every bid; only an inconclusive freeze remains
-    // costly to the kicker.
-    move_bond_collateral(
-        &auction.vault,
-        auction,
-        &ctx.accounts.bond_escrow.to_account_info(),
-        &ctx.accounts.collateral_mint.to_account_info(),
-        &ctx.accounts.kicker_collateral_ata.to_account_info(),
-        &ctx.accounts.collateral_token_program,
-        auction.bond,
-    )?;
+    // bound. Refund the bond + chip via PendingReturns on every bid so a closed
+    // kicker WSOL ATA can never block liquidation; only an inconclusive freeze
+    // remains costly to the kicker.
+    let kicker_credit = auction
+        .bond
+        .checked_add(chip)
+        .ok_or(WrapSynthError::MathOverflow)?;
+    if auction.bond > 0 {
+        move_bond_collateral(
+            &auction.vault,
+            auction,
+            &ctx.accounts.bond_escrow.to_account_info(),
+            &ctx.accounts.collateral_mint.to_account_info(),
+            &ctx.accounts.program_collateral_pool.to_account_info(),
+            &ctx.accounts.collateral_token_program,
+            auction.bond,
+        )?;
+    }
 
-    transfer_from_vault_collateral(
-        vault,
-        &vault_account_info,
-        &ctx.accounts.vault_collateral_escrow.to_account_info(),
-        &ctx.accounts.collateral_mint.to_account_info(),
-        &ctx.accounts.kicker_collateral_ata.to_account_info(),
-        &ctx.accounts.collateral_token_program,
-        chip,
-    )?;
+    if chip > 0 {
+        transfer_from_vault_collateral(
+            vault,
+            &vault_account_info,
+            &ctx.accounts.vault_collateral_escrow.to_account_info(),
+            &ctx.accounts.collateral_mint.to_account_info(),
+            &ctx.accounts.program_collateral_pool.to_account_info(),
+            &ctx.accounts.collateral_token_program,
+            chip,
+        )?;
+    }
+    if kicker_credit > 0 {
+        ctx.accounts.kicker_pending_returns.collateral_amount = ctx
+            .accounts
+            .kicker_pending_returns
+            .collateral_amount
+            .checked_add(kicker_credit)
+            .ok_or(WrapSynthError::MathOverflow)?;
+    }
     transfer_from_vault_collateral(
         vault,
         &vault_account_info,
@@ -537,19 +566,32 @@ pub fn bid(ctx: Context<Bid>) -> Result<()> {
         bidder_payout,
     )?;
 
-    vault.normalized_debt = 0;
+    let normalized_cleared = if debt < total_debt {
+        normalize_debt(debt, global_debt_index).min(vault.normalized_debt)
+    } else {
+        vault.normalized_debt
+    };
+    vault.normalized_debt = vault.normalized_debt.saturating_sub(normalized_cleared);
     {
         let global = &mut ctx.accounts.global_state.load_mut()?;
-        global.global_total_debt = global.global_total_debt.saturating_sub(debt);
+        if kicker_credit > 0 {
+            global.global_pending_collateral = global
+                .global_pending_collateral
+                .checked_add(kicker_credit)
+                .ok_or(WrapSynthError::MathOverflow)?;
+        }
+        global.global_total_debt = global
+            .global_total_debt
+            .saturating_sub(get_actual_debt(normalized_cleared, global_debt_index));
         // L3: preserve an objective on-chain signal when the liquidation's
         // backing was insufficient for the fixed-par collateral obligation.
         // The Dutch clearing discount itself is NOT bad debt: unpurchased
-        // surplus remains in vault collateral. This cumulative kill-switch/audit
+        // surplus remains in vault collateral. This cumulative audit
         // signal is not a repayable obligation.
         let par_obligation = par_lamports(debt, vault.threshold_lamports_per_wsxmr);
-        global.global_bad_debt = global.global_bad_debt.saturating_add(
-            par_obligation.saturating_sub(auction.offered_collateral)
-        );
+        global.global_bad_debt = global
+            .global_bad_debt
+            .saturating_add(par_obligation.saturating_sub(effective_offered));
     }
     vault.last_kick_resolved = Clock::get()?.unix_timestamp;
     vault.kick_active = false;
@@ -598,7 +640,9 @@ pub fn resolve_kick(ctx: Context<ResolveKick>) -> Result<()> {
         mark_auction_open(auction, vault)?;
     }
     let global_debt_index = ctx.accounts.global_state.load()?.global_debt_index;
-    if get_actual_debt(vault.normalized_debt, global_debt_index) == 0 {
+    let circulating_debt = get_actual_debt(vault.normalized_debt, global_debt_index)
+        .saturating_sub(vault.abandoned_burn_debt);
+    if circulating_debt == 0 {
         // Zero-debt resolution is a cure outcome: refund the kicker through
         // PendingReturns rather than forfeiting the bond to the vault (M5).
         let refunded = cancel_kick_bond_to_lp(
@@ -675,7 +719,7 @@ pub fn backstop_vault(ctx: Context<BackstopVault>) -> Result<()> {
     // shortfall recorded by resolve_kick. Only direct backstop of an ended but
     // not-yet-resolved auction performs the freeze inline here, so only that
     // path may record the shortfall below — otherwise the same debt would be
-    // double-counted in the cumulative kill-switch signal.
+    // double-counted in the cumulative bad-debt signal.
     let froze_inline = old.kick_active;
     if old.kick_active {
         require!(ctx.accounts.auction.is_some(), WrapSynthError::InvalidValue);
@@ -708,9 +752,21 @@ pub fn backstop_vault(ctx: Context<BackstopVault>) -> Result<()> {
         let global = ctx.accounts.global_state.load()?;
         (global.global_debt_index, global.global_total_debt)
     };
-    let old_debt = get_actual_debt(old.normalized_debt, global_debt_index);
+    let old_total_debt = get_actual_debt(old.normalized_debt, global_debt_index);
+    let old_debt = old_total_debt.saturating_sub(old.abandoned_burn_debt);
     require!(old_debt > 0, WrapSynthError::InsufficientDebt);
-    let absorbed = old.collateral_amount.saturating_sub(old.locked_collateral);
+    let free_old = old.collateral_amount.saturating_sub(old.locked_collateral);
+    let absorbed = if old_debt < old_total_debt {
+        (((free_old as u128).saturating_mul(old_debt as u128)) / (old_total_debt as u128))
+            .min(u64::MAX as u128) as u64
+    } else {
+        free_old
+    };
+    let normalized_absorb = if old_debt < old_total_debt {
+        normalize_debt(old_debt, global_debt_index).min(old.normalized_debt)
+    } else {
+        old.normalized_debt
+    };
     let new_vault_debt_before = get_actual_debt(new.normalized_debt, global_debt_index)
         .checked_add(new.pending_debt)
         .ok_or(WrapSynthError::MathOverflow)?;
@@ -728,7 +784,7 @@ pub fn backstop_vault(ctx: Context<BackstopVault>) -> Result<()> {
     )?;
 
     // L3: the shortfall socialized into the absorbing vault is observable even
-    // though the old vault account is rehabilitated with zero debt.
+    // though the old vault account is rehabilitated with zero circulating debt.
     let old_shortfall = par_lamports(old_debt, old.threshold_lamports_per_wsxmr)
         .saturating_sub(absorbed);
     if froze_inline && old_shortfall > 0 {
@@ -738,7 +794,7 @@ pub fn backstop_vault(ctx: Context<BackstopVault>) -> Result<()> {
 
     new.normalized_debt = new
         .normalized_debt
-        .checked_add(old.normalized_debt)
+        .checked_add(normalized_absorb)
         .ok_or(WrapSynthError::MathOverflow)?;
     new.collateral_amount = new
         .collateral_amount
@@ -759,7 +815,7 @@ pub fn backstop_vault(ctx: Context<BackstopVault>) -> Result<()> {
         )?;
     }
 
-    old.normalized_debt = 0;
+    old.normalized_debt = old.normalized_debt.saturating_sub(normalized_absorb);
     old.collateral_amount = old.collateral_amount.saturating_sub(absorbed);
     old.deployed_collateral = 0;
     old.liquidation_nonce = old
@@ -961,14 +1017,11 @@ pub struct Bid<'info> {
     pub auction: Box<Account<'info, Auction>>,
     #[account(constraint = collateral_mint.key() == global_state.load()?.collateral_mint @ WrapSynthError::InvalidCollateralAccount)]
     pub collateral_mint: Box<Account<'info, CollateralMint>>,
-    #[account(mut, constraint = kicker_collateral_ata.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount, constraint = kicker_collateral_ata.owner == auction.kicker @ WrapSynthError::Unauthorized)]
-    pub kicker_collateral_ata: Box<Account<'info, CollateralTokenAccount>>,
     #[account(mut, constraint = bidder_collateral_ata.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount, constraint = bidder_collateral_ata.owner == bidder.key() @ WrapSynthError::Unauthorized)]
     pub bidder_collateral_ata: Box<Account<'info, CollateralTokenAccount>>,
     /// Kicker's PendingReturns PDA — created at kick time, so always present.
-    /// Receives the bond refund when the kick cancels because debt hit zero
-    /// (e.g. holders redeemed the vault down at par): a cured or wrongful kick
-    /// must never cost the kicker (M5).
+    /// Receives the bond refund (and chip on bid settlement) so a closed kicker
+    /// WSOL ATA can never block liquidation or zero-debt resolution (M5).
     #[account(mut, seeds = [PENDING_RETURNS_SEED, auction.kicker.as_ref()], bump = kicker_pending_returns.bump)]
     pub kicker_pending_returns: Box<Account<'info, PendingReturns>>,
     #[account(mut, seeds = [PROGRAM_COLLATERAL_SEED], bump, constraint = program_collateral_pool.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount)]
@@ -997,8 +1050,6 @@ pub struct ResolveKick<'info> {
     pub auction: Box<Account<'info, Auction>>,
     #[account(constraint = collateral_mint.key() == global_state.load()?.collateral_mint @ WrapSynthError::InvalidCollateralAccount)]
     pub collateral_mint: Box<Account<'info, CollateralMint>>,
-    #[account(mut, constraint = kicker_collateral_ata.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount, constraint = kicker_collateral_ata.owner == auction.kicker @ WrapSynthError::Unauthorized)]
-    pub kicker_collateral_ata: Box<Account<'info, CollateralTokenAccount>>,
     #[account(mut, seeds = [AUCTION_BOND_SEED, vault.key().as_ref()], bump, constraint = bond_escrow.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount, constraint = bond_escrow.owner == auction.key() @ WrapSynthError::InvalidCollateralAccount)]
     pub bond_escrow: Box<Account<'info, CollateralTokenAccount>>,
     #[account(mut, seeds = [VAULT_COLLATERAL_SEED, vault.key().as_ref()], bump, constraint = vault_collateral_escrow.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount, constraint = vault_collateral_escrow.owner == vault.key() @ WrapSynthError::InvalidCollateralAccount)]

@@ -47176,7 +47176,7 @@ function ensureCollateralAtaInstruction(payer, owner, mint) {
 
 // frontend/idl.json
 var idl_default = {
-  address: "2vCLnjBEyb95nDLQLrRpy5Sx2MbyzxZepMoDf5mkefCP",
+  address: "6kZK5ERhJci55hatQKiD1QEYFBHeBGKXsJDBXy37JHEr",
   metadata: {
     name: "wrapsynth_vault_manager",
     version: "0.1.0",
@@ -48018,10 +48018,6 @@ var idl_default = {
           name: "collateral_mint"
         },
         {
-          name: "kicker_collateral_ata",
-          writable: true
-        },
-        {
           name: "bidder_collateral_ata",
           writable: true
         },
@@ -48029,9 +48025,8 @@ var idl_default = {
           name: "kicker_pending_returns",
           docs: [
             "Kicker's PendingReturns PDA \u2014 created at kick time, so always present.",
-            "Receives the bond refund when the kick cancels because debt hit zero",
-            "(e.g. holders redeemed the vault down at par): a cured or wrongful kick",
-            "must never cost the kicker (M5)."
+            "Receives the bond refund (and chip on bid settlement) so a closed kicker",
+            "WSOL ATA can never block liquidation or zero-debt resolution (M5)."
           ],
           writable: true,
           pda: {
@@ -53694,10 +53689,6 @@ var idl_default = {
           name: "collateral_mint"
         },
         {
-          name: "kicker_collateral_ata",
-          writable: true
-        },
-        {
           name: "bond_escrow",
           writable: true,
           pda: {
@@ -58232,6 +58223,16 @@ var idl_default = {
             type: "u64"
           },
           {
+            name: "abandoned_burn_debt",
+            docs: [
+              "wsXMR debt reserved by abandoned proposed burns awaiting late user claim",
+              "or 30-day permissionless expiry. Excluded from circulating auction/repay/",
+              "redeem debt so single-LP auctions cannot deadlock and abandoned liability",
+              "remains backed until claimed or expired."
+            ],
+            type: "u64"
+          },
+          {
             name: "threshold_lamports_per_wsxmr",
             docs: [
               "LP-declared par rate: lamports of collateral per 1e8 wsXMR. Defines mint",
@@ -58448,19 +58449,19 @@ var idl_default = {
 var devnet_config_default = {
   cluster: "devnet",
   rpc: "https://api.devnet.solana.com",
-  programId: "2vCLnjBEyb95nDLQLrRpy5Sx2MbyzxZepMoDf5mkefCP",
+  programId: "6kZK5ERhJci55hatQKiD1QEYFBHeBGKXsJDBXy37JHEr",
   deployerAuthority: "7FvX1WSggPmLNVsoQSWkYabEFHGSzetYJGfbz4vwyowU",
-  globalState: "6Y55gtw5YT2dDMi6p2SwWXiJ8Rd89Tkr5JwSCnuH5pFa",
-  wsxmrMint: "9CMiRYoJCWNEhc1LdwXWuKXx1pbTFrNnFievQihEbWVT",
+  globalState: "EyoAsheih8UEiBsrw3ftoJyqNtuoprFcWpiq6un5qTTj",
+  wsxmrMint: "EakaxDj8zMhnvStao4rbTjBaJXW4hD65rfZCqnXxxecd",
   collateralMint: "So11111111111111111111111111111111111111112",
   collateralDecimals: 9,
   collateralKind: "Wrapped SOL (NATIVE_MINT, 9 decimals)",
-  programCollateralVault: "4veMJotXqNyttZ6pAJJ7FWLyHC8YCaNJhRJQ7G7c9Tjg",
+  programCollateralVault: "Hu9h5nFLwQnyPsreReiRMm3PJKtPBkENhU2Gf6QjntSz",
   market: {
-    pool: "A7BJbRKSZAf4DqGpaCzMUcCU4msZUQnkVhQ2vq19FBp5",
-    collateralVault: "FGo8EZyUubg358Hqi3QTtSD8YZwxRftMD2Ei1YTP57Aw",
-    wsxmrVault: "J7vMi1gPLQe6LoymyGLRfyjcVorAbggH3ZoG8Dufrgxi",
-    coLpRequestEscrow: "GdZsWi5CEaLHcbPR1nWq7hw2zLVy4AUBqMwZWt8F45M3",
+    pool: "G5rnCZhGirXSHaJVAZBksokrSfZAoVd2CAXjTwaBnYfc",
+    collateralVault: "3LWjboPEcbDATai42wBCwGz7hK3GnGMX43dSXJn9CCWg",
+    wsxmrVault: "Fz7XNBkpRJCdw1mTtfS6BNLCBmHWMMG9T9VteibHEPJP",
+    coLpRequestEscrow: "3Pfe1mEuvXchaXS6yN4xV4WAhPnv8w1HGB8frpGZZB7E",
     twapWindowsSeconds: [
       7200,
       21600,
@@ -58492,11 +58493,11 @@ var devnet_config_default = {
   },
   transactions: {
     collateralMint: null,
-    initialize: "2VrWsehWDZEagub7vRic9tHEwa9cbyCNKGbxbwG64rkkb4gzAHh9QM2PVFK87rWoHj7ndvTKAnvcVPuVegifsvoN",
-    initializeMarket: "3NCmqa4oveC6DMi3CuwvNDooNo2A7mJ5CDsxqJk9zqPqUsigYs8TsGfbY229jzbqP4mFHZUvkT9JhYJqNAu8Emzt",
-    bootstrapCaps: "ndKE9Hivtu19Rqy4uUmxnRNm2Jbk27Co3oAXX8SpjWVTmzkBpWVXTrid8QxK3GnSipeYszp1SKurZtmNyBXAPDm"
+    initialize: "4KvuBH2Cx1nhjVP6ptGfnjBjUforpwfsHSgRJxTeECCg1m5iEqV468L7w9TBKzgpBet1ygUTetmfSQyTjyi4UNA5",
+    initializeMarket: "2tHbE2XG87rjgH9Yz6TZerdY8kDYurGGk86p4869nF33xUFybCWywLWr8trgHuRvyeeRjXqEUu1P4xDL8VbPM4Fo",
+    bootstrapCaps: "3vKaGE66WiABgBt9MHtTdg2gZKSpChDybq2rwQsJUKv77CE7Bo3aEpVHc9n8kNJc3okiMJdm9fkCrYUMZKgQkEPp"
   },
-  generatedAt: "2026-12-11T02:00:35.578Z",
+  generatedAt: "2026-12-14T19:12:35.250Z",
   gpaRpc: "https://solana-devnet.api.onfinality.io/public"
 };
 

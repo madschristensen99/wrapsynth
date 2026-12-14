@@ -535,6 +535,7 @@ fn execute_finalize<'a>(
         // collateral to the user if still held.
         let global = &mut *global_state.load_mut()?;
         request.status = MintStatus::Cancelled;
+        request.timeout = Clock::get()?.unix_timestamp;
         vault.pending_mint_count = vault.pending_mint_count.saturating_sub(1);
 
         // Release the debt reservation — liquidation never touches pending_debt,
@@ -674,6 +675,7 @@ fn execute_finalize<'a>(
     }
     vault.pending_mint_count = vault.pending_mint_count.saturating_sub(1);
     request.status = MintStatus::Completed;
+    request.timeout = Clock::get()?.unix_timestamp;
     emit_mint_lifecycle(request, MINT_EVENT_FINALIZED);
     msg!("Mint finalized: {:?}", request.request_id);
     Ok(())
@@ -1079,6 +1081,13 @@ pub fn close_mint_request(ctx: Context<CloseMintRequest>) -> Result<()> {
         request.status == MintStatus::Completed || request.status == MintStatus::Cancelled,
         WrapSynthError::InvalidStatus
     );
+    if request.revealed_secret != [0u8; 32] {
+        let now = Clock::get()?.unix_timestamp;
+        require!(
+            now >= request.timeout.saturating_add(SECRET_CLOSE_GRACE_SECONDS),
+            WrapSynthError::DeadlineNotExpired
+        );
+    }
     msg!("Mint request closed: {:?}", request.request_id);
     Ok(())
 }
