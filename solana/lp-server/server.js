@@ -178,7 +178,10 @@ function startScanLoop(name, tick) {
 console.log(`[lp-server] LP:     ${lpPubkey.toBase58()}`);
 console.log(`[lp-server] vault:  ${vault.toBase58()}`);
 console.log(`[lp-server] program: ${client.programId.toBase58()}`);
-console.log(`[lp-server] rpc:    ${client.conn.rpcEndpoint}`);
+const redactedRpcEndpoint = (() => {
+  try { return new URL(client.conn.rpcEndpoint).origin; } catch { return '<unparseable-redacted>'; }
+})();
+console.log(`[lp-server] rpc:    ${redactedRpcEndpoint}`);
 console.log(`[lp-server] monero: ${moneroWallet.isWalletConfigured() ? 'configured' : 'NOT configured'}`);
 
 async function startLpNode() {
