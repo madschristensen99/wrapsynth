@@ -149,6 +149,21 @@ async function readPoolOnChain(key, cfg, D) {
     }
 }
 
+// Kraken public ticker is CORS-enabled (unlike CoinGecko) — the production
+// static host has no /api proxy, so this is the live browser fallback.
+const KRAKEN_PAIRS = { solana: 'SOLUSD', monero: 'XMRUSD', ethereum: 'ETHUSD', binancecoin: 'BNBUSD' };
+async function fetchKrakenUsd(coingeckoId) {
+    const pair = KRAKEN_PAIRS[coingeckoId];
+    if (!pair) return 0;
+    try {
+        const res = await fetch(`https://api.kraken.com/0/public/Ticker?pair=${pair}`, { signal: AbortSignal.timeout(8000) });
+        const j = await res.json();
+        const data = j?.result && Object.values(j.result)[0];
+        const p = data?.c?.[0];
+        return p ? parseFloat(p) : 0;
+    } catch (e) { return 0; }
+}
+
 // ─── On-chain reads ─────────────────────────────────────────────────────────
 
 // Collateral USD price with fallbacks — Yahoo proxy -> CoinGecko proxy ->
@@ -171,14 +186,17 @@ async function fetchCollateralUsd(key, cfg) {
     }
     if (proxy.coingecko) {
         try {
-            let res = canUseSameOriginApi
-                ? await fetch(`/api/price?ids=${proxy.coingecko}&vs_currencies=usd`, { signal: AbortSignal.timeout(8000) })
-                : { ok: false };
-            if (!res.ok) res = await fetch(`https://api.coingecko.com/api/v3/simple/price?ids=${proxy.coingecko}&vs_currencies=usd`, { signal: AbortSignal.timeout(8000) });
+            if (!canUseSameOriginApi) return 0; // coingecko blocks browser CORS — kraken fallback below
+            const res = await fetch(`/api/price?ids=${proxy.coingecko}&vs_currencies=usd`, { signal: AbortSignal.timeout(8000) });
+            if (!res.ok) return 0;
             const j = await res.json();
             const p = j?.[proxy.coingecko]?.usd;
             if (p) return p;
         } catch (e) { /* next source */ }
+    }
+    if (proxy.coingecko) {
+        const p = await fetchKrakenUsd(proxy.coingecko);
+        if (p) return p;
     }
     if (addr) {
         try {
@@ -452,13 +470,15 @@ async function main() {
     // XMR spot: CoinGecko — display only (protocol risk uses endogenous pool pricing)
     try {
         const canUseSameOriginApi = !/(^|\.)wrapsynth\.com$/.test(window.location.hostname);
-        let res = canUseSameOriginApi
-            ? await fetch('/api/price?ids=monero&vs_currencies=usd', { signal: AbortSignal.timeout(8000) })
-            : { ok: false };
-        if (!res.ok) res = await fetch('https://api.coingecko.com/api/v3/simple/price?ids=monero&vs_currencies=usd', { signal: AbortSignal.timeout(8000) });
-        const j = await res.json();
-        state.xmrUsd = j.monero?.usd || 0;
+        if (canUseSameOriginApi) {
+            const res = await fetch('/api/price?ids=monero&vs_currencies=usd', { signal: AbortSignal.timeout(8000) });
+            if (res.ok) {
+                const j = await res.json();
+                state.xmrUsd = j.monero?.usd || 0;
+            }
+        }
     } catch (e) {}
+    if (!state.xmrUsd) state.xmrUsd = await fetchKrakenUsd('monero');
     const tl = document.getElementById('tl-xmr-price');
 
     // Per-chain reads + dex, all independent
