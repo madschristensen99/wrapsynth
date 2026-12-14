@@ -78,7 +78,6 @@ export async function initChainPicker(selectEl) {
         const active = CHAINS[getActiveChainKey()] || CHAINS[Object.keys(CHAINS)[0]];
         const wrap = document.createElement('div');
         wrap.className = 'pill chain-picker';
-        wrap.style.cssText = 'display:inline-flex;align-items:center;gap:8px;padding:inherit';
         wrap.innerHTML = active
             ? `${iconPair(active, 18)}<span>${active.name}</span>`
             : 'Solana';

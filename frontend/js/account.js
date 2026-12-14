@@ -1,6 +1,6 @@
 // Account page: balances + on-chain history
 import { explorerTxUrl, getActiveChain } from './config.js?v=3.94';
-import { bootChain, initChainPicker } from './chainPicker.js?v=3.94';
+import { bootChain, initChainPicker } from './chainPicker.js?v=3.95';
 
 
 let allHistory = [];

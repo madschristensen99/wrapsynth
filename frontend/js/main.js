@@ -4,7 +4,7 @@
 // Solana), renders the static chain label, and hands the workspace to the
 // Solana app module (Phantom + Anchor/web3.js).
 
-import { bootChain, initChainPicker } from './chainPicker.js?v=3.94';
+import { bootChain, initChainPicker } from './chainPicker.js?v=3.95';
 
 async function init() {
     console.log('[INIT] Wrapsynth initializing (solana)…');
