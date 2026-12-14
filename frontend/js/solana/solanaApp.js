@@ -600,10 +600,6 @@ function buildWorkspace() {
           </div>
 
           <div id="sol-mint-funding" data-sol-funding="mint" style="margin:10px 0"></div>
-          <div style="font-size:12px;color:var(--muted);text-align:center;margin:6px 0 2px">
-            Pair: <b style="color:var(--text)">wsXMR ⇄ collateral</b> — 6-decimal SPL collateral backing wsXMR at the LP's declared threshold.
-            You send XMR to the LP's deposit address after initiating. The LP server scans it automatically — no txid submission needed.
-          </div>
           <button class="cta" id="sol-start-mint" disabled>Enter an amount</button>
 
           <div id="sol-mint-progress" class="stepper">
@@ -682,9 +678,6 @@ function buildWorkspace() {
           </div>
 
           <div id="sol-burn-funding" data-sol-funding="burn" style="margin:10px 0"></div>
-          <div style="font-size:12px;color:var(--muted);text-align:center;margin:6px 0 2px">
-            Pair: <b style="color:var(--text)">wsXMR ⇄ collateral</b> — the LP sends XMR to the shared deposit address in your request; you confirm receipt on-chain, the LP reveals its secret, then you claim the XMR with the generated keys. The collateral reward is paid to pending returns.<br><span style="color:var(--warning,#f5a623)">If the LP fails, recovery pays the vault's collateral par floor rather than XMR market value.</span>
-          </div>
           <button class="cta" id="sol-start-burn" disabled>Enter an amount</button>
 
           <div id="sol-burn-progress" class="stepper">
@@ -3520,44 +3513,11 @@ function resumeTracked() {
 
 // ── Stats strip + prices ────────────────────────────────────────────────────
 async function refreshStats() {
+    // Only vault discovery remains — the stats strip DOM was removed, but the
+    // vault pickers and LP panel read vaultsCache.
     try {
         const vaults = await discoverVaults();
-        if (!vaults.length) return;
-        vaultsCache = vaults;
-        const n = $('vaults-stat'); if (n) n.textContent = String(vaults.length);
-        let collateralRaw = 0n;
-        for (const v of vaults) collateralRaw += BigInt(v.account.collateralAmount.toString());
-        // SOL price. Static production hosts do not expose /api/*, so use the
-        // CORS-enabled public endpoints there; the same-origin proxy is only
-        // tried for local/serve.mjs development. Yahoo chart is not CORS-enabled
-        // and must not be called directly from the browser.
-        let solUsd = 0;
-        const cgSol = async (url) => (await (await fetch(url, { signal: AbortSignal.timeout(5000) })).json())?.solana?.usd || 0;
-        const yahooSol = async (url) => (await (await fetch(url, { signal: AbortSignal.timeout(5000) })).json())?.chart?.result?.[0]?.meta?.regularMarketPrice || 0;
-        const localPriceProxy = ['localhost', '127.0.0.1', ''].includes(location.hostname);
-        for (const fn of [
-            ...(localPriceProxy ? [
-                () => cgSol('/api/price?ids=solana&vs_currencies=usd'),
-                () => yahooSol('/api/yahoo?symbol=SOL-USD'),
-            ] : []),
-            () => cgSol('https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd'),
-        ]) { try { solUsd = await fn(); if (solUsd) break; } catch {} }
-        if (!solUsd) {
-            try {
-                const c = await (await fetch('https://api.coincap.io/v2/assets/solana', { signal: AbortSignal.timeout(5000) })).json();
-                solUsd = parseFloat(c?.data?.priceUsd) || 0;
-            } catch {}
-        }
-        const tvl = $('tvl-stat');
-        if (tvl) {
-            const collHuman = Number(collateralRaw) / collScale();
-            if (isWsolCollateral()) {
-                tvl.textContent = (solUsd > 0 ? '$' + (collHuman * solUsd).toFixed(2) : `${collHuman.toFixed(2)} SOL`) + (isMainnet() ? '' : ' devnet');
-            } else {
-                tvl.textContent = '$' + collHuman.toFixed(2) + (isMainnet() ? '' : ' devnet');
-            }
-        }
-        const vol = $('volume-stat'); if (vol) vol.textContent = '—';
+        if (vaults.length) vaultsCache = vaults;
     } catch {}
 }
 
@@ -3590,25 +3550,6 @@ export async function initSolanaWorkspace() {
 
     // No DEX pool exists for the Solana deployment — hide the Trade pill.
     $('dexscreener-link')?.classList.add('hidden');
-
-    // Footer address strip → program/mint/global-state on the explorer.
-    // The inline footer script already fills the links from CONTRACTS
-    // (wsXmrHub=program, liquidityRouter=globalState in the solana manifest);
-    // here we just retitle the labels to Solana terms.
-    const labs = document.querySelectorAll('#app-addrs .lab');
-    if (labs[0]) labs[0].textContent = 'wsXMR mint';
-    if (labs[1]) labs[1].textContent = 'Program';
-    if (labs[2]) labs[2].textContent = 'Global state';
-    // Set the links ourselves too — don't rely on the inline footer script
-    // having won the bootChain() race. Solscan needs ?cluster=devnet.
-    const cl = cfg.raw.cluster || 'devnet';
-    const setAddr = (linkId, kind, addr) => {
-        const a = document.getElementById(linkId);
-        if (a && addr) { a.textContent = short(addr, 6); a.href = explorerUrl(kind, addr); }
-    };
-    setAddr('addr-link-wsxmr', 'token', cfg.wsxmrMint.toBase58());
-    setAddr('addr-link-hub', 'address', cfg.programId.toBase58());
-    setAddr('addr-link-router', 'address', cfg.globalState.toBase58());
 
     // Wallet chrome buttons (shared header) + in-panel prompt button.
     // Synchronous label change proves the click reached our handler even
