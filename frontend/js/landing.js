@@ -267,13 +267,15 @@ async function readSolanaStats(key) {
         vaultAddrs = d?.vaults || [];
     } catch {}
 
-    const [supplyRes, ...vaultResults] = await Promise.all([
+    // Batched single getMultipleAccountsInfo — parallel per-vault fetches
+    // tripped the public devnet RPC per-method rate limit.
+    const [supplyRes, vaultAccounts] = await Promise.all([
         conn.getTokenSupply(scfg.wsxmrMint, 'confirmed').catch(() => null),
-        ...vaultAddrs.map((a) =>
-            program.account.vault.fetch(new sdk.web3.PublicKey(a))
-                .then((account) => ({ account })).catch(() => null)),
+        vaultAddrs.length
+            ? program.account.vault.fetchMultiple(vaultAddrs.map((a) => new sdk.web3.PublicKey(a))).catch(() => [])
+            : Promise.resolve([]),
     ]);
-    const vaults = vaultResults.filter(Boolean);
+    const vaults = (vaultAccounts || []).filter(Boolean).map((account) => ({ account }));
     out.supply = parseFloat(supplyRes?.value?.uiAmountString || supplyRes?.value?.uiAmount || 0) || 0;
     out.vaults = vaults.length;
 

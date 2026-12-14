@@ -945,9 +945,20 @@ async function discoverVaults() {
         if (!known.includes(own)) known.push(own);
     }
     const uniq = [...new Set(known)];
-    // Parallel fetches — vault count is small (manifest + own), sequential
-    // awaits added needless latency on top of RPC round-trips.
-    const out = (await Promise.all(uniq.map(fetchVaultByPda))).filter(Boolean);
+    // One batched getMultipleAccountsInfo for every known vault PDA instead
+    // of 2 parallel calls per vault — the public devnet RPC per-method rate
+    // limit (40/10s) was tripped by the burst and 429'd the whole app.
+    // fetchMultiple returns null for accounts that don't exist, so no
+    // per-account existence pre-check is needed either.
+    let out = [];
+    try {
+        const pubkeys = uniq.map((p) => new PublicKey(p));
+        const fetched = await fetchRetry(() => program.account.vault.fetchMultiple(pubkeys), 3, 1200);
+        out = fetched.map((account, i) => account ? { publicKey: pubkeys[i], account } : null).filter(Boolean);
+    } catch {
+        // Batch decode failure — fall back to individual fetches.
+        out = (await Promise.all(uniq.map(fetchVaultByPda))).filter(Boolean);
+    }
     if (!out.length) {
         try {
             return await listVaults();
