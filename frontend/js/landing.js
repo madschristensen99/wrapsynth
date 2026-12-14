@@ -186,12 +186,16 @@ async function fetchCollateralUsd(key, cfg) {
     }
     if (proxy.coingecko) {
         try {
-            if (!canUseSameOriginApi) return 0; // coingecko blocks browser CORS — kraken fallback below
-            const res = await fetch(`/api/price?ids=${proxy.coingecko}&vs_currencies=usd`, { signal: AbortSignal.timeout(8000) });
-            if (!res.ok) return 0;
-            const j = await res.json();
-            const p = j?.[proxy.coingecko]?.usd;
-            if (p) return p;
+            // coingecko blocks browser CORS — when the same-origin proxy is
+            // absent, skip straight to the kraken fallback below.
+            if (canUseSameOriginApi) {
+                const res = await fetch(`/api/price?ids=${proxy.coingecko}&vs_currencies=usd`, { signal: AbortSignal.timeout(8000) });
+                if (res.ok) {
+                    const j = await res.json();
+                    const p = j?.[proxy.coingecko]?.usd;
+                    if (p) return p;
+                }
+            }
         } catch (e) { /* next source */ }
     }
     if (proxy.coingecko) {
