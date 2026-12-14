@@ -15,9 +15,10 @@ import {
     web3, splToken, BN,
     cfg, conn, program, attachWallet, walletTx, sendWalletTransaction, confirm, fetchRetry,
     vaultPda, pendingReturns, collateralAccounts, nextNonce, auctionPda, auctionBondEscrow, vaultCollateralAta,
-    listVaults, pdas, accounts, secrets, wsol,
+    listVaults, pdas, accounts, secrets, secretRecovery, wsol,
     accruePoolLocal, sampleWindowTwap, deployedBackingTwap, kickBacking as sharedKickBacking,
-} from './sdk.js?v=16';
+    SECRET_REVEAL_SAFETY_MARGIN_SECONDS,
+} from './sdk.js?v=18';
 import { computeDepositAddress, computeBurnAddress, validateMintLpKeyBinding } from '../moneroCrypto.js?v=3.94';
 import {
     initUI, showResumeBanner, hideResumeBanner,
@@ -362,16 +363,21 @@ function syncSolanaSwap(kind, idHex, st, extra = {}) {
 }
 
 function retireSolanaSwap(kind, idHex, st, { completed = false } = {}) {
-    if (kind === 'burn' && completed) {
-        // Unlike the collateral reward, the XMR itself is claimable only with the
-        // combined Monero keys. Keep the operation visible as a resumable claim
-        // until the user explicitly dismisses it, mirroring the EVM sweep-failed
-        // recovery state instead of silently dropping the keys.
+    const terminalStatus = statusName(st?.req?.status);
+    const mintRecoveryOutstanding = kind === 'mint'
+        && ['keyCancelled', 'expiredReady'].includes(terminalStatus);
+    if ((kind === 'burn' && completed) || mintRecoveryOutstanding) {
+        // Unlike the collateral reward, the XMR itself is claimable only with
+        // recovered/combined Monero keys. Keep the operation visible as a
+        // resumable claim until the user explicitly dismisses it instead of
+        // silently dropping recovery material.
         st.uxFingerprint = '';
         syncSolanaSwap(kind, idHex, st, {
             state: 'sweep-failed',
             dismissible: true,
-            message: 'Burn complete — import the claim keys into a Monero wallet.',
+            message: kind === 'burn'
+                ? 'Burn complete — import the claim keys into a Monero wallet.'
+                : 'Mint cancelled/expired — XMR recovery keys become available after the LP publishes its secret.',
         });
     } else {
         removeActiveSwap(storageRequestId(idHex));
@@ -394,11 +400,16 @@ function ensureTrackedState(kind, idHex) {
     try {
         const raw = localStorage.getItem(`sol-${kind}-${idHex}`);
         if (!raw) return null;
-        const { secret, pda, celebrated, sharedAddress, moneroTxHash, moneroTxHeight, restoreHeight, scanCursor } = JSON.parse(raw);
+        const { secret, pda, celebrated, createdAt, depositAddress, userPublicKeyHex, lpPublicSpendKeyHex, lpPublicViewKeyHex, sharedAddress, moneroTxHash, moneroTxHeight, restoreHeight, scanCursor } = JSON.parse(raw);
         stateObj[idHex] = {
             secret: { secret: Buffer.from(secret, 'hex') },
             pda: new PublicKey(pda),
             celebrated: !!celebrated,
+            createdAt,
+            depositAddress,
+            userPublicKeyHex,
+            lpPublicSpendKeyHex,
+            lpPublicViewKeyHex,
             sharedAddress,
             moneroTxHash,
             moneroTxHeight,
@@ -620,7 +631,7 @@ function buildWorkspace() {
               <button class="cta" id="sol-confirm-sent" style="width:100%;margin-top:12px;display:none">I've sent — track my transaction</button>
               <div id="sol-mint-tx-checker" class="hidden" style="margin-top:12px;padding:12px;background:var(--input);border:1px solid var(--line);border-radius:8px;text-align:left">
                 <div style="font-size:12.5px;color:var(--text);margin-bottom:8px">
-                  Waiting for LP verification — the LP scans automatically after 10 confirmations.
+                  Waiting for LP verification — the LP scans automatically after ${MONERO_CONFIG.confirmations || 20} confirmations.
                 </div>
                 <div style="display:flex;gap:8px;align-items:center">
                   <input id="sol-mint-tx-input" type="text" placeholder="Paste your Monero txid to track confirmations" spellcheck="false" autocomplete="off"
@@ -644,6 +655,7 @@ function buildWorkspace() {
             <div id="sol-mint-cancel-row" class="hidden" style="margin-top:10px;text-align:center">
               <button class="reset" id="sol-cancel-mint">↺ Cancel expired mint</button>
             </div>
+            <div id="sol-mint-claim-panel" class="hidden" style="margin-top:12px;padding:14px;border:1px solid var(--line-2);border-radius:10px;background:var(--input)"></div>
             <button class="reset" id="sol-reset-mint">↺ Hide local panel</button>
             <button class="reset" id="sol-export-mint" style="margin-left:8px">Export recovery data</button>
           </div>
@@ -1323,7 +1335,7 @@ async function doMint() {
     // confirmation times out, the mint can still be resumed safely after reload.
     mintState[idHex] = { secret, pda, id, createdAt: Date.now() };
     localStorage.setItem('sol-mint-' + idHex, JSON.stringify({
-        secret: Buffer.from(secret.secret).toString('hex'), pda: pda.toBase58(),
+        secret: Buffer.from(secret.secret).toString('hex'), pda: pda.toBase58(), createdAt: Date.now(),
     }));
     syncSolanaSwap('mint', idHex, mintState[idHex], {
         state: 'evm-init', xmrAtomic: Number(xmrAmt), message: 'Submitting mint request…',
@@ -1418,7 +1430,15 @@ async function trackMint(idHex) {
         await sleep(8000);
         let req = null;
         try { req = await program.account.mintRequest.fetch(st.pda); } catch {}
-        if (!req) continue;
+        if (!req) {
+            try {
+                const saved = JSON.parse(localStorage.getItem(`sol-mint-${idHex}`) || '{}');
+                if (['keyCancelled', 'expiredReady'].includes(saved.terminalStatus)) {
+                    maybeShowSolMintRecovery(idHex, null).catch(() => {});
+                }
+            } catch {}
+            continue;
+        }
         st.req = req;
         const status = statusName(req.status);
         const previousStatus = st.lastStatus;
@@ -1426,8 +1446,12 @@ async function trackMint(idHex) {
         const terminal = mintTerminal(status);
         if (terminal && !previousStatus) {
             markSolRequestTerminal('mint', idHex, status);
+            if (status === 'keyCancelled' || status === 'expiredReady') {
+                maybeShowSolMintRecovery(idHex, req).catch(() => {});
+            }
             retireSolanaSwap('mint', idHex, st, { completed: status === 'completed' });
-            return;
+            const recoveryOutstanding = ['keyCancelled', 'expiredReady'].includes(status) && !st.mintRecoveryShown;
+            if (!recoveryOutstanding) return;
         }
         const selected = selectActiveMint() || (terminal ? idHex : null);
         if (selected !== idHex) {
@@ -1453,6 +1477,20 @@ async function trackMint(idHex) {
             } catch (e) {
                 console.warn('[sol-mint] local deposit address derivation failed:', e.message);
             }
+        }
+        if (!st.userPublicKeyHex && req.userPublicKey) {
+            st.userPublicKeyHex = bytesHex(req.userPublicKey);
+            st.lpPublicSpendKeyHex = bytesHex(req.lpPublicSpendKey);
+            st.lpPublicViewKeyHex = bytesHex(req.lpPublicViewKey);
+            updateSolMintStorage(idHex, {
+                userPublicKeyHex: st.userPublicKeyHex,
+                lpPublicSpendKeyHex: st.lpPublicSpendKeyHex,
+                lpPublicViewKeyHex: st.lpPublicViewKeyHex,
+            });
+        }
+        if (addr && st.depositAddress !== addr) {
+            st.depositAddress = addr;
+            updateSolMintStorage(idHex, { depositAddress: addr });
         }
         syncSolanaSwap('mint', idHex, st, { depositAddress: addr });
 
@@ -1524,13 +1562,20 @@ async function trackMint(idHex) {
         // EVM parity: the user explicitly reveals — never auto-sign.
         // 'ready' → reveal+finalize; 'secretRevealed' → finalize only (retry path).
         if (status === 'ready' || status === 'secretRevealed') {
-            setStep('sol-mint', 3, status === 'ready'
-                ? 'LP confirmed receipt — reveal your secret to claim wsXMR'
-                : 'Secret revealed — finalize to receive wsXMR');
+            const nowSec = Math.floor(Date.now() / 1000);
+            const timeoutSec = Number(req.timeout?.toString?.() ?? req.timeout ?? 0);
+            const revealExpired = status === 'ready' && timeoutSec
+                && nowSec >= timeoutSec - SECRET_REVEAL_SAFETY_MARGIN_SECONDS;
+            setStep('sol-mint', 3, revealExpired
+                ? 'Reveal window expired — your XMR is recoverable after cancellation/expiry resolution'
+                : status === 'ready'
+                    ? 'LP confirmed receipt — reveal your secret to claim wsXMR'
+                    : 'Secret revealed — finalize to receive wsXMR');
             const crow = $('sol-mint-claim-row');
-            crow?.classList.remove('hidden');
+            crow?.classList.toggle('hidden', !!revealExpired);
             const cbtn = $('sol-mint-claim');
             if (cbtn && !st.claiming) setSolClaimLabel(status === 'ready' ? 'Reveal secret & claim wsXMR' : 'Finalize mint — claim wsXMR');
+            if (revealExpired) setStatus('expired — your XMR is recoverable; export recovery data');
         }
         if (status === 'completed') {
             stopSolMintTxTracker();
@@ -1555,8 +1600,12 @@ async function trackMint(idHex) {
             setStep('sol-mint', status === 'expiredReady' ? 3 : 2, 'Resolved: ' + status);
             setStatus('resolved: ' + status);
             log(`mint ${idHex.slice(0, 8)} resolved as ${status}`);
+            if (status === 'keyCancelled' || status === 'expiredReady') {
+                maybeShowSolMintRecovery(idHex, req).catch(() => {});
+            }
             retireSolanaSwap('mint', idHex, st);
-            return;
+            const recoveryOutstanding = ['keyCancelled', 'expiredReady'].includes(status) && !st.mintRecoveryShown;
+            if (!recoveryOutstanding) return;
         }
     }
 }
@@ -1618,10 +1667,18 @@ $('sol-mint-claim')?.addEventListener('click', async () => {
         if (lp) await ensureAta(cfg.wsxmrMint, lp).catch(() => {});
 
         if (curStatus === 'ready') {
+            const nowSec = Math.floor(Date.now() / 1000);
+            const timeoutSec = Number(req.timeout?.toString?.() ?? req.timeout ?? 0);
+            if (timeoutSec && nowSec >= timeoutSec - SECRET_REVEAL_SAFETY_MARGIN_SECONDS) {
+                throw new Error('mint reveal window expired — do not reveal now. Your XMR is recoverable after the timeout path resolves; use Export recovery data.');
+            }
             log(`mint ${idHex.slice(0, 8)} — revealing secret (step 1 of 2)`);
             if (btn) setSolClaimLabel('Reveal secret — sign 1/2');
             const revealSig = await walletTx(program.methods.revealSecret(Array.from(st.secret.secret))
-                .accounts({ caller: wallet.publicKey, mintRequest: st.pda }), wallet);
+                .accounts({ caller: wallet.publicKey, mintRequest: st.pda }), wallet, {
+                    secretBearing: true,
+                    secretDeadlineUnix: timeoutSec,
+                });
             log(`secret revealed (${revealSig.slice(0, 12)}…) — finalizing mint`);
             cur = await program.account.mintRequest.fetch(st.pda).catch(() => cur);
             curStatus = statusName(cur.status);
@@ -1752,12 +1809,17 @@ async function checkSolMintTxStatus() {
     try {
         const { getMoneroRpc } = await import('../moneroRpc.js?v=3.94');
         const tx = await getMoneroRpc().verifyTransaction(txHash);
-        const REQUIRED = 10;
+        const REQUIRED = MONERO_CONFIG.confirmations || 20;
         if (!tx?.found) {
             result.innerHTML = '<span style="color:#f87171">Transaction not found yet. If you just broadcast it, wait a few seconds and try again.</span>';
             return;
         }
         const confirmations = Number(tx.confirmations || 0);
+        const activeMintId = selectActiveMint();
+        if (activeMintId && tx.blockHeight && mintState[activeMintId]) {
+            mintState[activeMintId].moneroTxHeight = Number(tx.blockHeight);
+            updateSolMintStorage(activeMintId, { moneroTxHeight: Number(tx.blockHeight) });
+        }
         const confirmed = confirmations >= REQUIRED;
         const status = tx.inPool
             ? 'In mempool (0 confirmations)'
@@ -1813,6 +1875,17 @@ function setSolClaimLabel(text) {
     const label = btn?.querySelector('.claim-text');
     if (label) label.textContent = text;
     else if (btn) btn.textContent = text;
+}
+
+function updateSolMintStorage(idHex, patch) {
+    try {
+        const key = `sol-mint-${idHex}`;
+        const raw = localStorage.getItem(key);
+        if (!raw) return;
+        const data = JSON.parse(raw);
+        Object.assign(data, patch);
+        localStorage.setItem(key, JSON.stringify(data));
+    } catch {}
 }
 
 function updateSolBurnStorage(idHex, patch) {
@@ -1950,6 +2023,121 @@ function renderSolBurnClaimPanel(keys, restoreHeight, sharedAddress) {
             setTimeout(() => { btn.textContent = 'Copy'; }, 1600);
         });
     });
+}
+
+// ── Mint XMR recovery after LP-secret publication ───────────────────────────
+// KeyCancelled→abandon and ExpiredReady→claim paths publish the LP secret in
+// transaction calldata. That secret is the deposit's private view key and half
+// of its shared spend key, so the user can recover the XMR even though the mint
+// can no longer finalize. The calldata parser is the exact shared implementation
+// used by the LP server's crash recovery.
+async function inferSolMintRestoreHeight(st, req) {
+    if (st.moneroTxHeight) return Math.max(0, Number(st.moneroTxHeight) - 5);
+    const saved = Number(st.restoreHeight || st.scanCursor || 0);
+    if (saved > 0) return saved;
+    try {
+        const { getMoneroRpc } = await import('../moneroRpc.js?v=3.94');
+        const tip = await getMoneroRpc().getHeight();
+        const now = Math.floor(Date.now() / 1000);
+        const createdSec = st.createdAt ? Math.floor(Number(st.createdAt) / 1000) : 0;
+        const blocksBack = createdSec
+            ? Math.ceil(Math.max(0, now - createdSec) / 120) + 20
+            : 800; // conservative multi-day fallback for legacy local entries
+        return Math.max(0, tip - Math.max(30, blocksBack));
+    } catch {
+        return 0;
+    }
+}
+
+function renderSolMintClaimPanel(keys, restoreHeight, depositAddress, signature) {
+    const panel = $('sol-mint-claim-panel');
+    if (!panel) return;
+    const restoreText = restoreHeight > 0 ? String(restoreHeight) : '';
+    panel.innerHTML = `
+      <div class="burn-keys-fallback-header">
+        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;color:var(--amber)"><path d="M12 2L15.09 8.26L22 9.27L17 14.14L18.18 21.02L12 17.77L5.82 21.02L7 14.14L2 9.27L8.91 8.26L12 2Z"/></svg>
+        <span>Recover your mint deposit XMR</span>
+      </div>
+      <p class="burn-keys-fallback-desc">The LP secret was published on-chain${signature ? ` in transaction <code>${escapeHtml(signature.slice(0, 20))}…</code>` : ''}. Import these keys into a Monero wallet (Monero GUI or Feather) using <strong>Restore from keys</strong>, then sweep the deposit back to your own wallet.</p>
+      <div class="burn-keys-fallback-keys">
+        <div class="burn-key-row"><label>Deposit Address (shared)</label><div class="burn-key-copy"><input type="text" value="${depositAddress}" readonly><button class="btn-copy-sm" data-sol-copy="${depositAddress}">Copy</button></div></div>
+        <div class="burn-key-row"><label>Private Spend Key</label><div class="burn-key-copy"><input type="password" value="${keys.spendKey}" readonly><button class="btn-copy-sm" data-sol-copy="${keys.spendKey}">Copy</button></div></div>
+        <div class="burn-key-row"><label>Private View Key</label><div class="burn-key-copy"><input type="password" value="${keys.viewKey}" readonly><button class="btn-copy-sm" data-sol-copy="${keys.viewKey}">Copy</button></div></div>
+        <div class="burn-key-row"><label>Restore Height</label><div class="burn-key-copy"><input type="text" value="${restoreText}" readonly><button class="btn-copy-sm" data-sol-copy="${restoreText}">Copy</button></div></div>
+      </div>
+      <div style="display:flex;gap:8px;margin-top:12px">
+        <button class="cta ghost" id="sol-mint-recovery-hide" style="flex:1">I imported/swept the keys — hide</button>
+      </div>`;
+    panel.classList.remove('hidden');
+    panel.querySelectorAll('[data-sol-copy]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+            await navigator.clipboard.writeText(btn.getAttribute('data-sol-copy') || '');
+            btn.textContent = 'Copied!';
+            setTimeout(() => { btn.textContent = 'Copy'; }, 1600);
+        });
+    });
+}
+
+async function maybeShowSolMintRecovery(idHex, req) {
+    const st = mintState[idHex];
+    if (!st || st.mintRecoveryRunning || st.mintRecoveryShown) return;
+    if (st.mintRecoveryNextRetryAt && st.mintRecoveryNextRetryAt > Date.now()) return;
+    st.mintRecoveryRunning = true;
+    try {
+        const userSec = burnSecretBytes(st);
+        if (!userSec || userSec.length !== 32) {
+            log(`mint ${idHex.slice(0, 8)} XMR recovery needs the user secret from this browser or a recovery export`);
+            return;
+        }
+        const found = await secretRecovery.recoverSecretFromTxHistory({
+            connection: conn,
+            programId: program.programId,
+            pda: st.pda,
+            instructionNames: ['claim_griefing_deposit', 'abandon_key_provided_mint'],
+            limit: 50,
+        });
+        if (!found?.secret) {
+            st.mintRecoveryNextRetryAt = Date.now() + 30000;
+            log(`mint ${idHex.slice(0, 8)} is cancelled/expired; waiting for the LP-secret publication needed for XMR recovery`);
+            return;
+        }
+        const userLe = bytesHex(userSec);
+        const lpLe = bytesHex(found.secret);
+        const keys = {
+            spendKey: combineSpendKeys('0x' + reverseHexBytes(userLe), '0x' + lpLe, true),
+            viewKey: lpLe,
+        };
+        let depositAddress = st.depositAddress;
+        if (!depositAddress) {
+            const userPubHex = req?.userPublicKey ? bytesHex(req.userPublicKey) : st.userPublicKeyHex;
+            const lpSpendHex = req?.lpPublicSpendKey ? bytesHex(req.lpPublicSpendKey) : st.lpPublicSpendKeyHex;
+            const lpViewHex = req?.lpPublicViewKey ? bytesHex(req.lpPublicViewKey) : st.lpPublicViewKeyHex;
+            if (!userPubHex || !lpSpendHex || !lpViewHex) {
+                throw new Error('deposit public keys unavailable — cannot reconstruct the shared address locally');
+            }
+            depositAddress = await computeDepositAddress(userPubHex, lpSpendHex, lpViewHex);
+            st.depositAddress = depositAddress;
+        }
+        const restoreHeight = await inferSolMintRestoreHeight(st, req);
+        updateSolMintStorage(idHex, {
+            depositAddress,
+            restoreHeight,
+            lpSecretRecovered: true,
+            lpSecretRecoveryTx: found.signature,
+        });
+        renderSolMintClaimPanel(keys, restoreHeight, depositAddress, found.signature);
+        $('sol-mint-recovery-hide')?.addEventListener('click', () => {
+            updateSolMintStorage(idHex, { mintRecoveryHidden: true });
+            $('sol-mint-claim-panel')?.classList.add('hidden');
+        }, { once: true });
+        st.mintRecoveryShown = true;
+        log(`mint ${idHex.slice(0, 8)} XMR recovery keys ready — import them into a Monero wallet`);
+    } catch (e) {
+        st.mintRecoveryNextRetryAt = Date.now() + 30000;
+        log(`mint ${idHex.slice(0, 8)} recovery scan failed: ${e.message}`);
+    } finally {
+        st.mintRecoveryRunning = false;
+    }
 }
 
 function showSolBurnCompletedUi(idHex) {
@@ -2284,20 +2472,36 @@ function setBurnScanStatus(text, danger = false) {
         : 'Trustlessly scanning Monero with your burn view key. The on-chain receipt confirmation is submitted automatically after enough confirmations.');
 }
 
-function updateBurnManualButton(st, minConf = MONERO_CONFIG.confirmations || 10) {
+function updateBurnManualButton(st, minConf = MONERO_CONFIG.confirmations || 20) {
     const btn = $('sol-burn-confirm-manual');
     const note = $('sol-burn-manual-note');
     if (!btn) return;
     const verified = !!st?.paymentVerified;
     const confs = Number(st?.paymentConfirmations || 0);
-    const earlySafe = verified && !st?.paymentInPool && confs >= 2;
-    btn.classList.toggle('ghost', !earlySafe);
+    const inPool = !!st?.paymentInPool;
+    const requiredConfsReached = verified && !inPool && confs >= minConf;
+    const earlySafe = !isMainnet() && verified && !inPool && confs >= 2;
+    btn.classList.toggle('ghost', !(earlySafe || requiredConfsReached));
     btn.disabled = !!st?.timeLockedPayment && !verified;
     if (st?.timeLockedPayment && !verified) {
         btn.textContent = 'Time-locked payout detected — do not confirm';
         if (note) {
             note.style.color = 'var(--error,#ff5f5f)';
             note.textContent = `SECURITY WARNING: payout ${st.timeLockedPayment.txid || ''} has a nonzero Monero unlock_time. It is not spendable and must not be confirmed. Wait for a valid unlocked payment or contact support.`;
+        }
+    } else if (isMainnet()) {
+        if (requiredConfsReached) {
+            btn.textContent = `XMR verified — confirm receipt now (${confs}/${minConf} confirmations)`;
+            if (note) {
+                note.style.color = 'var(--teal)';
+                note.textContent = 'Payment reached the configured mainnet confirmation depth. Automatic confirmation should already be in progress; this button remains as a retry path.';
+            }
+        } else {
+            btn.textContent = 'Confirm receipt — typed acknowledgement required';
+            if (note) {
+                note.style.color = 'var(--warning,#f5a623)';
+                note.textContent = `Mainnet does not offer one-click early or mempool confirmation. Below ${minConf} confirmations you must type the exact acknowledgement before the final irreversible confirmation is submitted.`;
+            }
         }
     } else if (earlySafe) {
         btn.textContent = `XMR verified — confirm receipt now (${confs}/${minConf} confirmations)`;
@@ -2306,7 +2510,7 @@ function updateBurnManualButton(st, minConf = MONERO_CONFIG.confirmations || 10)
             note.textContent = `Payment and amount verified by independent Monero nodes with ${confs} confirmation${confs === 1 ? '' : 's'}. Automatic confirmation still happens at ${minConf}; confirming now is the faster path.`;
         }
     } else if (verified) {
-        btn.textContent = st.paymentInPool
+        btn.textContent = inPool
             ? 'Payment seen in mempool — confirm at your risk'
             : `Payment verified (${confs}/${minConf}) — confirm at your risk`;
         if (note) {
@@ -2368,7 +2572,7 @@ async function startBurnVerifier(idHex) {
         const secretBytes = burnSecretBytes(st);
         if (!secretBytes || secretBytes.length !== 32) throw new Error('missing burn secret for verification');
         const viewKeyLe = Array.from(secretBytes, (b) => b.toString(16).padStart(2, '0')).join('');
-        const minConf = MONERO_CONFIG.confirmations || 10;
+        const minConf = MONERO_CONFIG.confirmations || 20;
         const expectedAtomic = BigInt(st.req?.xmrAmount?.toString?.() ?? 0);
 
         if (!st.scanCursor) {
@@ -2567,7 +2771,10 @@ async function runBurnRecovery(idHex, st, kind) {
                 collateralTokenProgram: TOKEN_PROGRAM_ID,
                 tokenProgram: TOKEN_2022_PROGRAM_ID,
                 systemProgram: SystemProgram.programId,
-            }), wallet);
+            }), wallet, {
+                secretBearing: true,
+                secretDeadlineUnix: Number(req.deadline?.toString?.() ?? req.deadline ?? 0) + BURN_FINALIZE_GRACE_SECONDS,
+            });
             log(`burn ${idHex.slice(0, 8)} slashed collateral claimed — withdraw it from pending returns`);
         } else if (kind === 'abandoned') {
             const secret = burnSecretBytes(st);
@@ -2583,7 +2790,10 @@ async function runBurnRecovery(idHex, st, kind) {
                 userWsxmrAta: userAta,
                 tokenProgram: TOKEN_2022_PROGRAM_ID,
                 systemProgram: SystemProgram.programId,
-            }), wallet);
+            }), wallet, {
+                secretBearing: true,
+                secretDeadlineUnix: Number(req.deadline?.toString?.() ?? req.deadline ?? 0) + ABANDONED_CLAIM_WINDOW_SECONDS,
+            });
             log(`burn ${idHex.slice(0, 8)} abandoned claim recovered — wsXMR re-minted to your wallet`);
         }
         refreshAll().catch(() => {});
@@ -2755,10 +2965,23 @@ $('sol-burn-confirm-manual')?.addEventListener('click', async () => {
     const [idHex, st] = active;
     const verified = !!st.paymentVerified;
     const confs = Number(st.paymentConfirmations || 0);
+    const minConf = MONERO_CONFIG.confirmations || 20;
+    const requiredConfsReached = verified && !st.paymentInPool && confs >= minConf;
+    if (isMainnet()) {
+        if (!requiredConfsReached) {
+            const phrase = 'I ACCEPT REORG RISK';
+            const typed = window.prompt(
+                `Mainnet manual confirmation is final. The payment currently has ${st.paymentInPool ? 'mempool status' : `${confs}/${minConf} confirmations`}. Type ${phrase} to confirm before the configured confirmation depth.`
+            );
+            if (typed !== phrase) return log('burn confirmation cancelled — acknowledgement phrase did not match');
+        }
+        await confirmSolBurn(idHex, requiredConfsReached ? `manual verified ${confs}-conf` : 'manual typed-reorg-ack');
+        return;
+    }
     const earlySafe = verified && !st.paymentInPool && confs >= 2;
     if (!earlySafe) {
         const message = verified
-            ? `The payment is verified but only has ${st.paymentInPool ? 'mempool status' : `${confs} confirmation${confs === 1 ? '' : 's'}`}. Automatic confirmation happens at ${MONERO_CONFIG.confirmations || 10}. Confirming early is final and cannot be undone. Continue?`
+            ? `The payment is verified but only has ${st.paymentInPool ? 'mempool status' : `${confs} confirmation${confs === 1 ? '' : 's'}`}. Automatic confirmation happens at ${minConf}. Confirming early is final and cannot be undone. Continue?`
             : 'The app has not verified this payment yet. Only confirm if you have independently verified that the LP paid the exact XMR amount to the shared address. Confirming an unpaid burn can permanently lose the burned wsXMR. Continue?';
         if (!window.confirm(message)) return;
     }
@@ -2791,7 +3014,10 @@ $('sol-abort-burn')?.addEventListener('click', async () => {
         } else {
             const secret = burnSecretBytes(st);
             if (!secret || secret.length !== 32) throw new Error('missing burn secret in this browser — export/recover first');
-            await walletTx(program.methods.resolveDeclinedProposal(Array.from(secret)).accounts(accounts), wallet)
+            await walletTx(program.methods.resolveDeclinedProposal(Array.from(secret)).accounts(accounts), wallet, {
+                secretBearing: true,
+                secretDeadlineUnix: Number(st.req.deadline?.toString?.() ?? st.req.deadline ?? 0) + ABANDONED_CLAIM_WINDOW_SECONDS,
+            })
                 .then(() => log(`burn ${idHex.slice(0, 8)} expired proposal resolved`))
                 .catch((e) => log('proposal resolution failed: ' + e.message));
         }
@@ -3480,11 +3706,12 @@ function resumeTracked() {
         try {
             if (k.startsWith('sol-mint-')) {
                 const data = JSON.parse(localStorage.getItem(k));
-                const { secret, pda, celebrated, terminalStatus } = data;
-                if (terminalStatus || celebrated) continue;
+                const { secret, pda, celebrated, terminalStatus, createdAt, depositAddress, userPublicKeyHex, lpPublicSpendKeyHex, lpPublicViewKeyHex, moneroTxHeight, restoreHeight } = data;
+                const mintRecoveryPossible = ['keyCancelled', 'expiredReady'].includes(terminalStatus) && !data.mintRecoveryHidden;
+                if ((terminalStatus && !mintRecoveryPossible) || celebrated) continue;
                 const id = k.slice(9);
                 if (!mintState[id]) {
-                    mintState[id] = { secret: { secret: Buffer.from(secret, 'hex') }, pda: new PublicKey(pda), celebrated: !!celebrated };
+                    mintState[id] = { secret: { secret: Buffer.from(secret, 'hex') }, pda: new PublicKey(pda), celebrated: !!celebrated, createdAt, depositAddress, userPublicKeyHex, lpPublicSpendKeyHex, lpPublicViewKeyHex, moneroTxHeight, restoreHeight };
                     trackMint(id);
                 }
             } else if (k.startsWith('sol-burn-')) {

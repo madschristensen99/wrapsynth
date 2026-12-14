@@ -36,7 +36,7 @@ function makeCompiledIx(progIdx, disc, payload) {
     },
   };
   const found = extractSecretFromTx(tx, programId.toBase58(), [revealDisc]);
-  assert(found && found.equals(secret), 'must recover top-level reveal_secret');
+  assert(found && Buffer.from(found).equals(secret), 'must recover top-level reveal_secret');
 }
 
 // 2. Inner-instruction claim_slashed_collateral extraction (e.g. CPI wrapper)
@@ -56,7 +56,7 @@ function makeCompiledIx(progIdx, disc, payload) {
     },
   };
   const found = extractSecretFromTx(tx, programId.toBase58(), [slashDisc, declineDisc]);
-  assert(found && found.equals(secret), 'must recover inner-ix claim_slashed_collateral');
+  assert(found && Buffer.from(found).equals(secret), 'must recover inner-ix claim_slashed_collateral');
 }
 
 // 3. Rejects failed txs, wrong programId, and all-zero secrets
@@ -138,7 +138,7 @@ function makeCompiledIx(progIdx, disc, payload) {
     pda,
     instructionNames: ['claim_slashed_collateral', 'resolve_declined_proposal'],
   });
-  assert(res && res.signature === 'sig-decline' && res.secret.equals(secret), 'must recover secret across tx history');
+  assert(res && res.signature === 'sig-decline' && Buffer.from(res.secret).equals(secret), 'must recover secret across tx history');
 }
 
 console.log('secret-recovery-ok');

@@ -19,6 +19,11 @@ import * as moneroWallet from '../moneroWallet.js';
 import { cfg } from './config.js';
 import { Alerter } from './alerts.js';
 import { recoverSecretFromTxHistory, anchorDiscriminator } from './secretRecovery.js';
+import {
+  deriveBurnLpSecret,
+  loadLpSecretSeed,
+  SECRET_DERIVATION,
+} from './deterministicSecrets.js';
 
 const ACTIVE = new Set(['requested', 'proposed', 'committed']);
 const TERMINAL = new Set(['completed', 'slashed', 'cancelled']);
@@ -105,7 +110,7 @@ export class BurnPipeline {
         if (found?.secret) {
           userSecretBuf = found.secret;
           this.store.set(id, {
-            recoveredUserSecretHex: found.secret.toString('hex'),
+            recoveredUserSecretHex: Buffer.from(found.secret).toString('hex'),
             recoveredUserSecretTx: found.signature,
           });
           this.log(`[burn ${id.slice(0, 8)}] recovered user_secret for closed PDA from tx ${found.signature}`);
@@ -273,17 +278,29 @@ export class BurnPipeline {
       secret = Buffer.from(entry.lpSecret.replace(/^0x/, ''), 'hex');
       this.log(`[burn ${id.slice(0, 8)}] recovered persisted lpSecret`);
     } else {
-      const s = secrets.makeSecret();
-      secret = s.secret;
+      const seed = loadLpSecretSeed();
+      let commitment;
+      let pubKey;
+      if (seed) {
+        secret = deriveBurnLpSecret({ seed, programId: this.client.programId, requestPda: pda });
+        commitment = secrets.computeCommitment(secret);
+        pubKey = secrets.computePublicKey(secret);
+      } else {
+        const s = secrets.makeSecret();
+        secret = s.secret;
+        commitment = s.commitment;
+        pubKey = s.pubKey;
+      }
       this.store.set(id, {
         lpSecret: '0x' + secret.toString('hex'),
-        lpCommitment: '0x' + s.commitment.toString('hex'),
-        lpPublicKey: '0x' + s.pubKey.toString('hex'),
+        lpCommitment: '0x' + commitment.toString('hex'),
+        lpPublicKey: '0x' + pubKey.toString('hex'),
+        secretDerivation: seed ? SECRET_DERIVATION : 'random-legacy',
         createdAt: Date.now(),
         xmrAmount: req.xmrAmount.toString(),
       });
       entry = this.store.get(id);
-      this.log(`[burn ${id.slice(0, 8)}] generated + persisted burn secret`);
+      this.log(`[burn ${id.slice(0, 8)}] ${seed ? 'derived' : 'generated'} + persisted burn secret`);
     }
 
     const lpPub = secrets.computePublicKey(secret);

@@ -641,6 +641,11 @@ async function main() {
     vaultDebt: finalVault.normalizedDebt.toString(),
   };
   evidence.completedAt = new Date().toISOString();
+  // Publish the seed LP/vault through the cluster config so the frontend
+  // manifest remains useful without getProgramAccounts vault discovery.
+  cfg.lpAddress = seedLp.publicKey.toBase58();
+  cfg.vaults = [...new Set([seedVault.toBase58(), ...(cfg.vaults || [])])];
+  fs.writeFileSync(path.join(L.KEY_DIR, "devnet-config.json"), JSON.stringify(cfg, null, 2));
   const out = path.join(L.KEY_DIR, "devnet-seed-evidence.json");
   fs.writeFileSync(out, JSON.stringify(evidence, null, 2));
   console.log("\nwrote", out);

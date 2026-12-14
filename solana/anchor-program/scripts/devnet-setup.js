@@ -183,6 +183,7 @@ async function main() {
     collateralDecimals: 9,
     collateralKind: "Wrapped SOL (NATIVE_MINT, 9 decimals)",
     programCollateralVault: programCollateralVault.toBase58(),
+    externalPools: [],
     market: {
       pool: marketPool.toBase58(),
       collateralVault: marketCollateralVault.toBase58(),

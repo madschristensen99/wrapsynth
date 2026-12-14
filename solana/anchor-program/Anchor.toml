@@ -5,8 +5,11 @@ package_manager = "npm"
 resolution = true
 skip-lint = false
 
+[programs.devnet]
+wrapsynth_vault_manager = "5UmY1AfkRhtZ7KtdpjuAfvHkc5sjkjCuhadaWFhi6FPN"
+
 [programs.localnet]
-wrapsynth_vault_manager = "6kZK5ERhJci55hatQKiD1QEYFBHeBGKXsJDBXy37JHEr"
+wrapsynth_vault_manager = "5UmY1AfkRhtZ7KtdpjuAfvHkc5sjkjCuhadaWFhi6FPN"
 
 [registry]
 url = "https://api.apr.dev"

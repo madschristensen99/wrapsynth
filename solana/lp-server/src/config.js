@@ -23,6 +23,12 @@ export const cfg = {
   deadlineAlertSeconds: Number(process.env.DEADLINE_ALERT_SECONDS || 600),
   alertRepeatMs: Number(process.env.ALERT_REPEAT_MS || 5 * 60 * 1000),
   alertWebhookUrl: process.env.ALERT_WEBHOOK_URL || null,
+  // A Ready mint means the user may still be in the reveal signing flow.
+  // Cancelling exactly at timeout can make a late reveal fail in public
+  // calldata and expose the user half of the XMR spend key. Keep the LP-side
+  // cancel behind an additional grace period; pending/keyProvided retain the
+  // immediate timeout behavior.
+  readyCancelGraceSeconds: Number(process.env.READY_CANCEL_GRACE_SECONDS || 900),
 
   // Mint pipeline tuning. By default the LP only engages requests from its
   // on-chain curated minter whitelist (or LP_MINTER_ALLOWLIST when provided);
@@ -37,7 +43,7 @@ export const cfg = {
   // Deposits are accepted only at full payment or overpayment; this legacy
   // tolerance is retained only as a logging proximity threshold, never acceptance.
   depositToleranceBps: Number(process.env.DEPOSIT_TOLERANCE_BPS || 0),
-  depositMinConfirmations: Number(process.env.DEPOSIT_MIN_CONFIRMATIONS || 10),
+  depositMinConfirmations: Number(process.env.DEPOSIT_MIN_CONFIRMATIONS || 20),
   depositRestoreBlocks: Number(process.env.DEPOSIT_RESTORE_BLOCKS || 16),
   daemonScanIntervalMs: Number(process.env.DAEMON_SCAN_INTERVAL_MS || 60000),
 

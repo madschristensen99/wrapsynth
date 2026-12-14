@@ -28,6 +28,11 @@ import * as moneroWallet from '../moneroWallet.js';
 import { cfg } from './config.js';
 import { Alerter } from './alerts.js';
 import { recoverSecretFromTxHistory } from './secretRecovery.js';
+import {
+  deriveMintLpSecret,
+  loadLpSecretSeed,
+  SECRET_DERIVATION,
+} from './deterministicSecrets.js';
 import { sendAndConfirm } from '../../client/connection.js';
 import { bigintSqrt, deployedBackingTwap } from '../../client/marketMath.js';
 
@@ -123,7 +128,7 @@ export class MintPipeline {
           if (found?.secret) {
             revealedBuf = found.secret;
             this.store.set(id, {
-              recoveredSecretHex: found.secret.toString('hex'),
+              recoveredSecretHex: Buffer.from(found.secret).toString('hex'),
               recoveredSecretTx: found.signature,
             });
             this.log(`[mint ${id.slice(0, 8)}] recovered revealed_secret for closed PDA from tx ${found.signature}`);
@@ -308,18 +313,30 @@ export class MintPipeline {
       lpSecret = Buffer.from(entry.lpSecret.replace(/^0x/, ''), 'hex');
       this.log(`[mint ${id.slice(0, 8)}] recovered persisted lpSecret`);
     } else {
-      const s = secrets.makeSecret();
-      lpSecret = s.secret;
+      const seed = loadLpSecretSeed();
+      let commitment;
+      let pubKey;
+      if (seed) {
+        lpSecret = deriveMintLpSecret({ seed, programId: this.client.programId, requestPda: pda });
+        commitment = secrets.computeCommitment(lpSecret);
+        pubKey = secrets.computePublicKey(lpSecret);
+      } else {
+        const s = secrets.makeSecret();
+        lpSecret = s.secret;
+        commitment = s.commitment;
+        pubKey = s.pubKey;
+      }
       this.store.set(id, {
         lpSecret: '0x' + lpSecret.toString('hex'),
-        lpCommitment: '0x' + s.commitment.toString('hex'),
-        lpPublicKey: '0x' + s.pubKey.toString('hex'),
+        lpCommitment: '0x' + commitment.toString('hex'),
+        lpPublicKey: '0x' + pubKey.toString('hex'),
+        secretDerivation: seed ? SECRET_DERIVATION : 'random-legacy',
         depositWalletPassword: crypto.randomBytes(24).toString('base64url'),
         createdAt: Date.now(),
         xmrAmount: req.xmrAmount.toString(),
       });
       entry = this.store.get(id);
-      this.log(`[mint ${id.slice(0, 8)}] generated + persisted new lpSecret`);
+      this.log(`[mint ${id.slice(0, 8)}] ${seed ? 'derived' : 'generated'} + persisted new lpSecret`);
     }
 
     // Persist the deposit scan restore height BEFORE broadcasting provide_lp_key.

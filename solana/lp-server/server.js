@@ -16,6 +16,13 @@ import { spawn } from 'child_process';
 import { WrapSynthClient, SystemProgram } from '../client/client.js';
 import { cfg } from './src/config.js';
 import { JsonStore } from './src/store.js';
+import { mainnetStartupProblems } from './src/startupGate.js';
+import {
+  BURN_SECRET_DOMAIN,
+  MINT_SECRET_DOMAIN,
+  loadLpSecretSeed,
+  validateDeterministicStore,
+} from './src/deterministicSecrets.js';
 import { MintPipeline } from './src/mintPipeline.js';
 import { BurnPipeline } from './src/burnPipeline.js';
 import { Cranks } from './src/cranks.js';
@@ -50,31 +57,13 @@ const client = WrapSynthClient.fromDevnet(cfg.lpKeypairPath, cfg.devnetConfigPat
 // missing Monero infrastructure. SKIP_DEPOSIT_VERIFICATION would let mints be
 // marked ready without real XMR arriving — catastrophic with real money — and
 // without LP_MONERO_ADDRESS swept deposit recovery is impossible.
+const fatalStartup = mainnetStartupProblems({ cluster: client.cfg.cluster, env: process.env, cfg });
+if (fatalStartup.length) {
+  console.error('REFUSING to start mainnet LP node:');
+  for (const f of fatalStartup) console.error(`  - ${f}`);
+  process.exit(1);
+}
 if (client.cfg.cluster === 'mainnet-beta' || client.cfg.cluster === 'mainnet') {
-  const fatal = [];
-  if (process.env.SKIP_DEPOSIT_VERIFICATION) {
-    fatal.push('SKIP_DEPOSIT_VERIFICATION is set — XMR deposits would go unverified');
-  }
-  if (process.env.SKIP_BURN_XMR_SEND) {
-    fatal.push('SKIP_BURN_XMR_SEND is set — burn secrets could be revealed without a real payout');
-  }
-  if (process.env.MONERO_NETWORK && process.env.MONERO_NETWORK !== 'mainnet') {
-    fatal.push(`MONERO_NETWORK=${process.env.MONERO_NETWORK} — must be mainnet`);
-  }
-  if (!process.env.MONERO_WALLET_RPC_URL) {
-    fatal.push('MONERO_WALLET_RPC_URL missing — cannot scan mint deposits');
-  }
-  if (!cfg.lpMoneroAddress) {
-    fatal.push('LP_MONERO_ADDRESS missing — swept mint deposits have no destination');
-  }
-  if (!process.env.LP_STORE_KEY && !process.env.LP_STORE_KEY_FILE) {
-    fatal.push('LP_STORE_KEY/LP_STORE_KEY_FILE missing — hot mint/burn secret ledgers would be plaintext');
-  }
-  if (fatal.length) {
-    console.error('REFUSING to start mainnet LP node:');
-    for (const f of fatal) console.error(`  - ${f}`);
-    process.exit(1);
-  }
   console.log('[startup] mainnet safety gate passed — deposit verification enforced');
 } else if (process.env.SKIP_DEPOSIT_VERIFICATION === '1') {
   console.log('[startup] WARNING: SKIP_DEPOSIT_VERIFICATION=1 — devnet/test use only');
@@ -84,6 +73,45 @@ const lpPubkey = client.payer.publicKey;
 const vault = client.vaultPda(lpPubkey);
 const mintSecrets = new JsonStore(cfg.secretsFile);
 const burnSecrets = new JsonStore(cfg.burnSecretsFile);
+
+// Deterministic secret seed validation. An absent seed is still tolerated on
+// non-mainnet for legacy random-secret development vaults, but an existing
+// deterministic ledger entry without a seed (or with a mismatched seed) must
+// fail closed rather than strand already-engaged mint/burn recovery material.
+let lpSecretSeed = null;
+try {
+  lpSecretSeed = loadLpSecretSeed();
+} catch (e) {
+  console.error(`REFUSING to start LP node: ${e.message}`);
+  process.exit(1);
+}
+const seedProblems = [];
+for (const [label, data, domain] of [
+  ['mint', mintSecrets.data, MINT_SECRET_DOMAIN],
+  ['burn', burnSecrets.data, BURN_SECRET_DOMAIN],
+]) {
+  const hasDeterministicEntries = Object.values(data || {})
+    .some((entry) => entry?.secretDerivation === 'deterministic-v1');
+  if (hasDeterministicEntries && !lpSecretSeed) {
+    seedProblems.push(`${label} ledger contains deterministic-v1 secrets but LP_SECRET_SEED is not configured`);
+    continue;
+  }
+  const mismatches = validateDeterministicStore({
+    seed: lpSecretSeed,
+    data,
+    domain,
+    programId: client.programId,
+  });
+  if (mismatches.length) {
+    seedProblems.push(`${label} ledger deterministic secret mismatch for ${mismatches.length} request(s) — wrong LP_SECRET_SEED or corrupted ledger`);
+  }
+}
+if (seedProblems.length) {
+  console.error('REFUSING to start LP node:');
+  for (const p of seedProblems) console.error(`  - ${p}`);
+  process.exit(1);
+}
+
 const mints = new MintPipeline({ client, vault, store: mintSecrets });
 const burns = new BurnPipeline({ client, vault, store: burnSecrets });
 const cranks = new Cranks({ client, vault, mintStore: mintSecrets });

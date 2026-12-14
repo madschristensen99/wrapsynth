@@ -17,6 +17,8 @@ import * as accounts from '../client/accounts.js';
 import * as secrets from '../client/secrets.js';
 import * as events from '../client/events.js';
 import * as wsol from '../client/wsol.js';
+import * as secretRecovery from '../client/secretRecovery.js';
+import { validateExternalPools } from '../client/externalPools.js';
 import idl from './idl.json';
 import cfgJson from './devnet-config.json';
 
@@ -140,7 +142,7 @@ export const rpcEndpointPolicy = {
   endpoints: [...browserRpcEndpoints],
   gpaEndpoints: [...browserGpaEndpoints],
 };
-export { pdas, accounts, secrets, events, conn_, wsol };
+export { pdas, accounts, secrets, events, conn_, wsol, secretRecovery };
 export {
   accruePoolLocal,
   sampleWindowTwap,
@@ -164,6 +166,7 @@ export const cfg = {
   marketPool: new PublicKey(cfgJson.market.pool),
   solEscrow: pdas.solEscrowPda(new PublicKey(cfgJson.programId)),
   market: cfgJson.market,
+  externalPools: validateExternalPools(cfgJson.externalPools),
 };
 
 export const conn = new Connection(cfg.rpc, {
@@ -181,8 +184,9 @@ const gpaConn = new Connection(browserGpaEndpoints[0], {
 });
 conn.getProgramAccounts = gpaConn.getProgramAccounts.bind(gpaConn);
 
-const pendingBroadcasts = new Map(); // signature -> { raw, until }
+const pendingBroadcasts = new Map(); // signature -> { raw, until, secretBearing, stopRebroadcastAt }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+export const SECRET_REVEAL_SAFETY_MARGIN_SECONDS = 600;
 
 /**
  * HTTP-poll confirmation with rebroadcast for wallet-signed transactions.
@@ -210,11 +214,18 @@ export async function confirm(sig, timeoutMs = 60_000) {
       return v;
     }
     const pending = pendingBroadcasts.get(sig);
-    if (pending && Date.now() < pending.until && Date.now() - lastBroadcast >= 2000) {
+    const rebroadcastAllowed = pending
+      && Date.now() < pending.until
+      && (!pending.stopRebroadcastAt || Date.now() < pending.stopRebroadcastAt);
+    if (rebroadcastAllowed && Date.now() - lastBroadcast >= 2000) {
       lastBroadcast = Date.now();
       conn.sendRawTransaction(pending.raw, {
         preflightCommitment: 'processed',
-        skipPreflight: true,
+        // A failed preflight must never turn a secret-bearing calldata payload
+        // into a public reveal race. Non-secret transactions keep the resilient
+        // skip-preflight rebroadcast path; secret-bearing transactions only
+        // rebroadcast with simulation enabled and stop before their deadline.
+        skipPreflight: pending.secretBearing ? false : true,
         maxRetries: 0,
       }).catch(() => {});
     }
@@ -293,7 +304,15 @@ export async function sendWalletTransaction(tx, wallet, opts = {}) {
     const sigBytes = firstSig instanceof Uint8Array ? firstSig : firstSig?.signature;
     if (!sigBytes) throw new Error('wallet did not sign the transaction');
     const sig = bs58.encode(sigBytes);
-    pendingBroadcasts.set(sig, { raw, until: Date.now() + 75_000 });
+    const deadlineMs = opts.secretDeadlineUnix ? Number(opts.secretDeadlineUnix) * 1000 : null;
+    pendingBroadcasts.set(sig, {
+      raw,
+      until: Date.now() + 75_000,
+      secretBearing: !!opts.secretBearing,
+      stopRebroadcastAt: deadlineMs
+        ? deadlineMs - SECRET_REVEAL_SAFETY_MARGIN_SECONDS * 1000
+        : null,
+    });
     try {
       await conn.sendRawTransaction(raw, sendOpts);
     } catch {}
@@ -312,9 +331,9 @@ export async function sendWalletTransaction(tx, wallet, opts = {}) {
  * Build → wallet-sign → HTTP send → HTTP-poll confirm.
  * All wallet-side txs are single-signer (the connected wallet).
  */
-export async function walletTx(builder, wallet, { paceMs = 1500 } = {}) {
+export async function walletTx(builder, wallet, { paceMs = 1500, ...sendOpts } = {}) {
   const tx = await builder.transaction();
-  const sig = await sendWalletTransaction(tx, wallet);
+  const sig = await sendWalletTransaction(tx, wallet, sendOpts);
   await confirm(sig);
   if (paceMs) await new Promise((r) => setTimeout(r, paceMs));
   return sig;

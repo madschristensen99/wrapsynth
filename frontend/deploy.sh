@@ -2,7 +2,7 @@
 # Deploy the frontend to wrapsynth.com (Hostinger) over FTP/SFTP.
 #
 # Credentials live in frontend/.ftp-creds (gitignored), one per line:
-#   HOST=ftp.wrapsynth.com
+#   HOST=<sftp-host-from-private-ops-note>
 #   USER=your-hpanel-username
 #   PASS=your-password
 #   PORT=22            # 22 for SFTP (plain FTP is refused — see below)
@@ -54,6 +54,30 @@ if ! command -v lftp >/dev/null 2>&1; then
 fi
 
 echo "Deploying frontend/ → ${PROTO}://${HOST}:${PORT}${REMOTE_DIR}"
+
+# Publish integrity data with every deploy. The static frontend is not a single
+# bundler artifact, so SHA256SUMS covers every deployable file except secrets,
+# local deployment tooling, logs, and legacy/dev manifests explicitly excluded
+# from the mirror below. Users can compare one file or verify a downloaded tree.
+python3 - <<'PY'
+import hashlib
+from pathlib import Path
+
+root = Path('.')
+out = root / 'SHA256SUMS'
+excluded = {
+    '.ftp-creds', 'deploy.sh', 'SHA256SUMS', 'deployment.json',
+    'deployment.gnosis.json', 'deployment.hyperevm-legacy.json',
+}
+rows = []
+for path in sorted(p for p in root.rglob('*') if p.is_file()):
+    rel = path.relative_to(root).as_posix()
+    if rel in excluded or rel.startswith(('node_modules/', '.git/')) or rel.endswith('.log'):
+        continue
+    rows.append((hashlib.sha256(path.read_bytes()).hexdigest(), rel))
+out.write_text(''.join(f'{digest}  {rel}\n' for digest, rel in rows), encoding='utf8')
+print(f'wrote SHA256SUMS ({len(rows)} files)')
+PY
 
 # SFTP: lftp speaks it natively; sftp:// URLs keep the password auth path.
 LFTP_URL="sftp://${USER}:${PASS}@${HOST}:${PORT}"

@@ -336,7 +336,7 @@ export const MONERO_CONFIG = {
     refreshInterval: 10000, // 10 seconds
     
     // Transaction confirmation blocks
-    confirmations: 10
+    confirmations: 20
 };
 
 // Swap parameters

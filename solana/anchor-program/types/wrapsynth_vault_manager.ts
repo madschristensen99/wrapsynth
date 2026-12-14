@@ -5,7 +5,7 @@
  * IDL can be found at `target/idl/wrapsynth_vault_manager.json`.
  */
 export type WrapsynthVaultManager = {
-  "address": "6kZK5ERhJci55hatQKiD1QEYFBHeBGKXsJDBXy37JHEr",
+  "address": "5UmY1AfkRhtZ7KtdpjuAfvHkc5sjkjCuhadaWFhi6FPN",
   "metadata": {
     "name": "wrapsynthVaultManager",
     "version": "0.1.0",
@@ -10392,10 +10392,12 @@ export type WrapsynthVaultManager = {
       "name": "marketPool",
       "docs": [
         "Program-owned constant-product wsXMR/collateral market and its endogenous",
-        "risk oracle. This is deliberately not an Orca/Uniswap clone: Solana cannot",
-        "observe external pool history natively, so the protocol uses its own fully",
-        "instrumented full-range market. Every swap/liquidity transition accrues the",
-        "pre-transition state before mutating reserves."
+        "risk oracle. This is deliberately not an Orca/Uniswap clone: the deciding",
+        "requirement is exact internal transition semantics, not a blanket inability",
+        "to observe external AMMs (Raydium CPMM/CLMM and Meteora DLMM keep on-chain",
+        "observation buffers). Every swap/liquidity transition accrues the",
+        "pre-transition state before mutating reserves; multi-window confidence and",
+        "the harmonic-liquidity gate are the safety rationale."
       ],
       "type": {
         "kind": "struct",

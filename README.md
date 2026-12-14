@@ -12,7 +12,7 @@ WrapSynth brings Monero's anonymity set to DeFi and DeFi liquidity to Monero. Us
 
 ## 🚀 Status: Solana devnet live — mainnet-beta track
 
-- ✅ **Solana program deployed on devnet** — `6kZK5ERhJci55hatQKiD1QEYFBHeBGKXsJDBXy37JHEr` (sBPFv3), protocol initialized, pool seeded, LP server / peg keeper / liquidator keepers live
+- ✅ **Solana program deployed on devnet** — `5UmY1AfkRhtZ7KtdpjuAfvHkc5sjkjCuhadaWFhi6FPN` (sBPFv3), protocol initialized and minimally pool-seeded; keeper/LP service migration is still an operator deployment step
 - ✅ Full lifecycle verification: Rust unit tests, 19-test localnet lifecycle suite, LP-server unit tests
 - ✅ F1–F4 mainnet-readiness audit blockers remediated and regression-tested
 - 🔄 Mainnet-beta launch gates in progress — see [`docs/MAINNET_BETA_RUNBOOK.md`](./docs/MAINNET_BETA_RUNBOOK.md)
@@ -209,3 +209,7 @@ MIT
 ---
 
 Built with ❤️ for privacy and decentralization
+
+## Solana product requirements
+
+See `docs/PRODUCT_REQUIREMENTS.md`.

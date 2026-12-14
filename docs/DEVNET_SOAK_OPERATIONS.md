@@ -33,7 +33,7 @@ This runbook tracks the week-long devnet operational test for the Tier-0-hardene
 
 ## VPS services
 
-VPS host: `root@76.13.98.87` (the older `86.38.205.119` address is stale).
+VPS host, login, and provider details are intentionally omitted from the public repo; use the private ops note. Historical host identifiers remain in git history and must be treated as exposed.
 
 Solana devnet pm2 services:
 
@@ -51,15 +51,15 @@ Do not restart or stop the unrelated Base/BNB pm2 services.
 
 ## Monitor output and daily checks
 
-The monitor writes `/root/solana-lp-live/devnet-soak.jsonl` on the VPS. Useful commands:
+The monitor writes `$OPS_HOME/solana-lp-live/devnet-soak.jsonl` on the VPS (`OPS_HOME` is defined in the private ops note). Useful commands:
 
 ```bash
-tail -5 /root/solana-lp-live/devnet-soak.jsonl
+tail -5 $OPS_HOME/solana-lp-live/devnet-soak.jsonl
 pm2 logs devnet-soak-monitor --lines 30 --nostream
 pm2 logs solana-liquidator-devnet --lines 40 --nostream
 pm2 logs solana-lp-devnet --lines 80 --nostream
 pm2 logs peg-solana-devnet --lines 40 --nostream
-cat /root/solana-rehearsal/devnet/rehearsal-state-tier0.json
+cat $OPS_HOME/solana-rehearsal/devnet/rehearsal-state-tier0.json
 ```
 
 Each monitor row includes:
@@ -120,8 +120,8 @@ Do not run the smoke test during the rehearsal pump/hold phase; the alignment sw
 
 `solana-devnet-rehearsal-tier0` runs `scripts/devnet-full-rehearsal.js --loop` with `REHEARSAL_RUN_ID=tier0`. Its evidence/state files are:
 
-- `/root/solana-rehearsal/devnet/rehearsal-state-tier0.json`
-- `/root/solana-rehearsal/devnet/devnet-rehearsal-evidence-tier0.json`
+- `$OPS_HOME/solana-rehearsal/devnet/rehearsal-state-tier0.json`
+- `$OPS_HOME/solana-rehearsal/devnet/devnet-rehearsal-evidence-tier0.json`
 
 Expected phases:
 

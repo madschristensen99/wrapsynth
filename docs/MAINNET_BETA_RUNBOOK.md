@@ -1,23 +1,40 @@
 # wsXMR Solana mainnet beta — deployment + operations runbook
 
 Status: DRAFT — gates below must be checked off before execution.
-Owner decision record: capped-beta risk envelope accepted; final launch still requires one independent review of the frozen commit. Caps + arb defense are not a substitute for that review.
+Owner decision record: capped-beta risk envelope accepted; final launch still requires one independent review of the frozen commit. Product intent and external-liquidity requirements are defined in `docs/PRODUCT_REQUIREMENTS.md` and are mandatory launch-gate inputs. Caps + arb defense are not a substitute for that review.
 
 ## 0. Launch gates (all required)
 
-- [ ] Fresh one-week devnet soak and rehearsal complete on the exact frozen
-      production binary/hash: timeout cancel + kick→auction→bid settle at
-      production timing, evidence in `devnet/devnet-rehearsal-evidence.json`.
+- [ ] Fresh one-week devnet soak and rehearsal complete on the **same frozen
+      mainnet-ID binary bytes** that will be deployed to mainnet. Because the
+      mainnet `declare_id!` changes the hash, pre-freeze devnet deployments do
+      not count: freeze the mainnet ID first, deploy those exact bytes to
+      devnet under the mainnet program ID, verify `solana program dump` sha256,
+      then run timeout cancel + kick→auction→bid settle at production timing,
+      with evidence in `devnet/devnet-rehearsal-evidence.json`.
       The soak must include adversarial drills for early `confirm_monero_lock`
       on every burn, 50-burn slot spam, LP restart with a wrong store key
-      (must fail closed), and static-mode kick → `redeem_par`.
+      (must fail closed), static-mode kick → `redeem_par`, late mint reveal
+      behavior, and a keeper with zero wsXMR sourcing a winning auction bid
+      from Raydium.
 - [ ] Stagenet XMR rehearsal: full mint + burn with real stagenet XMR through
       the LP server with SKIP_DEPOSIT_VERIFICATION **off**
 - [ ] Small real-XMR runbook test (~$20) on mainnet-XMR side before opening
-- [ ] Arbiter bot live with funded inventory BEFORE the pool has any liquidity
-      (it is the oracle security model — see invariant spec §V)
+- [ ] Peg/arbitrage bot live with funded inventory on every enabled venue
+      BEFORE public liquidity opens (it is the oracle security model — see
+      invariant spec §V)
+- [ ] External liquidity gate: Raydium CPMM wsXMR/WSOL pool created and seeded,
+      pool metadata present in the signed mainnet manifest `externalPools`,
+      test swaps succeed in both directions, Jupiter routing is confirmed on
+      mainnet, and liquidator external wsXMR sourcing has passed a rehearsal.
+      PumpSwap may be enabled only as a secondary distribution venue and never
+      as a price source.
 - [ ] Upgrade authority transferred to multisig same day as deployment
 - [ ] Keeper (cranks + liquidator) running on independent infrastructure
+- [ ] `DEPOSIT_MIN_CONFIRMATIONS` ≥ 20 enforced by the mainnet LP startup gate
+- [ ] `LP_SECRET_SEED` generated with 32+ bytes of entropy, backed up offline in
+      two independent locations, and a restore drill completed with
+      `solana/lp-server/scripts/rederive-secrets.js`
 - [ ] Frontend pointed at mainnet manifest with beta-warning copy
 - [ ] Incident-response criteria written down and agreed (see §6)
 - [ ] H1/H2 remediation regression-tested on the frozen commit
@@ -55,9 +72,14 @@ defense = arb-imposed hold cost ≈ 5–20× pool depth at 2–10min arb latency
 - Total wsXMR supply cap for beta: **low four figures USD equivalent**
   (whatever the owner can cover personally — this is the write-off budget).
 - Per-vault `max_mint_wsxmr`: ≤ 20% of supply cap.
-- Pool depth target: ≥ 2× largest vault backing. Deeper is safer but ties up
-  LP capital; the arb latency matters more than raw depth.
-- Arbiter inventory: ≥ 50% of pool depth in each token, replenished.
+- Internal pool depth target: ≥ 2× largest vault backing. Deeper is safer but
+  ties up LP capital; the arb latency matters more than raw depth.
+- External-liquidity capital is additive to vault backing: budget the Raydium
+  CPMM seed plus peg-bot inventory separately for each enabled venue. Do not
+  count the same WSOL/wsXMR simultaneously as vault backing, Raydium seed, and
+  peg inventory.
+- Peg/arbitrage inventory: ≥ 50% of internal pool depth in each token, plus a
+  documented per-external-venue inventory budget, replenished.
 - One LP only at beta (the owner); curated users only.
 
 ## 3. Deployment sequence (single session, ~2h)
@@ -69,8 +91,8 @@ defense = arb-imposed hold cost ≈ 5–20× pool depth at 2–10min arb latency
    from `solana/anchor-program`, after touching `src/lib.rs` to defeat arch-insensitive caching) — record sha256 of `target/deploy/wrapsynth_vault_manager.so`,
    the commit hash, and tag the commit. The program id is compiled into every
    PDA seed derivation, so changing `declare_id!` after building silently
-   invalidates the recorded hash. Never reuse any devnet id (`DtHeijz…`, closed `DanLma…`, or current
-   `2vCLnj…`; their deploy keypairs are not mainnet-custodied) or the retired
+   invalidates the recorded hash. Never reuse any devnet id (`DtHeijz…`, closed `DanLma…`, closed `6kZK…`, or current devnet
+   `5UmY…`; their deploy keypairs are not mainnet-custodied) or the retired
    `38jbc…` id.
 2. Deploy program with vanity keypair if grind succeeded (`monero…` prefix),
    else fresh keypair. Verify dump == build byte-exact. Note the byte-exact
@@ -92,14 +114,20 @@ defense = arb-imposed hold cost ≈ 5–20× pool depth at 2–10min arb latency
    the browser bundle inputs, writes `frontend/deployment.solana.json`, and
    rebuilds `frontend/js/solana/sdk.js`. The frontend renders mainnet-beta
    banners/labels/explorer links automatically from the manifest cluster.
-5. **Transfer upgrade authority to a time-locked Squads multisig** — same day,
+5. Create and seed the Raydium CPMM wsXMR/WSOL pool with the dedicated liquidity
+   wallet (never the LP vault key or peg-bot key), using the externally
+   cross-checked reference price. Write all resulting pool accounts into
+   `externalPools`, rerun the config sync, and verify buy/sell swaps plus
+   Jupiter routing. If `ENABLE_PUMPSWAP=1`, repeat separately for the flagged
+   PumpSwap distribution pool; do not use PumpSwap as a price input.
+6. **Transfer upgrade authority to a time-locked Squads multisig** — same day,
    plus two-step `transfer_authority` + `accept_authority` for
    `GlobalState.authority` (controls bootstrap caps and the
    ratchet-only `set_market_floors` oracle floor governance — floors can only be
    raised, never lowered). Do not use a bare 2-of-3 for the upgrade authority:
    configure the multisig transaction time lock so the 48h notice policy below
    is enforced on-chain rather than being only a social promise.
-6. Seed initial pool liquidity. LP bootstrap co-LP alone is **not sufficient**:
+7. Seed initial pool liquidity. LP bootstrap co-LP alone is **not sufficient**:
    LP self-opened positions receive zero external-oracle credit. NOTE (M5,
    single-vault decision): `commit_liquidity` caps one vault at 90% of
    min_liquidity shares (COLP_VAULT_SHARE_CAP_BPS), so a truly single-vault
@@ -111,7 +139,7 @@ defense = arb-imposed hold cost ≈ 5–20× pool depth at 2–10min arb latency
    liquidity exists AND the authority explicitly calls `set_oracle_enabled(true)`:
    minting is bounded by the bootstrap debt caps in both oracle modes and declared
    vault thresholds only, static-mode kicks value deployed co-LP collateral at a
-   fixed conservative 70% face haircut rather than a manipulable market print, and step 6's
+   fixed conservative 70% face haircut rather than a manipulable market print, and step 7's
    "hold above floors" goal applies to the post-beta multi-vault phase. Do not
    treat oracle activation as a beta launch gate. Seed enough
    user-requested/external co-LP liquidity that risk-weighted external credit is
@@ -122,17 +150,24 @@ defense = arb-imposed hold cost ≈ 5–20× pool depth at 2–10min arb latency
    call, note that risk-bucket accrual no longer consumes raw spot directly:
    the oracle input reference is clamped to 1bp/s toward spot, so cheap
    seconds-long arithmetic-TWAP spikes do not activate liquidations or mints.
-7. Start the peg keeper (`PEG_DRY_RUN=0 node scripts/pegBot.js` — the canonical
+8. Start the peg keeper (`PEG_DRY_RUN=0 node scripts/pegBot.js` — the canonical
    arbitrage defender; `arbiter.js` is a deprecated shim delegating to it),
    cranks, liquidator — verify heartbeats before users. The liquidator now
    permissionlessly unwinds co-LP positions, resolves in-flight burns, and
    opens auctions during OPEN_DELAY, so kicked vaults cannot stall.
-8. LP server: point `DEVNET_CONFIG` at `mainnet/mainnet-config.json` with
+9. LP server: point `DEVNET_CONFIG` at `mainnet/mainnet-config.json` with
    `MONERO_NETWORK=mainnet` and both wallet-rpc instances. The startup gate
    refuses to run mainnet with `SKIP_DEPOSIT_VERIFICATION`, missing
-   `MONERO_WALLET_RPC_URL`, or missing `LP_MONERO_ADDRESS`.
-9. First tortoise mint: owner executes one full lifecycle with tiny value.
-10. Open to curated beta users with caps. Third-party `request_co_lp` may remain disabled by policy, but the H2 spot/TWAP + same-slot fulfillment defenses are now part of the required frozen program build rather than optional frontend behavior.
+   `MONERO_WALLET_RPC_URL`, missing `LP_MONERO_ADDRESS`, missing hot-store
+   encryption, missing `LP_SECRET_SEED`, or fewer than 20 deposit confirmations.
+   `LP_SECRET_SEED` is the only root of deterministic mint/burn LP-secret
+   recovery: store the 64-hex-char seed (or an equivalent 32+ byte secret) in
+   offline backup, never in the repo or on the same host only. The JSON ledgers
+   remain encrypted crash-recovery caches; after restoring the seed on a new
+   host, run `node lp-server/scripts/rederive-secrets.js` from `solana/` to diff
+   rederived secrets against the ledgers before serving requests.
+10. First tortoise mint: owner executes one full lifecycle with tiny value.
+11. Open to curated beta users with caps. Third-party `request_co_lp` may remain disabled by policy, but the H2 spot/TWAP + same-slot fulfillment defenses are now part of the required frozen program build rather than optional frontend behavior.
 
 **sol_escrow rent note**: `initialize` permanently pre-funds the zero-data SOL
 griefing escrow to rent exemption. Without the floor, partial withdrawal
@@ -167,6 +202,14 @@ are always exactly the user-credited amounts.
 
 ## 5. Operations (always-on)
 
+Ops-sec note: older public docs and git history contained VPS host IPs,
+root-login paths, provider/account details, and frontend SFTP identifiers. Those
+values must be treated as exposed even though current docs omit them. The
+mainnet LP must therefore run on a fresh host that has never been referenced
+publicly, with new SSH keys and new service paths recorded only in the private
+ops note. Frontend deploys publish `SHA256SUMS`; operators and users should
+verify the deployed static bundle hashes as documented in `docs/FTP_ACCESS.md`.
+
 | Process | Machine | Cadence |
 |---|---|---|
 | pegBot (PEG_DRY_RUN=0) | this machine initially, VPS later | 15s loop |
@@ -189,6 +232,11 @@ stop-operators-and-notify-users incident:
 - any liquidation settles at a loss vs par;
 - any unexplained discrepancy in collateral conservation reconciliation
   (cranks report);
+- external-pool depeg beyond the pre-agreed beta threshold (initially 3% for
+  more than 15 minutes) that the funded peg bot cannot correct;
+- an upgrade/pause/fee-or-account-layout change on Raydium, PumpSwap, or
+  Jupiter infrastructure that breaks quoting/execution — the affected bot path
+  must pause itself and alert rather than falling back to unverified calldata;
 - the XMR/SOL ratio moves > 40% in 24h in either direction (parameters
   stale) — collateral is WSOL, so a SOL crash squeezes vault coverage just
   as much as an XMR rally; evaluate both assets, not XMR/USD alone;

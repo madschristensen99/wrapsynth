@@ -18,6 +18,7 @@ import {
   cfg, conn, program, attachWallet, walletTx, sendWalletTransaction, confirm, fetchRetry,
   vaultPda, pendingReturns, collateralAccounts, nextNonce,
   listVaults, scanMintsForUser, scanBurnsForUser, pdas, accounts, secrets,
+  SECRET_REVEAL_SAFETY_MARGIN_SECONDS,
 } from './browserClient.js';
 
 const $ = (id) => document.getElementById(id);
@@ -216,11 +217,21 @@ async function trackMint(idHex) {
       `status: ${status || '?'}${addr ? ` · deposit XMR to ${addr.slice(0, 16)}…` : ''}`;
 
     if (status === 'ready' && !st.revealed) {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const timeoutSec = Number(req.timeout?.toString?.() ?? req.timeout ?? 0);
+      if (timeoutSec && nowSec >= timeoutSec - SECRET_REVEAL_SAFETY_MARGIN_SECONDS) {
+        $('mintStatus').textContent = 'expired — your XMR is recoverable; do not reveal the secret now';
+        log(`mint ${idHex.slice(0, 8)} reveal window expired — refusing late reveal`);
+        continue;
+      }
       st.revealed = true;
       log('mint ready — revealing secret on-chain');
       await walletTx(program.methods.revealSecret(Array.from(st.secret.secret))
         .preInstructions([CU(400_000)])
-        .accounts({ caller: wallet.publicKey, mintRequest: st.pda }), wallet)
+        .accounts({ caller: wallet.publicKey, mintRequest: st.pda }), wallet, {
+          secretBearing: true,
+          secretDeadlineUnix: timeoutSec,
+        })
         .then(() => log('secret revealed'))
         .catch((e) => { st.revealed = false; log('reveal failed: ' + e.message); });
     }

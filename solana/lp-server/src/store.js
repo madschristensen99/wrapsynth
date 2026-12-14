@@ -121,8 +121,21 @@ export class JsonStore {
     fs.mkdirSync(dir, { recursive: true });
     const tmp = this.file + '.tmp';
     const payload = this.encrypted ? encryptJson(this.data, this.key) : this.data;
-    fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), { mode: 0o600 });
+    const serialized = JSON.stringify(payload, null, 2);
+    // Durability is part of the security model: the secret must reach stable
+    // storage before the transaction depending on it is broadcast. fsync the
+    // replacement file before rename, then fsync the containing directory so
+    // the rename itself survives a host crash.
+    const fd = fs.openSync(tmp, 'w', 0o600);
+    try {
+      fs.writeFileSync(fd, serialized);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
     fs.renameSync(tmp, this.file);
     try { fs.chmodSync(this.file, 0o600); } catch {}
+    const dirFd = fs.openSync(dir, 'r');
+    try { fs.fsyncSync(dirFd); } finally { fs.closeSync(dirFd); }
   }
 }

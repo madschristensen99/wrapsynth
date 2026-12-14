@@ -33,7 +33,7 @@ programs/
       constants.rs           # PDA seeds, ratios, timing, endogenous-market constants
 ```
 
-The Solana port is deliberately **not** an Orca/Uniswap clone. Solana cannot observe arbitrary external AMM history inside consensus, so the protocol uses its own fully instrumented market. Every swap and liquidity transition accrues the pre-transition price/liquidity state before mutating reserves.
+The Solana port is deliberately **not** an Orca/Uniswap clone. The deciding requirement is not an inability to observe every external AMM — Raydium CPMM/CLMM and Meteora DLMM do keep on-chain observation buffers — but the need for exact, fully instrumented transition semantics. The program-owned market accrues the pre-transition price/liquidity state before every swap or liquidity mutation, uses harmonic/minimum-side liquidity for confidence, and ties those observations directly to mint/liquidation safety. External pools are public trading/arbitrage venues; see `../../docs/PRODUCT_REQUIREMENTS.md`.
 
 ---
 

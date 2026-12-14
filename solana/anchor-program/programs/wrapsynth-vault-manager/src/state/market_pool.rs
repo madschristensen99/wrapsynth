@@ -26,10 +26,12 @@ impl RiskBucket {
 pub const RISK_BUCKET_COUNT: usize = 32;
 
 /// Program-owned constant-product wsXMR/collateral market and its endogenous
-/// risk oracle. This is deliberately not an Orca/Uniswap clone: Solana cannot
-/// observe external pool history natively, so the protocol uses its own fully
-/// instrumented full-range market. Every swap/liquidity transition accrues the
-/// pre-transition state before mutating reserves.
+/// risk oracle. This is deliberately not an Orca/Uniswap clone: the deciding
+/// requirement is exact internal transition semantics, not a blanket inability
+/// to observe external AMMs (Raydium CPMM/CLMM and Meteora DLMM keep on-chain
+/// observation buffers). Every swap/liquidity transition accrues the
+/// pre-transition state before mutating reserves; multi-window confidence and
+/// the harmonic-liquidity gate are the safety rationale.
 #[account]
 pub struct MarketPool {
     pub collateral_mint: Pubkey,

@@ -4,7 +4,9 @@
 // like this does. Each is gated by on-chain conditions (deadline checks), so
 // calling early is harmless — the program rejects and we try again next tick.
 //
-//   mint pending/keyProvided/ready/secretRevealed past timeout → cancel_mint
+//   mint pending/keyProvided/secretRevealed past timeout → cancel_mint;
+//   ready mints wait for timeout + READY_CANCEL_GRACE_SECONDS so an in-flight
+//   user reveal does not fail after publishing its secret in calldata
 //     (cancel_mint does an inline finalize for secretRevealed — user payout
 //     still lands even when the LP path stalled)
 //   keyCancelled mint + persisted lpSecret → abandon_key_provided_mint
@@ -31,6 +33,14 @@ import { Alerter } from './alerts.js';
 const CU = (u) => ComputeBudgetProgram.setComputeUnitLimit({ units: u });
 const hex = (arr) => Buffer.from(arr).toString('hex');
 const RECONCILE_EVERY_TICKS = 40; // ~10 min at 15s poll
+
+export function mintCancelDue(status, timeout, now, readyCancelGraceSeconds) {
+  if (status === 'pending' || status === 'keyProvided' || status === 'secretRevealed') {
+    return now >= timeout;
+  }
+  if (status === 'ready') return now >= timeout + readyCancelGraceSeconds;
+  return false;
+}
 
 export class Cranks {
   constructor({ client, vault, mintStore, log = console.log }) {
@@ -101,7 +111,8 @@ export class Cranks {
             'claim the griefing deposit before sweep_unclaimed_expired_mint pays it away'
           );
         }
-        if (['pending', 'keyProvided', 'ready', 'secretRevealed'].includes(status) && now >= timeout) {
+        const cancelDue = mintCancelDue(status, timeout, now, cfg.readyCancelGraceSeconds);
+        if (cancelDue) {
           await this.cancelMint(id, pubkey, req);
         } else if (status === 'keyCancelled' && now < timeout) {
           await this.abandonKeyed(id, pubkey, req);

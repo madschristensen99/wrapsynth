@@ -366,6 +366,7 @@ async function main() {
       : "WARNING: non-WSOL collateral override",
     programCollateralVault: programCollateralVault.toBase58(),
     solEscrow: solEscrow.toBase58(),
+    externalPools: [],
     market: {
       pool: marketPool.toBase58(),
       collateralVault: marketCollateralVault.toBase58(),

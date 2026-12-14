@@ -7,6 +7,7 @@ import { fileURLToPath } from 'url';
 import { Keypair, PublicKey } from '@solana/web3.js';
 import { solEscrowPda } from './pdas.js';
 import { isNativeWsol } from './wsol.js';
+import { validateExternalPools } from './externalPools.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const SOLANA_ROOT = path.join(__dirname, '..');
@@ -49,6 +50,7 @@ export function loadConfig(configPath = process.env.DEVNET_CONFIG || DEFAULT_CON
     marketPool: new PublicKey(cfg.market?.pool ?? cfg.marketPool),
     solEscrow: solEscrowPda(new PublicKey(cfg.programId)),
     market: cfg.market,
+    externalPools: validateExternalPools(cfg.externalPools),
     authority: new PublicKey(cfg.deployerAuthority ?? cfg.authority),
   };
 }

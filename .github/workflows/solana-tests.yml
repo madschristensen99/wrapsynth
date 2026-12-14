@@ -1,0 +1,103 @@
+name: solana-tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 3 * * *'
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      anchor: ${{ steps.diff.outputs.anchor }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: diff
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo anchor=false >> "$GITHUB_OUTPUT"
+          elif git diff --name-only "origin/${{ github.base_ref }}...HEAD" | grep -q '^solana/anchor-program/'; then
+            echo anchor=true >> "$GITHUB_OUTPUT"
+          else
+            echo anchor=false >> "$GITHUB_OUTPUT"
+          fi
+
+  rust-unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Rust unit tests
+        run: cargo test --manifest-path solana/anchor-program/programs/wrapsynth-vault-manager/Cargo.toml --lib
+
+  lp-server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install Solana JS dependencies
+        working-directory: solana
+        run: npm ci
+      - name: LP-server unit tests
+        working-directory: solana
+        run: npm run test:lp
+
+  production-hash:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Solana/Agave 4.4.2
+        run: |
+          sh -c "$(curl -sSfL https://release.anza.xyz/v4.4.2/install)"
+          echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
+      - name: Build production sBPF artifact and verify frozen hash
+        working-directory: solana/anchor-program
+        run: |
+          cargo-build-sbf --manifest-path programs/wrapsynth-vault-manager/Cargo.toml --arch v3
+          expected="$(cat PRODUCTION_SHA256 | tr -d '[:space:]')"
+          actual="$(sha256sum target/deploy/wrapsynth_vault_manager.so | awk '{print $1}')"
+          echo "production sha256: $actual"
+          test "$actual" = "$expected"
+
+  lifecycle:
+    runs-on: ubuntu-latest
+    needs: changes
+    if: github.event_name == 'schedule' || (github.event_name == 'pull_request' && needs.changes.outputs.anchor == 'true')
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Solana/Agave 4.4.2
+        run: |
+          sh -c "$(curl -sSfL https://release.anza.xyz/v4.4.2/install)"
+          echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
+      - name: Install Anchor CLI
+        run: cargo install --locked anchor-cli --version 0.31.2
+      - name: Install JS dependencies
+        working-directory: solana/anchor-program
+        run: npm ci
+      - name: Build test-lifecycle program
+        working-directory: solana/anchor-program
+        run: |
+          anchor build
+          touch programs/wrapsynth-vault-manager/src/lib.rs
+          cargo-build-sbf --manifest-path programs/wrapsynth-vault-manager/Cargo.toml --features test-lifecycle --arch v3
+      - name: Run lifecycle suite
+        working-directory: solana/anchor-program
+        run: |
+          mkdir -p "$HOME/.config/solana"
+          test -f "$HOME/.config/solana/id.json" || solana-keygen new --no-bip39-passphrase -o "$HOME/.config/solana/id.json" --silent
+          (setsid bash scripts/start-validator.sh > validator.log 2>&1 &)
+          sleep 8
+          npx tsc -p tsconfig.test.json
+          ANCHOR_PROVIDER_URL=http://localhost:8899 ANCHOR_WALLET="$HOME/.config/solana/id.json" \
+            npx mocha -t 1000000 dist-test/tests/vault_manager.js

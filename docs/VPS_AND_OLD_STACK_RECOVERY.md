@@ -28,7 +28,7 @@ This is the 2026-12-01 simplified-canonical-liquidity beta redeployment:
 - Collateral: native Base USDC `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`
 - Deployment is still beta/admin-upgradable (`SKIP_FINAL_LOCK=true`). Do not describe it as finalized or permissionless production infrastructure.
 
-The active VPS daemon `/root/wrapsynth-lp-of/` reads `/root/frontend/deployment.base.json` pointing to this beta deployment. Base mint/burn secrets are separated into `lp-secrets-base-beta.json` and `lp-burn-secrets-base-beta.json` so beta operation does not scan alpha closeout state. `peg-base-usdc` tracks the beta USDC pool; the older `peg-base` cbBTC bot must remain stopped.
+The active VPS daemon `$OPS_HOME/wrapsynth-lp-of/` reads `$OPS_HOME/frontend/deployment.base.json` pointing to this beta deployment. Base mint/burn secrets are separated into `lp-secrets-base-beta.json` and `lp-burn-secrets-base-beta.json` so beta operation does not scan alpha closeout state. `peg-base-usdc` tracks the beta USDC pool; the older `peg-base` cbBTC bot must remain stopped.
 
 The immediately previous beta-v1 deployment is legacy, not active:
 
@@ -42,7 +42,7 @@ Residual beta-v1 supply/backing must not be impaired while external holders rema
 
 - alpha wsXMR `0xb00FC49Ce82c5972B2e14AB5D1aa15d9cb2f6499`
 - alpha hub `0xD548A16D3FE28D5Ed4776779DAAc6eBebEf5F5Dd`
-- alpha manifest backup on VPS: `/root/frontend/deployment.base.alpha-closeout.json`
+- alpha manifest backup on VPS: `$OPS_HOME/frontend/deployment.base.alpha-closeout.json`
 - local manifest: `ethereum/deployments/base-alpha-deployment.json`
 
 Alpha closeout already executed:
@@ -64,55 +64,55 @@ Approximately `8.148022` USDC-equivalent collateral remains in the alpha vault a
 
 ## VPS access
 
-- Host: `root@76.13.98.87` (`srv1290621.hstgr.cloud`, Hostinger, AlmaLinux 10)
-- Auth: SSH key (`~/.ssh/id_ed25519`) — already in `/root/.ssh/authorized_keys`
-- NOTE: `86.38.205.119` in `~/handshake-main-old/deploy-to-vps.sh` is a STALE old box — do not use.
-- Resources: 1 vCPU, 3.8 GB RAM, 49 GB disk. Load is high (~5) — be gentle.
+- Host, login, provider, and resource details are intentionally omitted from the public repo; use the private ops note.
+- Auth: key-based SSH only; exact key/host details live in the private ops note.
+- NOTE: the older VPS address referenced by legacy deploy scripts is stale — do not use it.
+- Historical host identifiers remain in git history and must be treated as exposed.
 
 ## What's running now (new oracle-free stack)
 
-pm2 (saved in `/root/.pm2/dump.pm2`):
+pm2 (saved in `$OPS_HOME/.pm2/dump.pm2`):
 
 | process | dir | port | purpose |
 |---|---|---|---|
-| `wrapsynth-lp` | `/root/wrapsynth-lp-of/` | headless | LP daemon, **Base beta only** |
-| `peg-base-usdc` | `/root/wrapsynth-lp-of/` | — | wsXMR/USDC beta pool tracker |
-| `peg-base` | `/root/wrapsynth-lp-of/` | — | stopped; old cbBTC deployment only |
-| `peg-bnb` | `/root/wrapsynth-lp-of/` | — | stopped; old BNB deployment only |
-| `xmr-wallet-rpc` | `/root/wrapsynth-lp/monero-wallets` | 18082 | main Monero wallet RPC |
+| `wrapsynth-lp` | `$OPS_HOME/wrapsynth-lp-of/` | headless | LP daemon, **Base beta only** |
+| `peg-base-usdc` | `$OPS_HOME/wrapsynth-lp-of/` | — | wsXMR/USDC beta pool tracker |
+| `peg-base` | `$OPS_HOME/wrapsynth-lp-of/` | — | stopped; old cbBTC deployment only |
+| `peg-bnb` | `$OPS_HOME/wrapsynth-lp-of/` | — | stopped; old BNB deployment only |
+| `xmr-wallet-rpc` | `$OPS_HOME/wrapsynth-lp/monero-wallets` | 18082 | main Monero wallet RPC |
 
-- New code: `/root/wrapsynth-lp-of/` (synced from `lp-server-js/` in this repo)
-- Active manifest: `/root/frontend/deployment.base.json` (Base beta)
-- Alpha closeout manifest backup: `/root/frontend/deployment.base.alpha-closeout.json`
+- New code: `$OPS_HOME/wrapsynth-lp-of/` (synced from `lp-server-js/` in this repo)
+- Active manifest: `$OPS_HOME/frontend/deployment.base.json` (Base beta)
+- Alpha closeout manifest backup: `$OPS_HOME/frontend/deployment.base.alpha-closeout.json`
 - Deposit-scan wallet-rpc auto-spawns on :18083 from `DEPOSIT_WALLET_DIR`.
 
 ## Old stack — preserved, NOT deleted
 
-Everything old lives untouched at **`/root/wrapsynth-lp/`** (55 files): old
+Everything old lives untouched at **`$OPS_HOME/wrapsynth-lp/`** (55 files): old
 oracle-based `server.js`, `oracleUpdate.js`, `pushBaseOracle.js`, `pegBot*.js`,
 `.env` (has `REDSTONE_GATEWAY_URL`; `REDSTONE_API_KEY` is EMPTY), all
 `lp-secrets-*.json` / `lp-burn-secrets-*.json`, and the Monero wallets:
 
-- `/root/wrapsynth-lp/monero-wallets/` — main `lp-wallet` (+ keys)
-- `/root/wrapsynth-lp/monero-wallets-deposit/` — per-mint view-only wallets
-- `/root/wrapsynth-lp/monero-wallets-recover/` — recovery wallets
+- `$OPS_HOME/wrapsynth-lp/monero-wallets/` — main `lp-wallet` (+ keys)
+- `$OPS_HOME/wrapsynth-lp/monero-wallets-deposit/` — per-mint view-only wallets
+- `$OPS_HOME/wrapsynth-lp/monero-wallets-recover/` — recovery wallets
 
-Old manifests: `/root/frontend/deployment.base.OLD.json`,
-`/root/frontend/deployment.bnb.OLD.json` (renamed when the new BNB deployment
-took over the canonical filename), and `/root/frontend/deployment.robinhood.json`.
+Old manifests: `$OPS_HOME/frontend/deployment.base.OLD.json`,
+`$OPS_HOME/frontend/deployment.bnb.OLD.json` (renamed when the new BNB deployment
+took over the canonical filename), and `$OPS_HOME/frontend/deployment.robinhood.json`.
 
 ### Old deployment addresses (all share deployer `0x492c0b9F298cC49FE2644a2EBc6eA8dF848c72FB`)
 
 **Base (oracle-based, wsXMR `0x9E50…`, hub `0xF22f…`)** — full manifest in
-`/root/frontend/deployment.base.OLD.json`. Vault collateral is `stataCbBTC`
+`$OPS_HOME/frontend/deployment.base.OLD.json`. Vault collateral is `stataCbBTC`
 `0x64f05A6c0E19Fe7Ae76Ca88740D63EA069A5CA28`; pool `0xEac2…A3FEc`.
 
-**BNB (chain 56, OLD oracle deployment)** — manifest `/root/frontend/deployment.bnb.OLD.json`:
+**BNB (chain 56, OLD oracle deployment)** — manifest `$OPS_HOME/frontend/deployment.bnb.OLD.json`:
 hub `0x15bb9ba8236De055090a262F45a7e213F6040320`, wsXMR `0x9B8d1851bCc06ac265c1c1ACaBD0F71E69DD312c`,
 collateral `stataQQQB` `0xd821A7D919e007b6b39925f672f1219dB4865Fba`,
 pool `0x9711698489150C9Fbc377C7d5aBC735D6198A845`, QQQB `0x205812CdBed920aFf76C6580abD681a46D11efc7`.
 
-**Robinhood (chain 4663)** — manifest `/root/frontend/deployment.robinhood.json`:
+**Robinhood (chain 4663)** — manifest `$OPS_HOME/frontend/deployment.robinhood.json`:
 same hub/wsXMR/facet addresses as BNB (deterministic deploy),
 collateral `stataSPY` `0xd821A7D919e007b6b39925f672f1219dB4865Fba`,
 SPY `0x117cc2133c37B721F49dE2A7a74833232B3B4C0C`, pool `0xf631c5DC155d7e635c259318117952B3fD9C9d85`.
@@ -131,9 +131,9 @@ the pool liquidity + vault collateral.
 
 ## Reviving the old stack
 
-1. `cd /root/wrapsynth-lp`
-2. Restore the manifest it should serve: copy `/root/frontend/deployment.base.OLD.json`
-   over `/root/frontend/deployment.base.json` **only if** you also stop the new
+1. `cd $OPS_HOME/wrapsynth-lp`
+2. Restore the manifest it should serve: copy `$OPS_HOME/frontend/deployment.base.OLD.json`
+   over `$OPS_HOME/frontend/deployment.base.json` **only if** you also stop the new
    server (it reads the same file). For bnb/robinhood the manifests are still in place.
 3. Port conflict: old and new servers both want `:3001`. Either stop the new one
    (`pm2 stop wrapsynth-lp peg-base`) or set a different `PORT` in the old `.env`.
@@ -145,7 +145,7 @@ the pool liquidity + vault collateral.
 The old protocol is oracle-driven: vault health/liquidations read prices pushed
 by the LP via `oracleUpdate.js` / `pushBaseOracle.js` through the RedStone gateway.
 
-- `REDSTONE_GATEWAY_URL` is already set in `/root/wrapsynth-lp/.env`.
+- `REDSTONE_GATEWAY_URL` is already set in `$OPS_HOME/wrapsynth-lp/.env`.
 - `REDSTONE_API_KEY` is **EMPTY** — obtain a RedStone API key, add it to that `.env`,
   restart the old oracle updater, then:
   - users can `requestBurn` wsXMR → LP sends XMR → `finalizeBurn` releases collateral;
@@ -177,13 +177,13 @@ Deployed 2026-11-11 via `DeployBnb.s.sol` (deployer powers locked). Collateral i
 - QQQB `0x205812CdBed920aFf76C6580abD681a46D11efc7` (same token as old stack)
 - Vault `0x492c…72FB` holds ~0.1 QQQB collateral; live co-LP position tokenId 7787471.
 - `pegBot.bnb.js` is gitignored like `pegBot.base.js` — VPS copy lives at
-  `/root/wrapsynth-lp-of/pegBot.bnb.js`; repo copy exists locally but is ignored.
+  `$OPS_HOME/wrapsynth-lp-of/pegBot.bnb.js`; repo copy exists locally but is ignored.
 
 ## Robinhood status
 
 Ditch from ACTIVE operations (2026-11-11): removed from `CHAINS` in
 `frontend/js/config.js` and from VPS `chains.json`. The old deployment still
 holds funds (see snapshot above) — manifest preserved at
-`/root/frontend/deployment.robinhood.json`. To revive for recovery only, see
+`$OPS_HOME/frontend/deployment.robinhood.json`. To revive for recovery only, see
 "Reviving the old stack"; do NOT re-add to `CHAINS`/`chains.json` unless the
 oracle-based stack is intentionally restored.

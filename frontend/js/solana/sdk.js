@@ -2672,7 +2672,7 @@ var require_sha2 = __commonJS({
       }
     };
     exports.SHA256 = SHA2562;
-    var SHA224 = class extends SHA2562 {
+    var SHA2242 = class extends SHA2562 {
       constructor() {
         super(28);
         this.A = _md_ts_1.SHA224_IV[0] | 0;
@@ -2685,7 +2685,7 @@ var require_sha2 = __commonJS({
         this.H = _md_ts_1.SHA224_IV[7] | 0;
       }
     };
-    exports.SHA224 = SHA224;
+    exports.SHA224 = SHA2242;
     var K5122 = /* @__PURE__ */ (() => u644.split([
       "0x428a2f98d728ae22",
       "0x7137449123ef65cd",
@@ -2987,7 +2987,7 @@ var require_sha2 = __commonJS({
     };
     exports.SHA512_256 = SHA512_2562;
     exports.sha256 = (0, utils_ts_1.createHasher)(() => new SHA2562());
-    exports.sha224 = (0, utils_ts_1.createHasher)(() => new SHA224());
+    exports.sha224 = (0, utils_ts_1.createHasher)(() => new SHA2242());
     exports.sha512 = (0, utils_ts_1.createHasher)(() => new SHA5122());
     exports.sha384 = (0, utils_ts_1.createHasher)(() => new SHA3842());
     exports.sha512_256 = (0, utils_ts_1.createHasher)(() => new SHA512_2562());
@@ -11928,9 +11928,9 @@ var require_index_browser2 = __commonJS({
     var fixBytes2 = (bytes, length) => padBytes2(bytes.length <= length ? bytes : bytes.slice(0, length), length);
     function containsBytes2(data, bytes, offset2) {
       const slice = offset2 === 0 && data.length === bytes.length ? data : data.slice(offset2, offset2 + bytes.length);
-      return bytesEqual(slice, bytes);
+      return bytesEqual2(slice, bytes);
     }
-    function bytesEqual(bytes1, bytes2) {
+    function bytesEqual2(bytes1, bytes2) {
       return bytes1.length === bytes2.length && bytes1.every((value, index) => value === bytes2[index]);
     }
     function getEncodedSize2(value, encoder) {
@@ -12381,7 +12381,7 @@ var require_index_browser2 = __commonJS({
     exports.assertByteArrayOffsetIsNotOutOfRange = assertByteArrayOffsetIsNotOutOfRange;
     exports.assertIsFixedSize = assertIsFixedSize2;
     exports.assertIsVariableSize = assertIsVariableSize;
-    exports.bytesEqual = bytesEqual;
+    exports.bytesEqual = bytesEqual2;
     exports.combineCodec = combineCodec2;
     exports.containsBytes = containsBytes2;
     exports.createCodec = createCodec;
@@ -16535,7 +16535,7 @@ var require_index_browser_cjs = __commonJS({
     var ed25519 = require_ed25519();
     var BN2 = require_bn();
     var bs58 = require_bs58();
-    var sha2562 = require_sha256();
+    var sha2563 = require_sha256();
     var borsh2 = require_lib();
     var BufferLayout = require_Layout();
     var codecsNumbers = require_index_browser3();
@@ -16636,7 +16636,7 @@ var require_index_browser_cjs = __commonJS({
       return value._bn !== void 0;
     }
     var uniquePublicKeyCounter = 1;
-    var PublicKey29 = class _PublicKey2 extends Struct2 {
+    var PublicKey31 = class _PublicKey2 extends Struct2 {
       /**
        * Create a new PublicKey object
        * @param value ed25519 public key as buffer or base-58 encoded string
@@ -16724,7 +16724,7 @@ var require_index_browser_cjs = __commonJS({
       /* eslint-disable require-await */
       static async createWithSeed(fromPublicKey, seed2, programId2) {
         const buffer$1 = buffer.Buffer.concat([fromPublicKey.toBuffer(), buffer.Buffer.from(seed2), programId2.toBuffer()]);
-        const publicKeyBytes = sha2562.sha256(buffer$1);
+        const publicKeyBytes = sha2563.sha256(buffer$1);
         return new _PublicKey2(publicKeyBytes);
       }
       /**
@@ -16740,7 +16740,7 @@ var require_index_browser_cjs = __commonJS({
           buffer$1 = buffer.Buffer.concat([buffer$1, toBuffer(seed2)]);
         });
         buffer$1 = buffer.Buffer.concat([buffer$1, programId2.toBuffer(), buffer.Buffer.from("ProgramDerivedAddress")]);
-        const publicKeyBytes = sha2562.sha256(buffer$1);
+        const publicKeyBytes = sha2563.sha256(buffer$1);
         if (isOnCurve(publicKeyBytes)) {
           throw new Error(`Invalid seeds, address must fall off the curve`);
         }
@@ -16798,9 +16798,9 @@ var require_index_browser_cjs = __commonJS({
         return isOnCurve(pubkey.toBytes());
       }
     };
-    _PublicKey = PublicKey29;
-    PublicKey29.default = new _PublicKey("11111111111111111111111111111111");
-    SOLANA_SCHEMA.set(PublicKey29, {
+    _PublicKey = PublicKey31;
+    PublicKey31.default = new _PublicKey("11111111111111111111111111111111");
+    SOLANA_SCHEMA.set(PublicKey31, {
       kind: "struct",
       fields: [["_bn", "u256"]]
     });
@@ -16832,7 +16832,7 @@ var require_index_browser_cjs = __commonJS({
        * The public key for this account
        */
       get publicKey() {
-        return new PublicKey29(this._publicKey);
+        return new PublicKey31(this._publicKey);
       }
       /**
        * The **unencrypted** secret key for this account. The first 32 bytes
@@ -16843,7 +16843,7 @@ var require_index_browser_cjs = __commonJS({
         return buffer.Buffer.concat([this._secretKey, this._publicKey], 64);
       }
     };
-    var BPF_LOADER_DEPRECATED_PROGRAM_ID = new PublicKey29("BPFLoader1111111111111111111111111111111111");
+    var BPF_LOADER_DEPRECATED_PROGRAM_ID = new PublicKey31("BPFLoader1111111111111111111111111111111111");
     var PACKET_DATA_SIZE = 1280 - 40 - 8;
     var VERSION_PREFIX_MASK = 127;
     var SIGNATURE_LENGTH_IN_BYTES = 64;
@@ -17076,7 +17076,7 @@ var require_index_browser_cjs = __commonJS({
           const [payerAddress] = writableSigners[0];
           assert2(payerAddress === this.payer.toBase58(), "Expected first writable signer key to be the fee payer");
         }
-        const staticAccountKeys = [...writableSigners.map(([address]) => new PublicKey29(address)), ...readonlySigners.map(([address]) => new PublicKey29(address)), ...writableNonSigners.map(([address]) => new PublicKey29(address)), ...readonlyNonSigners.map(([address]) => new PublicKey29(address))];
+        const staticAccountKeys = [...writableSigners.map(([address]) => new PublicKey31(address)), ...readonlySigners.map(([address]) => new PublicKey31(address)), ...writableNonSigners.map(([address]) => new PublicKey31(address)), ...readonlyNonSigners.map(([address]) => new PublicKey31(address))];
         return [header, staticAccountKeys];
       }
       extractTableLookup(lookupTable) {
@@ -17100,7 +17100,7 @@ var require_index_browser_cjs = __commonJS({
         const drainedKeys = new Array();
         for (const [address, keyMeta] of this.keyMetaMap.entries()) {
           if (keyMetaFilter(keyMeta)) {
-            const key = new PublicKey29(address);
+            const key = new PublicKey31(address);
             const lookupTableIndex = lookupTableEntries.findIndex((entry) => entry.equals(key));
             if (lookupTableIndex >= 0) {
               assert2(lookupTableIndex < 256, "Max lookup table index exceeded");
@@ -17135,7 +17135,7 @@ var require_index_browser_cjs = __commonJS({
         this.instructions = void 0;
         this.indexToProgramIds = /* @__PURE__ */ new Map();
         this.header = args.header;
-        this.accountKeys = args.accountKeys.map((account) => new PublicKey29(account));
+        this.accountKeys = args.accountKeys.map((account) => new PublicKey31(account));
         this.recentBlockhash = args.recentBlockhash;
         this.instructions = args.instructions;
         this.instructions.forEach((ix) => this.indexToProgramIds.set(ix.programIdIndex, this.accountKeys[ix.programIdIndex]));
@@ -17261,7 +17261,7 @@ var require_index_browser_cjs = __commonJS({
         let accountKeys = [];
         for (let i2 = 0; i2 < accountCount; i2++) {
           const account = guardedSplice(byteArray, 0, PUBLIC_KEY_LENGTH2);
-          accountKeys.push(new PublicKey29(buffer.Buffer.from(account)));
+          accountKeys.push(new PublicKey31(buffer.Buffer.from(account)));
         }
         const recentBlockhash = guardedSplice(byteArray, 0, PUBLIC_KEY_LENGTH2);
         const instructionCount = decodeLength(byteArray);
@@ -17485,7 +17485,7 @@ var require_index_browser_cjs = __commonJS({
         const staticAccountKeys = [];
         const staticAccountKeysLength = decodeLength(byteArray);
         for (let i2 = 0; i2 < staticAccountKeysLength; i2++) {
-          staticAccountKeys.push(new PublicKey29(guardedSplice(byteArray, 0, PUBLIC_KEY_LENGTH2)));
+          staticAccountKeys.push(new PublicKey31(guardedSplice(byteArray, 0, PUBLIC_KEY_LENGTH2)));
         }
         const recentBlockhash = bs58__default.default.encode(guardedSplice(byteArray, 0, PUBLIC_KEY_LENGTH2));
         const instructionCount = decodeLength(byteArray);
@@ -17505,7 +17505,7 @@ var require_index_browser_cjs = __commonJS({
         const addressTableLookupsCount = decodeLength(byteArray);
         const addressTableLookups = [];
         for (let i2 = 0; i2 < addressTableLookupsCount; i2++) {
-          const accountKey = new PublicKey29(guardedSplice(byteArray, 0, PUBLIC_KEY_LENGTH2));
+          const accountKey = new PublicKey31(guardedSplice(byteArray, 0, PUBLIC_KEY_LENGTH2));
           const writableIndexesLength = decodeLength(byteArray);
           const writableIndexes = guardedSplice(byteArray, 0, writableIndexesLength);
           const readonlyIndexesLength = decodeLength(byteArray);
@@ -17611,7 +17611,7 @@ var require_index_browser_cjs = __commonJS({
         const staticAccountKeysLength = guardedShift(byteArray);
         const staticAccountKeys = [];
         for (let i2 = 0; i2 < staticAccountKeysLength; i2++) {
-          staticAccountKeys.push(new PublicKey29(guardedSplice(byteArray, 0, PUBLIC_KEY_LENGTH2)));
+          staticAccountKeys.push(new PublicKey31(guardedSplice(byteArray, 0, PUBLIC_KEY_LENGTH2)));
         }
         const transactionConfig = {
           computeUnitLimit: null,
@@ -17882,7 +17882,7 @@ var require_index_browser_cjs = __commonJS({
         });
         programIds.forEach((programId2) => {
           accountMetas.push({
-            pubkey: new PublicKey29(programId2),
+            pubkey: new PublicKey31(programId2),
             isSigner: false,
             isWritable: false
           });
@@ -18491,15 +18491,15 @@ Missing signature for public key${sigErrors.missing.length === 1 ? "" : "(s)"} [
     var DEFAULT_TICKS_PER_SLOT = 64;
     var NUM_SLOTS_PER_SECOND = NUM_TICKS_PER_SECOND / DEFAULT_TICKS_PER_SLOT;
     var MS_PER_SLOT = 1e3 / NUM_SLOTS_PER_SECOND;
-    var SYSVAR_CLOCK_PUBKEY2 = new PublicKey29("SysvarC1ock11111111111111111111111111111111");
-    var SYSVAR_EPOCH_SCHEDULE_PUBKEY = new PublicKey29("SysvarEpochSchedu1e111111111111111111111111");
-    var SYSVAR_INSTRUCTIONS_PUBKEY = new PublicKey29("Sysvar1nstructions1111111111111111111111111");
-    var SYSVAR_RECENT_BLOCKHASHES_PUBKEY = new PublicKey29("SysvarRecentB1ockHashes11111111111111111111");
-    var SYSVAR_RENT_PUBKEY5 = new PublicKey29("SysvarRent111111111111111111111111111111111");
-    var SYSVAR_REWARDS_PUBKEY = new PublicKey29("SysvarRewards111111111111111111111111111111");
-    var SYSVAR_SLOT_HASHES_PUBKEY = new PublicKey29("SysvarS1otHashes111111111111111111111111111");
-    var SYSVAR_SLOT_HISTORY_PUBKEY = new PublicKey29("SysvarS1otHistory11111111111111111111111111");
-    var SYSVAR_STAKE_HISTORY_PUBKEY = new PublicKey29("SysvarStakeHistory1111111111111111111111111");
+    var SYSVAR_CLOCK_PUBKEY2 = new PublicKey31("SysvarC1ock11111111111111111111111111111111");
+    var SYSVAR_EPOCH_SCHEDULE_PUBKEY = new PublicKey31("SysvarEpochSchedu1e111111111111111111111111");
+    var SYSVAR_INSTRUCTIONS_PUBKEY = new PublicKey31("Sysvar1nstructions1111111111111111111111111");
+    var SYSVAR_RECENT_BLOCKHASHES_PUBKEY = new PublicKey31("SysvarRecentB1ockHashes11111111111111111111");
+    var SYSVAR_RENT_PUBKEY5 = new PublicKey31("SysvarRent111111111111111111111111111111111");
+    var SYSVAR_REWARDS_PUBKEY = new PublicKey31("SysvarRewards111111111111111111111111111111");
+    var SYSVAR_SLOT_HASHES_PUBKEY = new PublicKey31("SysvarS1otHashes111111111111111111111111111");
+    var SYSVAR_SLOT_HISTORY_PUBKEY = new PublicKey31("SysvarS1otHistory11111111111111111111111111");
+    var SYSVAR_STAKE_HISTORY_PUBKEY = new PublicKey31("SysvarStakeHistory1111111111111111111111111");
     var SendTransactionError2 = class extends Error {
       constructor({
         action,
@@ -18690,8 +18690,8 @@ Message: ${transactionMessage}.
       static fromAccountData(buffer2) {
         const nonceAccount = NonceAccountLayout.decode(toBuffer(buffer2), 0);
         return new _NonceAccount({
-          authorizedPubkey: new PublicKey29(nonceAccount.authorizedPubkey),
-          nonce: new PublicKey29(nonceAccount.nonce).toString(),
+          authorizedPubkey: new PublicKey31(nonceAccount.authorizedPubkey),
+          nonce: new PublicKey31(nonceAccount.nonce).toString(),
           feeCalculator: nonceAccount.feeCalculator
         });
       }
@@ -18753,7 +18753,7 @@ Message: ${transactionMessage}.
           newAccountPubkey: instruction.keys[1].pubkey,
           lamports,
           space,
-          programId: new PublicKey29(programId2)
+          programId: new PublicKey31(programId2)
         };
       }
       /**
@@ -18788,7 +18788,7 @@ Message: ${transactionMessage}.
           toPubkey: instruction.keys[2].pubkey,
           lamports,
           seed: seed2,
-          programId: new PublicKey29(programId2)
+          programId: new PublicKey31(programId2)
         };
       }
       /**
@@ -18819,10 +18819,10 @@ Message: ${transactionMessage}.
         } = decodeData$1(SYSTEM_INSTRUCTION_LAYOUTS.AllocateWithSeed, instruction.data);
         return {
           accountPubkey: instruction.keys[0].pubkey,
-          basePubkey: new PublicKey29(base2),
+          basePubkey: new PublicKey31(base2),
           seed: seed2,
           space,
-          programId: new PublicKey29(programId2)
+          programId: new PublicKey31(programId2)
         };
       }
       /**
@@ -18836,7 +18836,7 @@ Message: ${transactionMessage}.
         } = decodeData$1(SYSTEM_INSTRUCTION_LAYOUTS.Assign, instruction.data);
         return {
           accountPubkey: instruction.keys[0].pubkey,
-          programId: new PublicKey29(programId2)
+          programId: new PublicKey31(programId2)
         };
       }
       /**
@@ -18852,9 +18852,9 @@ Message: ${transactionMessage}.
         } = decodeData$1(SYSTEM_INSTRUCTION_LAYOUTS.AssignWithSeed, instruction.data);
         return {
           accountPubkey: instruction.keys[0].pubkey,
-          basePubkey: new PublicKey29(base2),
+          basePubkey: new PublicKey31(base2),
           seed: seed2,
-          programId: new PublicKey29(programId2)
+          programId: new PublicKey31(programId2)
         };
       }
       /**
@@ -18873,11 +18873,11 @@ Message: ${transactionMessage}.
         return {
           fromPubkey: instruction.keys[0].pubkey,
           newAccountPubkey: instruction.keys[1].pubkey,
-          basePubkey: new PublicKey29(base2),
+          basePubkey: new PublicKey31(base2),
           seed: seed2,
           lamports,
           space,
-          programId: new PublicKey29(programId2)
+          programId: new PublicKey31(programId2)
         };
       }
       /**
@@ -18891,7 +18891,7 @@ Message: ${transactionMessage}.
         } = decodeData$1(SYSTEM_INSTRUCTION_LAYOUTS.InitializeNonceAccount, instruction.data);
         return {
           noncePubkey: instruction.keys[0].pubkey,
-          authorizedPubkey: new PublicKey29(authorized2)
+          authorizedPubkey: new PublicKey31(authorized2)
         };
       }
       /**
@@ -18934,7 +18934,7 @@ Message: ${transactionMessage}.
         return {
           noncePubkey: instruction.keys[0].pubkey,
           authorizedPubkey: instruction.keys[1].pubkey,
-          newAuthorizedPubkey: new PublicKey29(authorized2)
+          newAuthorizedPubkey: new PublicKey31(authorized2)
         };
       }
       /**
@@ -19343,7 +19343,7 @@ Message: ${transactionMessage}.
         });
       }
     };
-    SystemProgram15.programId = new PublicKey29("11111111111111111111111111111111");
+    SystemProgram15.programId = new PublicKey31("11111111111111111111111111111111");
     var CHUNK_SIZE = PACKET_DATA_SIZE - 300;
     var Loader = class _Loader {
       /**
@@ -19510,7 +19510,7 @@ Message: ${transactionMessage}.
       }
     };
     Loader.chunkSize = CHUNK_SIZE;
-    var BPF_LOADER_PROGRAM_ID = new PublicKey29("BPFLoader2111111111111111111111111111111111");
+    var BPF_LOADER_PROGRAM_ID = new PublicKey31("BPFLoader2111111111111111111111111111111111");
     var BpfLoader = class {
       /**
        * Minimum number of signatures required to load a program not including
@@ -19758,8 +19758,8 @@ Message: ${transactionMessage}.
           deactivationSlot: meta.deactivationSlot,
           lastExtendedSlot: meta.lastExtendedSlot,
           lastExtendedSlotStartIndex: meta.lastExtendedStartIndex,
-          authority: meta.authority.length !== 0 ? new PublicKey29(meta.authority[0]) : void 0,
-          addresses: addresses.map((address) => new PublicKey29(address))
+          authority: meta.authority.length !== 0 ? new PublicKey31(meta.authority[0]) : void 0,
+          addresses: addresses.map((address) => new PublicKey31(address))
         };
       }
     };
@@ -19801,7 +19801,7 @@ Message: ${transactionMessage}.
       );
       return `${protocol}//${hostish}${websocketPort}${rest}`;
     }
-    var PublicKeyFromString = superstruct.coerce(superstruct.instance(PublicKey29), superstruct.string(), (value) => new PublicKey29(value));
+    var PublicKeyFromString = superstruct.coerce(superstruct.instance(PublicKey31), superstruct.string(), (value) => new PublicKey31(value));
     var RawAccountDataResult = superstruct.tuple([superstruct.string(), superstruct.literal("base64")]);
     var BufferFromRawAccountData = superstruct.coerce(superstruct.instance(buffer.Buffer), RawAccountDataResult, (value) => buffer.Buffer.from(value[0], "base64"));
     var BLOCKHASH_CACHE_TIMEOUT_MS = 30 * 1e3;
@@ -19886,7 +19886,7 @@ Message: ${transactionMessage}.
       if (version2 === 0) {
         return new MessageV0({
           header: response.header,
-          staticAccountKeys: response.accountKeys.map((accountKey) => new PublicKey29(accountKey)),
+          staticAccountKeys: response.accountKeys.map((accountKey) => new PublicKey31(accountKey)),
           recentBlockhash: response.recentBlockhash,
           compiledInstructions: response.instructions.map((ix) => ({
             programIdIndex: ix.programIdIndex,
@@ -19902,7 +19902,7 @@ Message: ${transactionMessage}.
         }
         return new MessageV1({
           header: response.header,
-          staticAccountKeys: response.accountKeys.map((accountKey) => new PublicKey29(accountKey)),
+          staticAccountKeys: response.accountKeys.map((accountKey) => new PublicKey31(accountKey)),
           recentBlockhash: response.recentBlockhash,
           compiledInstructions: response.instructions.map((ix) => ({
             programIdIndex: ix.programIdIndex,
@@ -23327,7 +23327,7 @@ Message: ${transactionMessage}.
        * @returns {PublicKey} PublicKey
        */
       get publicKey() {
-        return new PublicKey29(this._keypair.publicKey);
+        return new PublicKey31(this._keypair.publicKey);
       }
       /**
        * The raw secret key for this keypair
@@ -23405,7 +23405,7 @@ Message: ${transactionMessage}.
           lookupTable: instruction.keys[0].pubkey,
           authority: instruction.keys[1].pubkey,
           payer: instruction.keys.length > 2 ? instruction.keys[2].pubkey : void 0,
-          addresses: addresses.map((buffer2) => new PublicKey29(buffer2))
+          addresses: addresses.map((buffer2) => new PublicKey31(buffer2))
         };
       }
       static decodeCloseLookupTable(instruction) {
@@ -23457,7 +23457,7 @@ Message: ${transactionMessage}.
       constructor() {
       }
       static createLookupTable(params) {
-        const [lookupTableAddress, bumpSeed] = PublicKey29.findProgramAddressSync([params.authority.toBuffer(), codecsNumbers.getU64Encoder().encode(params.recentSlot)], this.programId);
+        const [lookupTableAddress, bumpSeed] = PublicKey31.findProgramAddressSync([params.authority.toBuffer(), codecsNumbers.getU64Encoder().encode(params.recentSlot)], this.programId);
         const type2 = LOOKUP_TABLE_INSTRUCTION_LAYOUTS.CreateLookupTable;
         const data = encodeData(type2, {
           recentSlot: BigInt(params.recentSlot),
@@ -23576,7 +23576,7 @@ Message: ${transactionMessage}.
         });
       }
     };
-    AddressLookupTableProgram.programId = new PublicKey29("AddressLookupTab1e1111111111111111111111111");
+    AddressLookupTableProgram.programId = new PublicKey31("AddressLookupTab1e1111111111111111111111111");
     var ComputeBudgetInstruction = class {
       /**
        * @internal
@@ -23730,7 +23730,7 @@ Message: ${transactionMessage}.
         });
       }
     };
-    ComputeBudgetProgram3.programId = new PublicKey29("ComputeBudget111111111111111111111111111111");
+    ComputeBudgetProgram3.programId = new PublicKey31("ComputeBudget111111111111111111111111111111");
     var PRIVATE_KEY_BYTES$1 = 64;
     var PUBLIC_KEY_BYTES$1 = 32;
     var SIGNATURE_BYTES = 64;
@@ -23810,7 +23810,7 @@ Message: ${transactionMessage}.
         }
       }
     };
-    Ed25519Program.programId = new PublicKey29("Ed25519SigVerify111111111111111111111111111");
+    Ed25519Program.programId = new PublicKey31("Ed25519SigVerify111111111111111111111111111");
     var ecdsaSign = (msgHash, privKey) => {
       const signature2 = secp256k1.secp256k1.sign(msgHash, privKey);
       return [signature2.toCompactRawBytes(), signature2.recovery];
@@ -23944,9 +23944,9 @@ Message: ${transactionMessage}.
         }
       }
     };
-    Secp256k1Program.programId = new PublicKey29("KeccakSecp256k11111111111111111111111111111");
+    Secp256k1Program.programId = new PublicKey31("KeccakSecp256k11111111111111111111111111111");
     var _Lockup;
-    var STAKE_CONFIG_ID = new PublicKey29("StakeConfig11111111111111111111111111111111");
+    var STAKE_CONFIG_ID = new PublicKey31("StakeConfig11111111111111111111111111111111");
     var Authorized = class {
       /**
        * Create a new Authorized object
@@ -23977,7 +23977,7 @@ Message: ${transactionMessage}.
        */
     };
     _Lockup = Lockup;
-    Lockup.default = new _Lockup(0, 0, PublicKey29.default);
+    Lockup.default = new _Lockup(0, 0, PublicKey31.default);
     var StakeInstruction = class {
       /**
        * @internal
@@ -24015,8 +24015,8 @@ Message: ${transactionMessage}.
         } = decodeData$1(STAKE_INSTRUCTION_LAYOUTS.Initialize, instruction.data);
         return {
           stakePubkey: instruction.keys[0].pubkey,
-          authorized: new Authorized(new PublicKey29(authorized2.staker), new PublicKey29(authorized2.withdrawer)),
-          lockup: new Lockup(lockup2.unixTimestamp, lockup2.epoch, new PublicKey29(lockup2.custodian))
+          authorized: new Authorized(new PublicKey31(authorized2.staker), new PublicKey31(authorized2.withdrawer)),
+          lockup: new Lockup(lockup2.unixTimestamp, lockup2.epoch, new PublicKey31(lockup2.custodian))
         };
       }
       /**
@@ -24045,7 +24045,7 @@ Message: ${transactionMessage}.
         const o2 = {
           stakePubkey: instruction.keys[0].pubkey,
           authorizedPubkey: instruction.keys[2].pubkey,
-          newAuthorizedPubkey: new PublicKey29(newAuthorized),
+          newAuthorizedPubkey: new PublicKey31(newAuthorized),
           stakeAuthorizationType: {
             index: stakeAuthorizationType
           }
@@ -24071,8 +24071,8 @@ Message: ${transactionMessage}.
           stakePubkey: instruction.keys[0].pubkey,
           authorityBase: instruction.keys[1].pubkey,
           authoritySeed,
-          authorityOwner: new PublicKey29(authorityOwner),
-          newAuthorizedPubkey: new PublicKey29(newAuthorized),
+          authorityOwner: new PublicKey31(authorityOwner),
+          newAuthorizedPubkey: new PublicKey31(newAuthorized),
           stakeAuthorizationType: {
             index: stakeAuthorizationType
           }
@@ -24626,7 +24626,7 @@ Message: ${transactionMessage}.
         });
       }
     };
-    StakeProgram.programId = new PublicKey29("Stake11111111111111111111111111111111111111");
+    StakeProgram.programId = new PublicKey31("Stake11111111111111111111111111111111111111");
     StakeProgram.space = 200;
     var VoteInit = class {
       /** [0, 100] */
@@ -24678,7 +24678,7 @@ Message: ${transactionMessage}.
         return {
           votePubkey: instruction.keys[0].pubkey,
           nodePubkey: instruction.keys[3].pubkey,
-          voteInit: new VoteInit(new PublicKey29(voteInit2.nodePubkey), new PublicKey29(voteInit2.authorizedVoter), new PublicKey29(voteInit2.authorizedWithdrawer), voteInit2.commission)
+          voteInit: new VoteInit(new PublicKey31(voteInit2.nodePubkey), new PublicKey31(voteInit2.authorizedVoter), new PublicKey31(voteInit2.authorizedWithdrawer), voteInit2.commission)
         };
       }
       /**
@@ -24694,7 +24694,7 @@ Message: ${transactionMessage}.
         return {
           votePubkey: instruction.keys[0].pubkey,
           authorizedPubkey: instruction.keys[2].pubkey,
-          newAuthorizedPubkey: new PublicKey29(newAuthorized),
+          newAuthorizedPubkey: new PublicKey31(newAuthorized),
           voteAuthorizationType: {
             index: voteAuthorizationType
           }
@@ -24716,9 +24716,9 @@ Message: ${transactionMessage}.
         } = decodeData$1(VOTE_INSTRUCTION_LAYOUTS.AuthorizeWithSeed, instruction.data);
         return {
           currentAuthorityDerivedKeyBasePubkey: instruction.keys[2].pubkey,
-          currentAuthorityDerivedKeyOwnerPubkey: new PublicKey29(currentAuthorityDerivedKeyOwnerPubkey),
+          currentAuthorityDerivedKeyOwnerPubkey: new PublicKey31(currentAuthorityDerivedKeyOwnerPubkey),
           currentAuthorityDerivedKeySeed,
-          newAuthorizedPubkey: new PublicKey29(newAuthorized),
+          newAuthorizedPubkey: new PublicKey31(newAuthorized),
           voteAuthorizationType: {
             index: voteAuthorizationType
           },
@@ -25009,9 +25009,9 @@ Message: ${transactionMessage}.
         });
       }
     };
-    VoteProgram.programId = new PublicKey29("Vote111111111111111111111111111111111111111");
+    VoteProgram.programId = new PublicKey31("Vote111111111111111111111111111111111111111");
     VoteProgram.space = 3762;
-    var VALIDATOR_INFO_KEY = new PublicKey29("Va1idator1nfo111111111111111111111111111111");
+    var VALIDATOR_INFO_KEY = new PublicKey31("Va1idator1nfo111111111111111111111111111111");
     var InfoString = superstruct.type({
       name: superstruct.string(),
       website: superstruct.optional(superstruct.string()),
@@ -25045,7 +25045,7 @@ Message: ${transactionMessage}.
         if (configKeyCount !== 2) return null;
         const configKeys = [];
         for (let i2 = 0; i2 < 2; i2++) {
-          const publicKey5 = new PublicKey29(guardedSplice(byteArray, 0, PUBLIC_KEY_LENGTH2));
+          const publicKey5 = new PublicKey31(guardedSplice(byteArray, 0, PUBLIC_KEY_LENGTH2));
           const isSigner = guardedShift(byteArray) === 1;
           configKeys.push({
             publicKey: publicKey5,
@@ -25063,7 +25063,7 @@ Message: ${transactionMessage}.
         return null;
       }
     };
-    var VOTE_PROGRAM_ID = new PublicKey29("Vote111111111111111111111111111111111111111");
+    var VOTE_PROGRAM_ID = new PublicKey31("Vote111111111111111111111111111111111111111");
     var VoteAccountLayout = BufferLayout__namespace.struct([
       publicKey4("nodePubkey"),
       publicKey4("authorizedWithdrawer"),
@@ -25120,8 +25120,8 @@ Message: ${transactionMessage}.
           rootSlot = null;
         }
         return new _VoteAccount({
-          nodePubkey: new PublicKey29(va.nodePubkey),
-          authorizedWithdrawer: new PublicKey29(va.authorizedWithdrawer),
+          nodePubkey: new PublicKey31(va.nodePubkey),
+          authorizedWithdrawer: new PublicKey31(va.authorizedWithdrawer),
           commission: va.commission,
           votes: va.votes,
           rootSlot,
@@ -25138,7 +25138,7 @@ Message: ${transactionMessage}.
     }) {
       return {
         epoch,
-        authorizedVoter: new PublicKey29(authorizedVoter)
+        authorizedVoter: new PublicKey31(authorizedVoter)
       };
     }
     function parsePriorVoters({
@@ -25147,7 +25147,7 @@ Message: ${transactionMessage}.
       targetEpoch
     }) {
       return {
-        authorizedPubkey: new PublicKey29(authorizedPubkey),
+        authorizedPubkey: new PublicKey31(authorizedPubkey),
         epochOfLastAuthorizedSwitch,
         targetEpoch
       };
@@ -25250,7 +25250,7 @@ Message: ${transactionMessage}.
     exports.NonceAccount = NonceAccount;
     exports.PACKET_DATA_SIZE = PACKET_DATA_SIZE;
     exports.PUBLIC_KEY_LENGTH = PUBLIC_KEY_LENGTH2;
-    exports.PublicKey = PublicKey29;
+    exports.PublicKey = PublicKey31;
     exports.SIGNATURE_LENGTH_IN_BYTES = SIGNATURE_LENGTH_IN_BYTES;
     exports.SOLANA_SCHEMA = SOLANA_SCHEMA;
     exports.STAKE_CONFIG_ID = STAKE_CONFIG_ID;
@@ -35668,7 +35668,7 @@ var import_bn3 = __toESM(require_bn(), 1);
 
 // frontend/browserClient.js
 init_buffer_shim();
-var import_web3102 = __toESM(require_index_browser_cjs(), 1);
+var import_web3104 = __toESM(require_index_browser_cjs(), 1);
 
 // node_modules/@coral-xyz/anchor/dist/browser/index.js
 init_buffer_shim();
@@ -35680,6 +35680,9 @@ var import_buffer3 = __toESM(require_buffer());
 var import_bs58 = __toESM(require_bs583());
 var import_camelcase = __toESM(require_camelcase());
 var borsh = __toESM(require_dist2());
+
+// node_modules/@noble/hashes/esm/sha256.js
+init_buffer_shim();
 
 // node_modules/@noble/hashes/esm/sha2.js
 init_buffer_shim();
@@ -36292,6 +36295,9 @@ var SHA512 = class extends HashMD {
 };
 var sha256 = /* @__PURE__ */ createHasher(() => new SHA256());
 var sha512 = /* @__PURE__ */ createHasher(() => new SHA512());
+
+// node_modules/@noble/hashes/esm/sha256.js
+var sha2562 = sha256;
 
 // node_modules/pako/dist/pako.esm.mjs
 init_buffer_shim();
@@ -47174,9 +47180,152 @@ function ensureCollateralAtaInstruction(payer, owner, mint) {
   );
 }
 
+// client/secretRecovery.js
+var secretRecovery_exports = {};
+__export(secretRecovery_exports, {
+  anchorDiscriminator: () => anchorDiscriminator,
+  extractSecretFromTx: () => extractSecretFromTx,
+  recoverSecretFromTxHistory: () => recoverSecretFromTxHistory
+});
+init_buffer_shim();
+var import_web3102 = __toESM(require_index_browser_cjs(), 1);
+var ZERO32 = new Uint8Array(32);
+function anchorDiscriminator(ixName) {
+  return Uint8Array.from(sha2562(new TextEncoder().encode(`global:${ixName}`))).slice(0, 8);
+}
+function bytesEqual(a, b) {
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i2 = 0; i2 < a.length; i2++) if (a[i2] !== b[i2]) return false;
+  return true;
+}
+function decodeIxData(raw) {
+  if (!raw) return null;
+  if (raw instanceof Uint8Array) return raw;
+  if (typeof Buffer !== "undefined" && Buffer.isBuffer(raw)) return Uint8Array.from(raw);
+  if (typeof raw === "string") {
+    try {
+      return esm_default2.decode(raw);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+function extractSecretFromTx(tx, programIdStr, discriminators) {
+  if (!tx || tx.meta?.err) return null;
+  const msg = tx.transaction?.message;
+  if (!msg) return null;
+  const keys = [];
+  if (typeof msg.getAccountKeys === "function") {
+    const resolved = msg.getAccountKeys({ accountKeysFromLookups: tx.meta?.loadedAddresses });
+    for (let i2 = 0; i2 < resolved.length; i2++) keys.push(resolved.get(i2)?.toBase58?.() ?? "");
+  } else {
+    const baseKeys = msg.staticAccountKeys || msg.accountKeys || [];
+    for (const k of baseKeys) keys.push(typeof k === "string" ? k : k.toBase58());
+    for (const k of tx.meta?.loadedAddresses?.writable || []) keys.push(typeof k === "string" ? k : k.toBase58());
+    for (const k of tx.meta?.loadedAddresses?.readonly || []) keys.push(typeof k === "string" ? k : k.toBase58());
+  }
+  const allIxs = [
+    ...msg.compiledInstructions || msg.instructions || [],
+    ...(tx.meta?.innerInstructions || []).flatMap((group) => group.instructions || [])
+  ];
+  for (const ix of allIxs) {
+    const progIdx = ix.programIdIndex;
+    if (progIdx === void 0 || keys[progIdx] !== programIdStr) continue;
+    const data = decodeIxData(ix.data);
+    if (!data || data.length < 40) continue;
+    const disc = data.slice(0, 8);
+    if (!discriminators.some((d) => bytesEqual(disc, d))) continue;
+    const secret = Uint8Array.from(data.slice(8, 40));
+    if (secret.length === 32 && !bytesEqual(secret, ZERO32)) {
+      return secret;
+    }
+  }
+  return null;
+}
+async function recoverSecretFromTxHistory({
+  connection,
+  programId: programId2,
+  pda,
+  instructionNames,
+  limit = 25
+}) {
+  const pdaKey = typeof pda === "string" ? new import_web3102.PublicKey(pda) : pda;
+  const programIdStr = typeof programId2 === "string" ? programId2 : programId2.toBase58();
+  const discriminators = instructionNames.map(anchorDiscriminator);
+  const sigs = await connection.getSignaturesForAddress(pdaKey, { limit }, "confirmed");
+  for (const info of sigs) {
+    if (info.err) continue;
+    const tx = await connection.getTransaction(info.signature, {
+      maxSupportedTransactionVersion: 0,
+      commitment: "confirmed"
+    });
+    const secret = extractSecretFromTx(tx, programIdStr, discriminators);
+    if (secret) {
+      return { secret, signature: info.signature };
+    }
+  }
+  return null;
+}
+
+// client/externalPools.js
+init_buffer_shim();
+var import_web3103 = __toESM(require_index_browser_cjs(), 1);
+var EXTERNAL_POOL_VENUES = Object.freeze(["raydium-cpmm", "pumpswap"]);
+var EXTERNAL_POOL_ROLES = Object.freeze(["primary", "secondary"]);
+var OPTIONAL_PUBKEY_FIELDS = [
+  "ammConfig",
+  "lpMint",
+  "vaultA",
+  "vaultB",
+  "observation",
+  "mintA",
+  "mintB",
+  "poolCoinTokenAccount",
+  "poolPcTokenAccount",
+  "lpMintAta",
+  "authority"
+];
+function assertPubkey(value, label) {
+  try {
+    new import_web3103.PublicKey(value);
+  } catch {
+    throw new Error(`externalPools entry ${label} is not a valid Solana public key`);
+  }
+}
+function validateExternalPools(input) {
+  if (input == null) return [];
+  if (!Array.isArray(input)) throw new Error("externalPools must be an array");
+  let primary = 0;
+  return input.map((entry, i2) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      throw new Error(`externalPools[${i2}] must be an object`);
+    }
+    if (!EXTERNAL_POOL_VENUES.includes(entry.venue)) {
+      throw new Error(`externalPools[${i2}] has unknown venue ${JSON.stringify(entry.venue)}`);
+    }
+    const role = entry.role || "secondary";
+    if (!EXTERNAL_POOL_ROLES.includes(role)) {
+      throw new Error(`externalPools[${i2}] has unknown role ${JSON.stringify(entry.role)}`);
+    }
+    if (role === "primary") primary += 1;
+    for (const field of ["programId", "poolId"]) {
+      if (!entry[field]) throw new Error(`externalPools[${i2}] missing ${field}`);
+      assertPubkey(entry[field], `[${i2}].${field}`);
+    }
+    for (const field of OPTIONAL_PUBKEY_FIELDS) {
+      if (entry[field] != null) assertPubkey(entry[field], `[${i2}].${field}`);
+    }
+    return { ...entry, role };
+  }).map((entry) => {
+    if (primary > 1) throw new Error("externalPools must not contain more than one primary venue");
+    return entry;
+  });
+}
+
 // frontend/idl.json
 var idl_default = {
-  address: "6kZK5ERhJci55hatQKiD1QEYFBHeBGKXsJDBXy37JHEr",
+  address: "5UmY1AfkRhtZ7KtdpjuAfvHkc5sjkjCuhadaWFhi6FPN",
   metadata: {
     name: "wrapsynth_vault_manager",
     version: "0.1.0",
@@ -57563,10 +57712,12 @@ var idl_default = {
       name: "MarketPool",
       docs: [
         "Program-owned constant-product wsXMR/collateral market and its endogenous",
-        "risk oracle. This is deliberately not an Orca/Uniswap clone: Solana cannot",
-        "observe external pool history natively, so the protocol uses its own fully",
-        "instrumented full-range market. Every swap/liquidity transition accrues the",
-        "pre-transition state before mutating reserves."
+        "risk oracle. This is deliberately not an Orca/Uniswap clone: the deciding",
+        "requirement is exact internal transition semantics, not a blanket inability",
+        "to observe external AMMs (Raydium CPMM/CLMM and Meteora DLMM keep on-chain",
+        "observation buffers). Every swap/liquidity transition accrues the",
+        "pre-transition state before mutating reserves; multi-window confidence and",
+        "the harmonic-liquidity gate are the safety rationale."
       ],
       type: {
         kind: "struct",
@@ -58448,20 +58599,21 @@ var idl_default = {
 // frontend/devnet-config.json
 var devnet_config_default = {
   cluster: "devnet",
-  rpc: "https://devnet.helius-rpc.com/?api-key=bf8bb5a1-af49-4869-ab5b-41ddf17a8600",
-  programId: "6kZK5ERhJci55hatQKiD1QEYFBHeBGKXsJDBXy37JHEr",
+  rpc: "https://api.devnet.solana.com",
+  programId: "5UmY1AfkRhtZ7KtdpjuAfvHkc5sjkjCuhadaWFhi6FPN",
   deployerAuthority: "7FvX1WSggPmLNVsoQSWkYabEFHGSzetYJGfbz4vwyowU",
-  globalState: "EyoAsheih8UEiBsrw3ftoJyqNtuoprFcWpiq6un5qTTj",
-  wsxmrMint: "EakaxDj8zMhnvStao4rbTjBaJXW4hD65rfZCqnXxxecd",
+  globalState: "EfdYxBS3a92mCrmFDyArauw6YZ2ibwVuk2HnhmAWu3VL",
+  wsxmrMint: "4GhbBaJNBXT9NqGiiKm18s5nPysjV22t5KG8FtNAAVv1",
   collateralMint: "So11111111111111111111111111111111111111112",
   collateralDecimals: 9,
   collateralKind: "Wrapped SOL (NATIVE_MINT, 9 decimals)",
-  programCollateralVault: "Hu9h5nFLwQnyPsreReiRMm3PJKtPBkENhU2Gf6QjntSz",
+  programCollateralVault: "Vh6WiUGRPMuHbTfqxD4vGyXeSSWVYmnNTB5AZ6PnJqm",
+  externalPools: [],
   market: {
-    pool: "G5rnCZhGirXSHaJVAZBksokrSfZAoVd2CAXjTwaBnYfc",
-    collateralVault: "3LWjboPEcbDATai42wBCwGz7hK3GnGMX43dSXJn9CCWg",
-    wsxmrVault: "Fz7XNBkpRJCdw1mTtfS6BNLCBmHWMMG9T9VteibHEPJP",
-    coLpRequestEscrow: "3Pfe1mEuvXchaXS6yN4xV4WAhPnv8w1HGB8frpGZZB7E",
+    pool: "8f2qY3YbynEyPcWiaNBZe7ZJeqauDpoBwKkP2wR1hEE7",
+    collateralVault: "2cW3Tc1YnjXHQD8j6uUzRV72FaLdhj2w8nh3BZ4F2fbm",
+    wsxmrVault: "3omyzwmhLkKhci2hhTuRG7TvZaPdVQEKEW19jMQ2YJr1",
+    coLpRequestEscrow: "8rFonJhUU3tsSMWvWDnyUo5NEBYAXYiD2tvzkKC5p6E3",
     twapWindowsSeconds: [
       7200,
       21600,
@@ -58493,16 +58645,16 @@ var devnet_config_default = {
   },
   transactions: {
     collateralMint: null,
-    initialize: "4KvuBH2Cx1nhjVP6ptGfnjBjUforpwfsHSgRJxTeECCg1m5iEqV468L7w9TBKzgpBet1ygUTetmfSQyTjyi4UNA5",
-    initializeMarket: "2tHbE2XG87rjgH9Yz6TZerdY8kDYurGGk86p4869nF33xUFybCWywLWr8trgHuRvyeeRjXqEUu1P4xDL8VbPM4Fo",
-    bootstrapCaps: "3vKaGE66WiABgBt9MHtTdg2gZKSpChDybq2rwQsJUKv77CE7Bo3aEpVHc9n8kNJc3okiMJdm9fkCrYUMZKgQkEPp"
+    initialize: "5Meu6hadL1Aur9iFaoEyVFBfNdqbiw7vtiFSKjeQ5h8y1gMWDo7oNatjLmq5YBGCrxMF7TKQ1gB1NZHaJx1mihv1",
+    initializeMarket: "4UHjoYqm4QkwzffewBBNXtv5NnaiEMAx5JUUmCWCFumgLc3NM9yJjWAMc19pv1GRn3jSpoQiRfbYeBZKn33qedz7",
+    bootstrapCaps: "7p64kymQKfArVfFEwpWwv24MYk3pFGN2ug7V1nzfo3fm17Zs2kvVa9eaAgSGZL7yPfGPnaGZ8gpjQmcjg1Be5BD"
   },
-  generatedAt: "2026-12-14T19:12:35.250Z",
-  gpaRpc: "https://devnet.helius-rpc.com/?api-key=bf8bb5a1-af49-4869-ab5b-41ddf17a8600",
-  rpcFallbacks: [
-    "https://api.devnet.solana.com",
-    "https://solana-devnet.api.onfinality.io/public"
-  ]
+  generatedAt: "2026-12-14T22:19:02.380Z",
+  lpAddress: "9nmVNZLvcnd4CRsDAAwfVHXTxLriQQQwAUwrrbRPWCPG",
+  vaults: [
+    "6xz8azMbZ42TFuZcP6BcykkS6CW9nqN8zB7nYemGnG4F"
+  ],
+  gpaRpc: "https://solana-devnet.api.onfinality.io/public"
 };
 
 // client/marketMath.js
@@ -58758,24 +58910,25 @@ var rpcEndpointPolicy = {
 var cfg = {
   raw: devnet_config_default,
   rpc: browserRpc,
-  programId: new import_web3102.PublicKey(devnet_config_default.programId),
-  globalState: new import_web3102.PublicKey(devnet_config_default.globalState),
-  wsxmrMint: new import_web3102.PublicKey(devnet_config_default.wsxmrMint),
-  collateralMint: new import_web3102.PublicKey(devnet_config_default.collateralMint),
+  programId: new import_web3104.PublicKey(devnet_config_default.programId),
+  globalState: new import_web3104.PublicKey(devnet_config_default.globalState),
+  wsxmrMint: new import_web3104.PublicKey(devnet_config_default.wsxmrMint),
+  collateralMint: new import_web3104.PublicKey(devnet_config_default.collateralMint),
   collateralDecimals: Number(devnet_config_default.collateralDecimals ?? (isNativeWsol(devnet_config_default.collateralMint) ? 9 : 6)),
-  programCollateralVault: new import_web3102.PublicKey(devnet_config_default.programCollateralVault),
-  programCollateralAta: new import_web3102.PublicKey(devnet_config_default.programCollateralVault),
+  programCollateralVault: new import_web3104.PublicKey(devnet_config_default.programCollateralVault),
+  programCollateralAta: new import_web3104.PublicKey(devnet_config_default.programCollateralVault),
   // legacy alias
-  marketPool: new import_web3102.PublicKey(devnet_config_default.market.pool),
-  solEscrow: solEscrowPda(new import_web3102.PublicKey(devnet_config_default.programId)),
-  market: devnet_config_default.market
+  marketPool: new import_web3104.PublicKey(devnet_config_default.market.pool),
+  solEscrow: solEscrowPda(new import_web3104.PublicKey(devnet_config_default.programId)),
+  market: devnet_config_default.market,
+  externalPools: validateExternalPools(devnet_config_default.externalPools)
 };
-var conn = new import_web3102.Connection(cfg.rpc, {
+var conn = new import_web3104.Connection(cfg.rpc, {
   commitment: "confirmed",
   fetch: makeFailoverFetch(browserRpcEndpoints, clusterGenesis),
   disableRetryOnRateLimit: true
 });
-var gpaConn = new import_web3102.Connection(browserGpaEndpoints[0], {
+var gpaConn = new import_web3104.Connection(browserGpaEndpoints[0], {
   commitment: "confirmed",
   fetch: makeFailoverFetch(browserGpaEndpoints, clusterGenesis),
   disableRetryOnRateLimit: true
@@ -58783,6 +58936,7 @@ var gpaConn = new import_web3102.Connection(browserGpaEndpoints[0], {
 conn.getProgramAccounts = gpaConn.getProgramAccounts.bind(gpaConn);
 var pendingBroadcasts = /* @__PURE__ */ new Map();
 var sleep2 = (ms) => new Promise((r) => setTimeout(r, ms));
+var SECRET_REVEAL_SAFETY_MARGIN_SECONDS = 600;
 async function confirm2(sig, timeoutMs = 6e4) {
   const t0 = Date.now();
   let lastBroadcast = 0;
@@ -58803,11 +58957,16 @@ async function confirm2(sig, timeoutMs = 6e4) {
       return v;
     }
     const pending = pendingBroadcasts.get(sig);
-    if (pending && Date.now() < pending.until && Date.now() - lastBroadcast >= 2e3) {
+    const rebroadcastAllowed = pending && Date.now() < pending.until && (!pending.stopRebroadcastAt || Date.now() < pending.stopRebroadcastAt);
+    if (rebroadcastAllowed && Date.now() - lastBroadcast >= 2e3) {
       lastBroadcast = Date.now();
       conn.sendRawTransaction(pending.raw, {
         preflightCommitment: "processed",
-        skipPreflight: true,
+        // A failed preflight must never turn a secret-bearing calldata payload
+        // into a public reveal race. Non-secret transactions keep the resilient
+        // skip-preflight rebroadcast path; secret-bearing transactions only
+        // rebroadcast with simulation enabled and stop before their deadline.
+        skipPreflight: pending.secretBearing ? false : true,
         maxRetries: 0
       }).catch(() => {
       });
@@ -58821,7 +58980,7 @@ var fetchRetry2 = fetchRetry;
 var program = new Program(idl_default, makeProvider2());
 var programId = program.programId;
 function makeProvider2(wallet) {
-  const w = wallet || { publicKey: import_web3102.PublicKey.default, signTransaction: async (t) => t, signAllTransactions: async (t) => t };
+  const w = wallet || { publicKey: import_web3104.PublicKey.default, signTransaction: async (t) => t, signAllTransactions: async (t) => t };
   return new AnchorProvider(conn, w, { commitment: "confirmed" });
 }
 function attachWallet(wallet) {
@@ -58830,19 +58989,19 @@ function attachWallet(wallet) {
   Object.assign(program, p);
   return program;
 }
-var hasComputeBudget = (instructions) => instructions.some((ix) => ix.programId.equals(import_web3102.ComputeBudgetProgram.programId));
+var hasComputeBudget = (instructions) => instructions.some((ix) => ix.programId.equals(import_web3104.ComputeBudgetProgram.programId));
 async function prepareWalletTransaction(tx, wallet, { computeUnits = 4e5 } = {}) {
   const instructions = [...tx.instructions];
   if (!hasComputeBudget(instructions)) {
-    instructions.unshift(import_web3102.ComputeBudgetProgram.setComputeUnitLimit({ units: computeUnits }));
+    instructions.unshift(import_web3104.ComputeBudgetProgram.setComputeUnitLimit({ units: computeUnits }));
   }
   const { blockhash } = await conn.getLatestBlockhash("confirmed");
-  const message = new import_web3102.TransactionMessage({
+  const message = new import_web3104.TransactionMessage({
     payerKey: wallet.publicKey,
     recentBlockhash: blockhash,
     instructions
   }).compileToV0Message();
-  const vtx = new import_web3102.VersionedTransaction(message);
+  const vtx = new import_web3104.VersionedTransaction(message);
   const { value: simulation } = await conn.simulateTransaction(vtx, {
     commitment: "confirmed",
     sigVerify: false
@@ -58868,7 +59027,13 @@ async function sendWalletTransaction(tx, wallet, opts = {}) {
     const sigBytes = firstSig instanceof Uint8Array ? firstSig : firstSig?.signature;
     if (!sigBytes) throw new Error("wallet did not sign the transaction");
     const sig = esm_default2.encode(sigBytes);
-    pendingBroadcasts.set(sig, { raw, until: Date.now() + 75e3 });
+    const deadlineMs = opts.secretDeadlineUnix ? Number(opts.secretDeadlineUnix) * 1e3 : null;
+    pendingBroadcasts.set(sig, {
+      raw,
+      until: Date.now() + 75e3,
+      secretBearing: !!opts.secretBearing,
+      stopRebroadcastAt: deadlineMs ? deadlineMs - SECRET_REVEAL_SAFETY_MARGIN_SECONDS * 1e3 : null
+    });
     try {
       await conn.sendRawTransaction(raw, sendOpts);
     } catch {
@@ -58883,9 +59048,9 @@ async function sendWalletTransaction(tx, wallet, opts = {}) {
   }
   throw new Error("wallet does not support transaction signing");
 }
-async function walletTx(builder, wallet, { paceMs = 1500 } = {}) {
+async function walletTx(builder, wallet, { paceMs = 1500, ...sendOpts } = {}) {
   const tx = await builder.transaction();
-  const sig = await sendWalletTransaction(tx, wallet);
+  const sig = await sendWalletTransaction(tx, wallet, sendOpts);
   await confirm2(sig);
   if (paceMs) await new Promise((r) => setTimeout(r, paceMs));
   return sig;
@@ -58895,9 +59060,9 @@ var pendingReturns = (o2) => pendingReturnsPda(o2, programId);
 var vaultCollateralAta = (v) => vaultCollateralAtaPda(v, programId);
 var auctionPda2 = (v) => auctionPda(v, programId);
 var auctionBondEscrow = (v) => auctionBondEscrowPda(v, programId);
-var marketCollateralVault = new import_web3102.PublicKey(devnet_config_default.market.collateralVault);
-var marketWsxmrVault = new import_web3102.PublicKey(devnet_config_default.market.wsxmrVault);
-var coLpRequestEscrow = new import_web3102.PublicKey(devnet_config_default.market.coLpRequestEscrow);
+var marketCollateralVault = new import_web3104.PublicKey(devnet_config_default.market.collateralVault);
+var marketWsxmrVault = new import_web3104.PublicKey(devnet_config_default.market.wsxmrVault);
+var coLpRequestEscrow = new import_web3104.PublicKey(devnet_config_default.market.coLpRequestEscrow);
 var coLpPositionPda2 = (vault, user, nonce) => coLpPositionPda(vault, user, nonce, programId);
 var coLpRequestPda2 = (id, user) => coLpRequestPda(id, user, programId);
 var collateralAccounts = (v) => ({
@@ -58925,6 +59090,7 @@ var scanMarketAccounts = (sigLimit = 100) => scanAccountsViaSignatures(conn, pro
 var export_BN = import_bn3.default;
 export {
   export_BN as BN,
+  SECRET_REVEAL_SAFETY_MARGIN_SECONDS,
   accounts_exports as accounts,
   accruePoolLocal,
   attachWallet,
@@ -58959,6 +59125,7 @@ export {
   scanBurnsForUser,
   scanMarketAccounts,
   scanMintsForUser,
+  secretRecovery_exports as secretRecovery,
   secrets_exports as secrets,
   sendWalletTransaction,
   esm_exports as splToken,
