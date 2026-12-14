@@ -488,15 +488,6 @@ function renderSolanaRiskStrip() {
     set('risk-liquidation-threshold', 'auction');
 }
 
-function renderSolanaBetaBanner() {
-    const el = $('beta-banner');
-    if (!el) return;
-    const floorRisk = ` Redemption risk: LP failure paths pay the vault's ${collSymbol()} par floor (minimum 12 ${collSymbol()} per wsXMR), not XMR market value. If 1 XMR is worth more than that floor, an LP can profit by settling in ${collSymbol()} instead of delivering XMR.`;
-    el.innerHTML = isMainnet()
-        ? `<strong>Solana mainnet beta — capped launch.</strong> Real ${collSymbol()} collateral and real XMR are at stake. Supply is hard-capped, oracle security is bootstrapping, and XMR backing is beta-operated LP custody. Use small amounts only.${floorRisk}`
-        : `<strong>Solana devnet beta.</strong> Devnet collateral and wsXMR have no value. Oracle security is bootstrapping, and XMR backing is beta-operated LP custody. Use small test amounts only.${floorRisk}`;
-}
-
 // Solana analogue of fundingGuide.js — per-panel "are you funded?" checklist.
 function renderSolFunding(mode) {
     const coll = myVault?.account;
@@ -3588,7 +3579,6 @@ export async function initSolanaWorkspace() {
 
     // No DEX pool exists for the Solana deployment — hide the Trade pill.
     $('dexscreener-link')?.classList.add('hidden');
-    renderSolanaBetaBanner();
 
     // Footer address strip → program/mint/global-state on the explorer.
     // The inline footer script already fills the links from CONTRACTS
