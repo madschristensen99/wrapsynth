@@ -10,7 +10,7 @@
 //   --bundle --format=esm --inject:frontend/buffer-shim.js \
 //   --outfile=../frontend/js/solana/sdk.js
 
-import { getActiveChain, loadDeployment, MONERO_CONFIG } from '../config.js?v=3.75';
+import { getActiveChain, loadDeployment, MONERO_CONFIG } from '../config.js?v=3.94';
 import {
     web3, splToken, BN,
     cfg, conn, program, attachWallet, walletTx, sendWalletTransaction, confirm, fetchRetry,
@@ -18,7 +18,7 @@ import {
     listVaults, pdas, accounts, secrets, wsol,
     accruePoolLocal, sampleWindowTwap, deployedBackingTwap, kickBacking as sharedKickBacking,
 } from './sdk.js?v=15';
-import { computeDepositAddress, computeBurnAddress, validateMintLpKeyBinding } from '../moneroCrypto.js?v=3.74';
+import { computeDepositAddress, computeBurnAddress, validateMintLpKeyBinding } from '../moneroCrypto.js?v=3.94';
 import {
     initUI, showResumeBanner, hideResumeBanner,
     showMintComplete as showSharedMintComplete,
@@ -26,11 +26,11 @@ import {
     renderVaultPicker as renderSharedVaultPicker,
     makePieChart,
     setWithdrawReturnsVisible,
-} from '../ui.js?v=3.75';
+} from '../ui.js?v=3.94';
 import {
     loadActiveSwaps, addOrUpdateActiveSwap, removeActiveSwap,
-} from '../storage.js?v=3.74';
-import { combineSpendKeys, reverseHexBytes } from '../burnSweep.js?v=3.74';
+} from '../storage.js?v=3.94';
+import { combineSpendKeys, reverseHexBytes } from '../burnSweep.js?v=3.94';
 
 const {
     PublicKey, SystemProgram, ComputeBudgetProgram, Transaction,
@@ -1755,7 +1755,7 @@ async function checkSolMintTxStatus() {
     solMintTxChecking = true;
     result.innerHTML = '<span style="color:var(--text-muted)">Checking transaction…</span>';
     try {
-        const { getMoneroRpc } = await import('../moneroRpc.js?v=3.74');
+        const { getMoneroRpc } = await import('../moneroRpc.js?v=3.94');
         const tx = await getMoneroRpc().verifyTransaction(txHash);
         const REQUIRED = 10;
         if (!tx?.found) {
@@ -1915,7 +1915,7 @@ async function inferSolBurnRestoreHeight(st, req) {
     // (~2min/block), and add a safety margin. Earlier-than-necessary is safe;
     // it only makes wallet sync scan a few extra blocks.
     try {
-        const { getMoneroRpc } = await import('../moneroRpc.js?v=3.74');
+        const { getMoneroRpc } = await import('../moneroRpc.js?v=3.94');
         const tip = await getMoneroRpc().getHeight();
         const deadline = Number(toBig(req?.deadline));
         const proposedAt = deadline - 7200; // BURN_COMMIT_TIMEOUT in the program
@@ -2365,8 +2365,8 @@ async function startBurnVerifier(idHex) {
     st.verifyRunning = true;
     try {
         const [{ getMoneroRpc }, verifyMod] = await Promise.all([
-            import('../moneroRpc.js?v=3.74'),
-            import('../moneroVerify.js?v=3.75'),
+            import('../moneroRpc.js?v=3.94'),
+            import('../moneroVerify.js?v=3.94'),
         ]);
         const moneroRpc = getMoneroRpc();
         const daemonUrl = await moneroRpc.getConnectedUrl();

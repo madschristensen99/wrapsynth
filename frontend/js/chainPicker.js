@@ -8,8 +8,7 @@
 // it resolves the active chain and populates CONTRACTS from the chain's
 // deployment manifest.
 
-import { CHAINS, setActiveChain, getActiveChain, getActiveChainKey, loadDeployment, experimentalChainsEnabled } from './config.js?v=3.75';
-import { switchToActiveChain, getUserAddress } from './viemClient.js?v=3.74';
+import { CHAINS, setActiveChain, getActiveChain, getActiveChainKey, loadDeployment, experimentalChainsEnabled } from './config.js?v=3.94';
 
 const STORAGE_KEY = 'wrapsynth-active-chain';
 
@@ -73,63 +72,18 @@ export async function initChainPicker(selectEl) {
     if (!selectEl) return;
     const deployed = await deployedChains();
 
-    // A native <select> can't render images — build a custom dropdown and
-    // hide the select (kept in DOM as a semantic fallback).
-    selectEl.style.display = 'none';
-    const wrap = document.createElement('div');
-    wrap.className = 'pill chain-picker';
-    wrap.style.cssText = 'position:relative;cursor:pointer;display:inline-flex;align-items:center';
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.style.cssText = 'background:transparent;color:inherit;border:none;font:inherit;cursor:pointer;display:flex;align-items:center;gap:8px;padding:0';
-    const menu = document.createElement('div');
-    menu.style.cssText = 'display:none;position:absolute;top:calc(100% + 8px);right:0;min-width:220px;background:var(--card,#14181f);border:1px solid var(--border,#2a2f3a);border-radius:12px;padding:6px;z-index:9999;box-shadow:0 8px 24px rgba(0,0,0,.4)';
-    wrap.append(btn, menu);
-    selectEl.replaceWith(wrap);
+    // Single-chain deployment (Solana is the live track): render a static
+    // label — no dropdown, no arrow, nothing to switch to.
+    if (Object.keys(CHAINS).length <= 1) {
+        const active = CHAINS[getActiveChainKey()] || CHAINS[Object.keys(CHAINS)[0]];
+        const wrap = document.createElement('div');
+        wrap.className = 'pill chain-picker';
+        wrap.style.cssText = 'display:inline-flex;align-items:center;gap:8px;padding:inherit';
+        wrap.innerHTML = active
+            ? `${iconPair(active, 18)}<span>${active.name}</span>`
+            : 'Solana';
+        selectEl.replaceWith(wrap);
+        return;
+    }
 
-    const render = () => {
-        const active = CHAINS[getActiveChainKey()];
-        btn.innerHTML = active
-            ? `${iconPair(active, 18)}<span>${active.name}</span><span style="color:var(--muted,#8a94a6);font-size:11px">▾</span>`
-            : 'Select chain';
-        menu.innerHTML = Object.keys(CHAINS).map(k => {
-            const c = CHAINS[k];
-            const live = deployed.includes(k);
-            const isActive = k === getActiveChainKey();
-            return `<div data-chain="${k}" role="option" aria-disabled="${!live}" style="display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:8px;${live ? 'cursor:pointer' : 'opacity:.45;cursor:not-allowed'};${isActive ? 'background:var(--bg2,#1a1f2a);font-weight:600' : ''}">
-                ${iconPair(c, 18)}
-                <span style="flex:1">${c.name} · ${c.collateral.symbol}</span>
-                ${live ? '' : '<span style="font-size:10px;color:var(--muted,#8a94a6)">soon</span>'}
-            </div>`;
-        }).join('');
-    };
-    render();
-    window.addEventListener('wrapsynth:chainChanged', render);
-
-    const close = () => { menu.style.display = 'none'; };
-    btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        menu.style.display = menu.style.display === 'none' ? 'block' : 'none';
-    });
-    document.addEventListener('click', close);
-    menu.addEventListener('click', async (e) => {
-        const row = e.target.closest('[data-chain]');
-        if (!row || row.getAttribute('aria-disabled') === 'true') return;
-        close();
-        const key = row.dataset.chain;
-        if (!key || key === getActiveChainKey()) return;
-        try {
-            localStorage.setItem(STORAGE_KEY, key);
-            await setActiveChain(key);
-            // Non-EVM chains (Solana) have no wallet_switchEthereumChain —
-            // their wallet flow is handled by the chain's own module.
-            if (CHAINS[key].evm !== false && getUserAddress()) {
-                try { await switchToActiveChain(); }
-                catch (err) { console.warn('[CHAIN] wallet refused chain switch:', err.message); }
-            }
-        } catch (err) {
-            console.error('[CHAIN] switch failed:', err.message);
-            render();
-        }
-    });
 }

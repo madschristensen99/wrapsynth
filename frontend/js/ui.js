@@ -1,9 +1,9 @@
 // UI Controller
 // Manages all DOM interactions and updates
 
-import { DECIMALS, ASSET, explorerAddressUrl, getActiveChain, getActiveChainKey } from './config.js?v=3.75';
-import { getIconSVG } from './icons.js?v=3.74';
-import { launchMintCelebration, launchBurnAnimation } from './animations.js?v=3.74';
+import { DECIMALS, ASSET, explorerAddressUrl, getActiveChain, getActiveChainKey } from './config.js?v=3.94';
+import { getIconSVG } from './icons.js?v=3.94';
+import { launchMintCelebration, launchBurnAnimation } from './animations.js?v=3.94';
 
 /**
  * UI Element References
@@ -469,17 +469,12 @@ export function showResumeCountdown(requestId, deadlineBlock, currentBlock, onRe
     }
     updateMsg();
 
-    // Poll the contract timestamp clock every 5s to update countdown
+    // Deadlines are unix timestamps — the local clock is the correct source.
     const intervalId = setInterval(async () => {
-        try {
-            const { getContractBlockNumber } = await import('./viemClient.js?v=3.74');
-            cachedCurrent = Number(await getContractBlockNumber());
-            updateMsg();
-            if (cachedCurrent >= cachedDeadline) {
-                clearInterval(intervalId);
-            }
-        } catch (e) {
-            // Ignore polling errors — keep showing last known countdown
+        cachedCurrent = Math.floor(Date.now() / 1000);
+        updateMsg();
+        if (cachedCurrent >= cachedDeadline) {
+            clearInterval(intervalId);
         }
     }, 5000);
 
@@ -549,17 +544,6 @@ export async function showBurnTab() {
     elements.lpPanel.classList.add('hidden');
     saveActiveTab('burn');
 
-    // Update balance when showing burn tab
-    const { getUserAddress, getWsXmrBalance } = await import('./viemClient.js?v=3.74');
-    const address = getUserAddress();
-    if (address) {
-        try {
-            const balance = await getWsXmrBalance(address);
-            updateBalance(balance);
-        } catch (error) {
-            console.warn('Could not fetch balance:', error);
-        }
-    }
 }
 
 /**
@@ -1403,7 +1387,7 @@ export function updateBurnProgress(step, status = null) {
             } else if (step === 'lp-finalize') {
                 detail = '<span class="burn-status-detail">The LP reveals its secret on-chain, which lets you combine keys and sweep XMR to your destination.</span>';
             } else if (step === 'evm-request') {
-                detail = '<span class="burn-status-detail">Submitting the burn transaction to the EVM chain. Your wsXMR is burned and the LP is notified.</span>';
+                detail = '<span class="burn-status-detail">Submitting the burn transaction on-chain. Your wsXMR is burned and the LP is notified.</span>';
             }
             loadingEl.innerHTML = `${isWaiting ? spinnerSvg : '<span style="font-size:16px;">✓</span>'} <span>${status}${detail}</span>`;
         }

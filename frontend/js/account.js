@@ -1,23 +1,7 @@
 // Account page: balances + on-chain history
-import {
-  initializeClients,
-  connectWallet,
-  ensureConnected,
-  getPublicClient,
-  getUserAddress,
-  getWsXmrBalance,
-  getNativeBalance,
-  readHub,
-  getPastEvents,
-  onAccountsChanged
-} from './viemClient.js?v=3.74';
-import { CONTRACTS, DECIMALS, ASSET, explorerTxUrl, getActiveChain } from './config.js?v=3.75';
-import { bootChain, initChainPicker } from './chainPicker.js?v=3.76';
-import { parseAbi, formatUnits } from './vendor/viem.js';
+import { explorerTxUrl, getActiveChain } from './config.js?v=3.94';
+import { bootChain, initChainPicker } from './chainPicker.js?v=3.94';
 
-const TRANSFER_ABI = ['event Transfer(address indexed from, address indexed to, uint256 value)'];
-const MINT_EVENT_ABI = ['event MintInitiated(bytes32 indexed requestId, address indexed initiator, address indexed recipient, address lpVault, uint256 xmrAmount, uint256 wsxmrAmount, uint256 feeAmount, bytes32 claimCommitment, bytes32 userPublicKey, uint256 timeout)'];
-const BURN_EVENT_ABI = ['event BurnRequested(bytes32 indexed requestId, address indexed user, address indexed lpVault, uint256 wsxmrAmount, uint256 xmrAmount, uint256 rewardCollateral, bytes32 claimCommitment, bytes32 userPublicKey, bytes32 userViewKey)'];
 
 let allHistory = [];
 let currentFilter = 'all';
@@ -44,37 +28,6 @@ async function init() {
     await initSolanaAccount();
     return;
   }
-  await initializeClients();
-  const address = await ensureConnected();
-
-  if (address) {
-    await loadAccount(address);
-  } else {
-    showConnectPrompt();
-  }
-
-  // Listen for account changes
-  let disconnectTimer = null;
-  onAccountsChanged(async (newAddr) => {
-    if (newAddr) {
-      clearTimeout(disconnectTimer);
-      await loadAccount(newAddr);
-      return;
-    }
-    clearTimeout(disconnectTimer);
-    disconnectTimer = setTimeout(async () => {
-      try {
-        const accounts = await window.ethereum?.request({ method: 'eth_accounts' });
-        if (accounts && accounts.length > 0) return;
-      } catch { /* provider busy; fall through to disconnected UI */ }
-      showConnectPrompt();
-    }, 600);
-  });
-
-  wireCommonAccountUi(async () => {
-    const addr = await connectWallet();
-    await loadAccount(addr);
-  });
 }
 
 function wireCommonAccountUi(onConnect) {
@@ -498,8 +451,8 @@ async function buildSolanaBurnClaimKeys(requestId) {
   }
 
   const [{ combineSpendKeys, reverseHexBytes }, { computeBurnAddress }] = await Promise.all([
-    import('./burnSweep.js?v=3.74'),
-    import('./moneroCrypto.js?v=3.74'),
+    import('./burnSweep.js?v=3.94'),
+    import('./moneroCrypto.js?v=3.94'),
   ]);
   const keys = {
     spendKey: combineSpendKeys('0x' + reverseHexBytes(userLe), '0x' + lpLe, true),
@@ -517,7 +470,7 @@ async function buildSolanaBurnClaimKeys(requestId) {
   const hist = allHistory.find((h) => h.kind === 'burn' && h.requestId === idHex);
   let restoreHeight = 0;
   try {
-    const { getMoneroRpc } = await import('./moneroRpc.js?v=3.74');
+    const { getMoneroRpc } = await import('./moneroRpc.js?v=3.94');
     const tip = await Promise.race([
       getMoneroRpc().getHeight(),
       new Promise((_, reject) => setTimeout(() => reject(new Error('height timeout')), 8000)),
@@ -595,258 +548,6 @@ async function fetchSolanaTransferHistory(owner, sdk) {
   return items;
 }
 
-/* ── Load account ── */
-async function loadAccount(address) {
-  showAccountContent();
-  document.getElementById('acct-address').textContent = address;
-
-  // Balances
-  try {
-    const wsxmr = await getWsXmrBalance(address);
-    document.getElementById('acct-wsxmr').textContent = formatToken(wsxmr, DECIMALS.wsXMR) + ' wsXMR';
-  } catch (e) {
-    document.getElementById('acct-wsxmr').textContent = '--';
-  }
-
-  try {
-    const xdai = await getNativeBalance(address);
-    document.getElementById('acct-xdai').textContent = formatHype(xdai) + ' ' + ASSET.gas;
-  } catch (e) {
-    document.getElementById('acct-xdai').textContent = '--';
-  }
-
-  // History
-  await loadHistory(address);
-}
-
-/* ── Load history ── */
-async function loadHistory(address) {
-  const list = document.getElementById('history-list');
-  list.innerHTML = '<div class="history-empty">Loading history...</div>';
-  allHistory = [];
-
-  // Mints + burns are quick contract reads — render them first so the page
-  // never hangs on the slow transfer scan.
-  const [mints, burns] = await Promise.all([
-    fetchMintHistory(address).catch((e) => { console.warn('Mints failed:', e); return []; }),
-    fetchBurnHistory(address).catch((e) => { console.warn('Burns failed:', e); return []; })
-  ]);
-  allHistory = [...mints, ...burns];
-  allHistory.sort((a, b) => (b.timestamp || b._deadline || 0) - (a.timestamp || a._deadline || 0));
-  renderHistory();
-
-  // Best-effort: fill in real creation timestamps from events, then re-sort
-  // newest-first. Never blocks the render — falls back to contract order.
-  await Promise.all([
-    enrichWithTimestamps(mints, MINT_EVENT_ABI, 'MintInitiated', 'initiator', address),
-    enrichWithTimestamps(burns, BURN_EVENT_ABI, 'BurnRequested', 'user', address)
-  ]);
-  allHistory.sort((a, b) => (b.timestamp || b._deadline || 0) - (a.timestamp || a._deadline || 0));
-  renderHistory();
-
-  // Transfers scan a wide block range — load them separately with a timeout
-  // so they can't block the page forever on a flaky RPC.
-  try {
-    const transfers = await Promise.race([
-      fetchTransferHistory(address),
-      new Promise((_, reject) => setTimeout(() => reject(new Error('transfer scan timed out')), 15000))
-    ]);
-    allHistory = [...allHistory, ...transfers];
-    allHistory.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
-    renderHistory();
-  } catch (e) {
-    console.warn('Transfers failed (history still shows mints/burns):', e);
-  }
-}
-
-/**
- * Fill in creation timestamps for mint/burn items from their Initiated/Requested
- * events. Scans a tight window around the earliest deadline (creation precedes
- * the deadline) so it stays fast; times out gracefully on flaky RPCs.
- */
-async function enrichWithTimestamps(items, eventAbi, eventName, filterField, address) {
-  if (!items.length) return;
-  try {
-    const client = getPublicClient();
-    const deadlines = items.map(i => i._deadline).filter(Boolean);
-    if (!deadlines.length) return;
-    const minDeadline = BigInt(Math.min(...deadlines));
-    const fromBlock = minDeadline > 5000n ? minDeadline - 5000n : 0n;
-
-    const events = await Promise.race([
-      getPastEvents(CONTRACTS.hub, eventAbi, eventName, fromBlock, 'latest', { [filterField]: address }),
-      new Promise((_, reject) => setTimeout(() => reject(new Error('event scan timed out')), 10000))
-    ]);
-
-    const blockByReq = new Map();
-    for (const ev of events) blockByReq.set(ev.args.requestId, ev.blockNumber);
-    const tss = await fetchBlockTimestamps([...new Set(blockByReq.values())]);
-    for (const item of items) {
-      const bn = blockByReq.get(item.requestId);
-      const ts = bn ? tss.get(bn) : 0;
-      if (ts) {
-        item.timestamp = ts;
-        item.timestampLabel = tsLabel(ts);
-      }
-    }
-  } catch (e) {
-    console.warn('Timestamp enrichment failed (times stay unknown):', e);
-  }
-}
-
-/** Fetch block timestamps in parallel (concurrency-limited). */
-async function fetchBlockTimestamps(blockNumbers) {
-  const client = getPublicClient();
-  const timestamps = new Map();
-  const CONCURRENCY = 8;
-  let next = 0;
-  async function worker() {
-    while (next < blockNumbers.length) {
-      const bn = blockNumbers[next++];
-      try {
-        const block = await client.getBlock({ blockNumber: bn });
-        timestamps.set(bn, Number(block.timestamp));
-      } catch {
-        timestamps.set(bn, 0);
-      }
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, blockNumbers.length) }, worker));
-  return timestamps;
-}
-
-/* ── Mint history ── */
-async function fetchMintHistory(address) {
-  const requestIds = await readHub('getUserMintRequests', [address]);
-  if (!requestIds || requestIds.length === 0) return [];
-
-  const items = [];
-  for (const id of requestIds) {
-    try {
-      const req = await readHub('getMintRequest', [id]);
-      const status = Number(req.status);
-      const statusInfo = MINT_STATUS[status] || { label: `Status ${status}`, class: 'status-unknown' };
-      items.push({
-        kind: 'mint',
-        type: 'Mint',
-        requestId: id,
-        amount: formatToken(req.xmrAmount, DECIMALS.XMR),
-        amountLabel: `${formatToken(req.xmrAmount, DECIMALS.XMR)} XMR → ${formatToken(req.wsxmrAmount, DECIMALS.wsXMR)} wsXMR`,
-        vault: req.lpVault,
-        status: statusInfo.label,
-        statusClass: statusInfo.class,
-        _deadline: Number(req.timeout) || 0,
-        timestamp: 0,
-        timestampLabel: '—',
-        details: [
-          { label: 'Request ID', value: formatAddr(id) },
-          { label: 'LP Vault', value: formatAddr(req.lpVault) },
-          { label: 'Fee', value: formatToken(req.feeAmount, DECIMALS.wsXMR) + ' wsXMR' }
-        ]
-      });
-    } catch (e) {
-      console.warn('Failed to fetch mint request', id, e);
-    }
-  }
-  return items;
-}
-
-/* ── Burn history ── */
-async function fetchBurnHistory(address) {
-  const requestIds = await readHub('getUserBurnRequests', [address]);
-  if (!requestIds || requestIds.length === 0) return [];
-
-  const items = [];
-  for (const id of requestIds) {
-    try {
-      const req = await readHub('getBurnRequest', [id]);
-      const status = Number(req.status);
-      const statusInfo = BURN_STATUS[status] || { label: `Status ${status}`, class: 'status-unknown' };
-      items.push({
-        kind: 'burn',
-        type: 'Burn',
-        requestId: id,
-        amount: formatToken(req.wsxmrAmount, DECIMALS.wsXMR),
-        amountLabel: `${formatToken(req.wsxmrAmount, DECIMALS.wsXMR)} wsXMR → ${formatToken(req.xmrAmount, DECIMALS.XMR)} XMR`,
-        vault: req.lpVault,
-        status: statusInfo.label,
-        statusClass: statusInfo.class,
-        claimable: status === 4, // COMPLETED — LP revealed its secret, XMR claimable
-        _deadline: Number(req.deadline) || 0,
-        timestamp: 0,
-        timestampLabel: '—',
-        details: [
-          { label: 'Request ID', value: formatAddr(id) },
-          { label: 'LP Vault', value: formatAddr(req.lpVault) },
-          { label: 'Locked Collateral', value: formatToken(req.lockedCollateral, 18) + ' ' + ASSET.collateral }
-        ]
-      });
-    } catch (e) {
-      console.warn('Failed to fetch burn request', id, e);
-    }
-  }
-  return items;
-}
-
-/* ── Transfer history ── */
-async function fetchTransferHistory(address) {
-  const client = getPublicClient();
-  const currentBlock = await client.getBlockNumber();
-  // ~5.5h lookback in wall time converted to blocks for the active chain —
-  // wide enough for recent activity, small enough for a chunked scan.
-  const lookback = BigInt(Math.round(5.5 * 3600 / (getActiveChain()?.blockTimeSec || 1)));
-  const fromBlock = currentBlock > lookback ? currentBlock - lookback : 0n;
-
-  const [outEvents, inEvents] = await Promise.all([
-    getPastEvents(CONTRACTS.wsxmrToken, TRANSFER_ABI, 'Transfer', fromBlock, 'latest', { from: address }).catch(() => []),
-    getPastEvents(CONTRACTS.wsxmrToken, TRANSFER_ABI, 'Transfer', fromBlock, 'latest', { to: address }).catch(() => [])
-  ]);
-
-  // Fetch block timestamps in parallel (concurrency-limited)
-  const blockNumbers = [...new Set([...outEvents, ...inEvents].map(ev => ev.blockNumber))];
-  const blockTimestamps = await fetchBlockTimestamps(blockNumbers);
-
-  const items = [];
-  for (const ev of outEvents) {
-    items.push({
-      kind: 'transfer',
-      type: 'Sent wsXMR',
-      requestId: ev.transactionHash,
-      amount: formatToken(ev.args.value, DECIMALS.wsXMR),
-      amountLabel: `-${formatToken(ev.args.value, DECIMALS.wsXMR)} wsXMR`,
-      vault: ev.args.to,
-      status: 'Confirmed',
-      statusClass: 'status-completed',
-      timestamp: blockTimestamps.get(ev.blockNumber) || 0,
-      timestampLabel: tsLabel(blockTimestamps.get(ev.blockNumber) || 0),
-      details: [
-        { label: 'To', value: formatAddr(ev.args.to) },
-        { label: 'Tx', value: `<a href="${explorerTxUrl(ev.transactionHash)}" target="_blank" rel="noopener">${formatAddr(ev.transactionHash)} ↗</a>` }
-      ]
-    });
-  }
-  for (const ev of inEvents) {
-    items.push({
-      kind: 'transfer',
-      type: 'Received wsXMR',
-      requestId: ev.transactionHash,
-      amount: formatToken(ev.args.value, DECIMALS.wsXMR),
-      amountLabel: `+${formatToken(ev.args.value, DECIMALS.wsXMR)} wsXMR`,
-      vault: ev.args.from,
-      status: 'Confirmed',
-      statusClass: 'status-completed',
-      timestamp: blockTimestamps.get(ev.blockNumber) || 0,
-      timestampLabel: tsLabel(blockTimestamps.get(ev.blockNumber) || 0),
-      details: [
-        { label: 'From', value: formatAddr(ev.args.from) },
-        { label: 'Tx', value: `<a href="${explorerTxUrl(ev.transactionHash)}" target="_blank" rel="noopener">${formatAddr(ev.transactionHash)} ↗</a>` }
-      ]
-    });
-  }
-  return items;
-}
-
-/* ── Render ── */
 function renderHistory() {
   const list = document.getElementById('history-list');
   const filtered = currentFilter === 'all'
@@ -899,21 +600,15 @@ function renderHistory() {
     btn.disabled = true;
     btn.textContent = 'Loading keys…';
     try {
-      const { showBurnKeysFallback } = await import('./ui.js?v=3.74');
-      let keysResult;
-      if (getActiveChain()?.evm === false) {
-        keysResult = await buildSolanaBurnClaimKeys(requestId);
-      } else {
-        const { buildBurnClaimKeys } = await import('./burnSweep.js?v=3.74');
-        keysResult = await buildBurnClaimKeys(requestId);
-      }
+      const { showBurnKeysFallback } = await import('./ui.js?v=3.94');
+      const keysResult = await buildSolanaBurnClaimKeys(requestId);
       const { keys, sharedAddress, restoreHeight } = keysResult;
       showBurnKeysFallback(keys, restoreHeight, sharedAddress);
     } catch (err) {
       console.error('Claim failed:', err);
       const message = err.message || 'Could not rebuild your claim keys.';
       try {
-        const { showError } = await import('./ui.js?v=3.74');
+        const { showError } = await import('./ui.js?v=3.94');
         showError('Cannot Claim XMR', message);
       } catch {
         window.alert('Cannot Claim XMR: ' + message);

@@ -26,23 +26,6 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Inter:wght@400;500&display=swap" rel="stylesheet">
-<script type="importmap">
-{
-  "imports": {
-    "@noble/hashes/sha512": "./js/vendor/noble-hashes-sha512.js",
-    "@noble/hashes/sha256": "./js/vendor/noble-hashes-sha256.js",
-    "@noble/hashes/utils": "./js/vendor/noble-hashes-utils.js",
-    "@noble/hashes/hmac": "./js/vendor/noble-hashes-hmac.js",
-    "@noble/hashes/pbkdf2": "./js/vendor/noble-hashes-pbkdf2.js",
-    "@noble/hashes/ripemd160": "./js/vendor/noble-hashes-ripemd160.js",
-    "@noble/hashes/_assert": "./js/vendor/noble-hashes-assert.js",
-    "@noble/curves/secp256k1": "./js/vendor/noble-curves-secp256k1.js",
-    "@scure/base": "./js/vendor/scure-base.js",
-    "@scure/base@~1.1.0": "./js/vendor/scure-base.js",
-    "@scure/base@~1.1.2": "./js/vendor/scure-base.js"
-  }
-}
-</script>
 <script>
 if ('serviceWorker' in navigator) {
     navigator.serviceWorker.getRegistrations().then(regs => {
@@ -50,7 +33,7 @@ if ('serviceWorker' in navigator) {
     });
 }
 </script>
-<link rel="stylesheet" href="app-styles.css?v=3.76">
+<link rel="stylesheet" href="app-styles.css?v=3.94">
 </head>
 <body class="app-page">
 <!-- Animated Background -->
@@ -113,8 +96,7 @@ if ('serviceWorker' in navigator) {
   </nav>
 
   <div class="banner banner-warning" id="beta-banner" style="margin-top:18px">
-    <strong>Capped Base beta.</strong> Bootstrap caps are 10 wsXMR globally and 5 wsXMR per vault. Contracts are admin-upgradable, oracle security is bootstrapping, and XMR backing is beta-operated LP custody. Use small amounts only.
-  </div>
+    <strong>Devnet beta.</strong> Solana devnet program with bootstrap caps and beta-operated LP custody of real mainnet XMR. Oracle security is bootstrapping. Use small amounts only.</div>
 
   <div class="risk-strip" id="risk-strip">
     <div class="risk-title">
@@ -498,8 +480,8 @@ if ('serviceWorker' in navigator) {
 
 <!-- Populate footer address links from the active chain's manifest -->
 <script type="module">
-  const { bootChain } = await import('./js/chainPicker.js?v=3.76');
-  const { getActiveChain, CONTRACTS } = await import('./js/config.js?v=3.75');
+  const { bootChain } = await import('./js/chainPicker.js?v=3.94');
+  const { getActiveChain, CONTRACTS } = await import('./js/config.js?v=3.94');
   const key = await bootChain();
   if (key) {
     const explorer = getActiveChain().explorer;
@@ -512,6 +494,6 @@ if ('serviceWorker' in navigator) {
     if (router && CONTRACTS.liquidityRouter) { router.textContent = short(CONTRACTS.liquidityRouter); router.href = `${explorer}/address/${CONTRACTS.liquidityRouter}`; }
   }
 </script>
-<script type="module" src="./js/main.js?v=3.91"></script>
+<script type="module" src="./js/main.js?v=3.94"></script>
 </body>
 </html>
