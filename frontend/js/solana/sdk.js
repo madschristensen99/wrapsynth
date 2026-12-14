@@ -58448,7 +58448,7 @@ var idl_default = {
 // frontend/devnet-config.json
 var devnet_config_default = {
   cluster: "devnet",
-  rpc: "https://api.devnet.solana.com",
+  rpc: "https://devnet.helius-rpc.com/?api-key=bf8bb5a1-af49-4869-ab5b-41ddf17a8600",
   programId: "6kZK5ERhJci55hatQKiD1QEYFBHeBGKXsJDBXy37JHEr",
   deployerAuthority: "7FvX1WSggPmLNVsoQSWkYabEFHGSzetYJGfbz4vwyowU",
   globalState: "EyoAsheih8UEiBsrw3ftoJyqNtuoprFcWpiq6un5qTTj",
@@ -58498,7 +58498,11 @@ var devnet_config_default = {
     bootstrapCaps: "3vKaGE66WiABgBt9MHtTdg2gZKSpChDybq2rwQsJUKv77CE7Bo3aEpVHc9n8kNJc3okiMJdm9fkCrYUMZKgQkEPp"
   },
   generatedAt: "2026-12-14T19:12:35.250Z",
-  gpaRpc: "https://solana-devnet.api.onfinality.io/public"
+  gpaRpc: "https://devnet.helius-rpc.com/?api-key=bf8bb5a1-af49-4869-ab5b-41ddf17a8600",
+  rpcFallbacks: [
+    "https://api.devnet.solana.com",
+    "https://solana-devnet.api.onfinality.io/public"
+  ]
 };
 
 // client/marketMath.js

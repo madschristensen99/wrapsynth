@@ -17,7 +17,7 @@ import {
     vaultPda, pendingReturns, collateralAccounts, nextNonce, auctionPda, auctionBondEscrow, vaultCollateralAta,
     listVaults, pdas, accounts, secrets, wsol,
     accruePoolLocal, sampleWindowTwap, deployedBackingTwap, kickBacking as sharedKickBacking,
-} from './sdk.js?v=15';
+} from './sdk.js?v=16';
 import { computeDepositAddress, computeBurnAddress, validateMintLpKeyBinding } from '../moneroCrypto.js?v=3.94';
 import {
     initUI, showResumeBanner, hideResumeBanner,
