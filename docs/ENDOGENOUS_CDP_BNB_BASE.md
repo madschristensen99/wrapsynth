@@ -1,5 +1,12 @@
 # Endogenous-CDP EVM Deployments: BNB QQQB and Base USDC
 
+
+> **⚠️ LEGACY EVM DOCUMENT — not the live track.** The active deployment is the
+> Solana program (`solana/anchor-program`, devnet live, mainnet-beta in progress).
+> The multi-chain EVM strategy was parked because the endogenous oracle's
+> manipulation resistance requires liquidity concentrated in one deep pool on one
+> chain, and EVM's approve-then-act token flow is unacceptable UX. This document
+> is retained as reference for the hardened EVM implementation in `ethereum/`.
 > **Status: current simplified canonical-liquidity model.**
 > These deployments are **third-party-oracle-free**, not literally oracle-free:
 > the protocol's own wsXMR/collateral pool is the endogenous market oracle.

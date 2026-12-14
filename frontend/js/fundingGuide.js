@@ -12,7 +12,7 @@
 // Containers opt in with a data-funding-mode attribute; refreshFundingPanels()
 // re-renders all of them (call after connect / chain change / vault select).
 
-import { getActiveChain, getActiveChainKey, CONTRACTS, ASSET } from './config.js?v=3.74';
+import { getActiveChain, getActiveChainKey, CONTRACTS, ASSET } from './config.js?v=3.75';
 import { getUserAddress, getPublicClient, getNativeBalance } from './viemClient.js?v=3.74';
 import { formatUnits } from './vendor/viem.js';
 

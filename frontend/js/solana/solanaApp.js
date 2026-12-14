@@ -10,7 +10,7 @@
 //   --bundle --format=esm --inject:frontend/buffer-shim.js \
 //   --outfile=../frontend/js/solana/sdk.js
 
-import { getActiveChain, loadDeployment, MONERO_CONFIG } from '../config.js?v=3.74';
+import { getActiveChain, loadDeployment, MONERO_CONFIG } from '../config.js?v=3.75';
 import {
     web3, splToken, BN,
     cfg, conn, program, attachWallet, walletTx, sendWalletTransaction, confirm, fetchRetry,

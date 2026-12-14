@@ -3,7 +3,7 @@
 import { loadSwapHistory } from './storage.js?v=3.74';
 import { getIconSVG } from './icons.js?v=3.74';
 import { getPastEvents, getUserAddress, getPublicClient } from './viemClient.js?v=3.74';
-import { CONTRACTS, DECIMALS, explorerTxUrl, getActiveChainKey, getDeployment } from './config.js?v=3.74';
+import { CONTRACTS, DECIMALS, explorerTxUrl, getActiveChainKey, getDeployment } from './config.js?v=3.75';
 
 const TRANSFER_EVENT_ABI = ['event Transfer(address indexed from, address indexed to, uint256 value)'];
 

@@ -1,7 +1,7 @@
 // Recent Activity Feed - Shows recent mints and burns from all users
 
 import { getPublicClient, getContractEventsChunked } from './viemClient.js?v=3.74';
-import { CONTRACTS, ASSET, getActiveChain } from './config.js?v=3.74';
+import { CONTRACTS, ASSET, getActiveChain } from './config.js?v=3.75';
 import { parseAbi } from './vendor/viem.js';
 
 // Event ABI strings matching the deployed contract exactly

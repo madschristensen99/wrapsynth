@@ -65,7 +65,7 @@ import { getLPPanel } from './lpPanel.js?v=3.74';
 import { getCoLPFlow } from './coLPFlow.js?v=3.74';
 import { getDashboard } from './dashboard.js?v=3.74';
 import { hasActiveSwap, loadActiveSwap, loadActiveSwaps, saveActiveSwap, addOrUpdateActiveSwap, removeActiveSwap, clearActiveSwap, setSwapsArray, getActiveSwapByRequestId, saveToHistory, getSwapHistory } from './storage.js?v=3.74';
-import { CONTRACTS, SWAP_CONFIG, CHAINS, ASSET, getActiveChain, setActiveChain, chainKeyForId } from './config.js?v=3.74';
+import { CONTRACTS, SWAP_CONFIG, CHAINS, ASSET, getActiveChain, setActiveChain, chainKeyForId } from './config.js?v=3.75';
 import { bootChain, initChainPicker } from './chainPicker.js?v=3.76';
 import { refreshFundingPanels } from './fundingGuide.js?v=3.74';
 import { displaySwapHistory } from './swapHistory.js?v=3.74';
@@ -192,7 +192,7 @@ const volumeScanCache = { lastBlock: null, mintEvents: [], burnEvents: [] };
 async function fetch24hVolume() {
     try {
         const { getPublicClient, getContractEventsChunked } = await import('./viemClient.js?v=3.74');
-        const { CONTRACTS, getDeployment } = await import('./config.js?v=3.74');
+        const { CONTRACTS, getDeployment } = await import('./config.js?v=3.75');
         const { parseAbi } = await import('./vendor/viem.js');
 
         const publicClient = getPublicClient();
@@ -927,7 +927,7 @@ async function handleChainChange(chainId) {
         showError('Unsupported network', 'This wallet network isn\'t a Wrapsynth deployment. Pick a chain in the selector.');
         return;
     }
-    if (key !== (await import('./config.js?v=3.74')).getActiveChainKey()) {
+    if (key !== (await import('./config.js?v=3.75')).getActiveChainKey()) {
         try { await setActiveChain(key); } catch (e) { console.warn('chain switch failed:', e.message); }
         return; // wrapsynth:chainChanged -> reload
     }
@@ -3080,7 +3080,7 @@ async function handleStartMint() {
         trackMintProgress(currentMintFlow);
         
         // Use the default LP vault from config
-        const { CONTRACTS } = await import('./config.js?v=3.74');
+        const { CONTRACTS } = await import('./config.js?v=3.75');
         
         // Start the flow with the LP vault that has the running LP node
         await currentMintFlow.start(CONTRACTS.defaultLpVault, amount);

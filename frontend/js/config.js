@@ -11,6 +11,9 @@
 export const CHAINS = {
     bnb: {
         key: 'bnb',
+        // Legacy EVM reference deployment — parked. Hidden from the default picker
+        // (Solana is the live track); deep-link with ?experimental=1 for legacy access.
+        experimental: true,
         chainId: 56,
         name: 'BNB Chain',
         chainIcon: 'assets/chains/bnb.png',
@@ -62,6 +65,9 @@ export const CHAINS = {
     },
     base: {
         key: 'base',
+        // Legacy EVM reference deployment — parked. Hidden from the default picker
+        // (Solana is the live track); deep-link with ?experimental=1 for legacy access.
+        experimental: true,
         chainId: 8453,
         name: 'Base',
         chainIcon: 'assets/chains/base.png',
@@ -105,6 +111,9 @@ export const CHAINS = {
     },
     ethereum: {
         key: 'ethereum',
+        // Legacy EVM reference deployment — parked. Hidden from the default picker
+        // (Solana is the live track); deep-link with ?experimental=1 for legacy access.
+        experimental: true,
         chainId: 1,
         name: 'Ethereum',
         chainIcon: null,

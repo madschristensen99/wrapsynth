@@ -8,7 +8,7 @@
  * Also includes helpers for querying active positions via on-chain event history.
  */
 
-import { CONTRACTS, ABIS, DECIMALS, getActiveChain, getActiveChainKey, getDeployment } from './config.js?v=3.74';
+import { CONTRACTS, ABIS, DECIMALS, getActiveChain, getActiveChainKey, getDeployment } from './config.js?v=3.75';
 import { readHub, writeHub, readWsxmr, writeWsxmr, getUserAddress, getPublicClient, getWalletClient } from './viemClient.js?v=3.74';
 import { formatUnits, parseUnits, parseAbi, decodeEventLog, toEventSelector, encodeFunctionData, decodeFunctionResult, keccak256, encodeAbiParameters, toHex } from './vendor/viem.js';
 

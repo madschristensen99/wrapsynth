@@ -1,5 +1,9 @@
 # WrapSynth LP Node (JS)
 
+
+> **⚠️ LEGACY EVM COMPONENT — not the live track.** The active LP daemon is
+> `solana/lp-server/` (Solana). This JS daemon serves the parked EVM reference
+> implementation in `ethereum/` and is retained for reference only.
 Headless, 100% event-driven liquidity provider daemon for WrapSynth. Monitors on-chain events (`MintInitiated`, `BurnRequested`, `BurnCommitted`, `CoLPRequested`, `KickStarted`), scans/sends Monero via local `monero-wallet-rpc`, and submits settlement transactions on-chain. **Exposes zero HTTP endpoints and never communicates directly with the website.**
 
 **No trusted third-party oracle** — atomic mint/burn execution never depends on an external price feed or price-push transaction. Risk admission can still read the deployment's own endogenous pool state on-chain.

@@ -1,7 +1,7 @@
 // Protocol Stats - Calculate real-time protocol metrics
 
 import { getPublicClient, getContractEventsChunked, readHub } from './viemClient.js?v=3.74';
-import { CONTRACTS, getActiveChain, getDeployment } from './config.js?v=3.74';
+import { CONTRACTS, getActiveChain, getDeployment } from './config.js?v=3.75';
 import { fetchDisplayPrices } from './prices.js?v=3.74';
 import { formatUnits } from './vendor/viem.js';
 

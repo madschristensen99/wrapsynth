@@ -11,7 +11,7 @@ import {
   getPastEvents,
   onAccountsChanged
 } from './viemClient.js?v=3.74';
-import { CONTRACTS, DECIMALS, ASSET, explorerTxUrl, getActiveChain } from './config.js?v=3.74';
+import { CONTRACTS, DECIMALS, ASSET, explorerTxUrl, getActiveChain } from './config.js?v=3.75';
 import { bootChain, initChainPicker } from './chainPicker.js?v=3.76';
 import { parseAbi, formatUnits } from './vendor/viem.js';
 

@@ -1,5 +1,12 @@
 # wsXMR - Wrapped Monero (multi-chain endogenous CDP)
 
+
+> **⚠️ LEGACY EVM DOCUMENT — not the live track.** The active deployment is the
+> Solana program (`solana/anchor-program`, devnet live, mainnet-beta in progress).
+> The multi-chain EVM strategy was parked because the endogenous oracle's
+> manipulation resistance requires liquidity concentrated in one deep pool on one
+> chain, and EVM's approve-then-act token flow is unacceptable UX. This document
+> is retained as reference for the hardened EVM implementation in `ethereum/`.
 A trust-minimized protocol for wrapping Monero (XMR) using a diamond proxy pattern with LP-backed minting and burning. Target chains: **BNB Chain** (QQQB collateral), **Base** (native USDC collateral), **Robinhood Chain** (SPY collateral), and **Ethereum mainnet** (DAI collateral). Robinhood contract/deployment tooling exists, but it is not currently exposed in the production frontend chain picker or active operations; treat it as activation-pending.
 
 **The protocol uses no trusted third-party oracle.** Atomic execution is price-independent. Collateral risk is gated by the deployment's own wsXMR/collateral V3 pool once enough sustained depth exists, with current active liquidity capping stale historical samples. All new protocol co-LP is full-range canonical liquidity and can bootstrap oracle security. The oracle deliberately applies one circularity haircut to all canonical liquidity instead of pretending provenance or independence is provable on-chain: 2h/6h/24h TWAP windows gate minting and liquidation, while Dutch auctions remain the sole collateral-execution price mechanism. Before endogenous activation, vault/static thresholds provide the fallback floor.

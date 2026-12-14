@@ -1,7 +1,7 @@
 // UI Controller
 // Manages all DOM interactions and updates
 
-import { DECIMALS, ASSET, explorerAddressUrl, getActiveChain, getActiveChainKey } from './config.js?v=3.74';
+import { DECIMALS, ASSET, explorerAddressUrl, getActiveChain, getActiveChainKey } from './config.js?v=3.75';
 import { getIconSVG } from './icons.js?v=3.74';
 import { launchMintCelebration, launchBurnAnimation } from './animations.js?v=3.74';
 

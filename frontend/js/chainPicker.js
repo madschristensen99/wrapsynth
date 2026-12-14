@@ -8,7 +8,7 @@
 // it resolves the active chain and populates CONTRACTS from the chain's
 // deployment manifest.
 
-import { CHAINS, setActiveChain, getActiveChain, getActiveChainKey, loadDeployment, experimentalChainsEnabled } from './config.js?v=3.74';
+import { CHAINS, setActiveChain, getActiveChain, getActiveChainKey, loadDeployment, experimentalChainsEnabled } from './config.js?v=3.75';
 import { switchToActiveChain, getUserAddress } from './viemClient.js?v=3.74';
 
 const STORAGE_KEY = 'wrapsynth-active-chain';

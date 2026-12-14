@@ -1,6 +1,6 @@
 // LP Operator Panel - Vault management for liquidity providers
 
-import { CONTRACTS, ABIS, DECIMALS, getActiveChain } from './config.js?v=3.74';
+import { CONTRACTS, ABIS, DECIMALS, getActiveChain } from './config.js?v=3.75';
 import { readHub, readVaultHealth, writeHub, getUserAddress } from './viemClient.js?v=3.74';
 import { formatUnits, parseUnits } from './vendor/viem.js';
 

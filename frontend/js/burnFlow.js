@@ -12,7 +12,7 @@
  * the LP reveals their secret to finalize. The user combines secrets to sweep XMR.
  */
 
-import { CONTRACTS, ABIS, DECIMALS, SWAP_CONFIG, MONERO_CONFIG, ASSET, getActiveChain } from './config.js?v=3.74';
+import { CONTRACTS, ABIS, DECIMALS, SWAP_CONFIG, MONERO_CONFIG, ASSET, getActiveChain } from './config.js?v=3.75';
 import { readHub, writeHub, writeHubUnsafe, readWsxmr, writeWsxmr, writeWsxmrUnsafe, watchContractEvent, getUserAddress, getPublicClient, getNativeBalance } from './viemClient.js?v=3.74';
 import { getPhantomAgent } from './phantomAgent.js?v=3.74';
 import { derivePerBurnKeySet } from './seedManager.js?v=3.74';

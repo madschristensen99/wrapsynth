@@ -1,5 +1,12 @@
 # Funding Guide — what you need on each chain
 
+
+> **⚠️ LEGACY EVM DOCUMENT — not the live track.** The active deployment is the
+> Solana program (`solana/anchor-program`, devnet live, mainnet-beta in progress).
+> The multi-chain EVM strategy was parked because the endogenous oracle's
+> manipulation resistance requires liquidity concentrated in one deep pool on one
+> chain, and EVM's approve-then-act token flow is unacceptable UX. This document
+> is retained as reference for the hardened EVM implementation in `ethereum/`.
 Each chain runs an **independent** wsXMR deployment backed by a different
 collateral asset. wsXMR is paired against that collateral in the chain's V3
 pool — so "which chain do I use" is really "which collateral backing do I

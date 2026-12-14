@@ -12,7 +12,7 @@
  * their secret, proving they control the Monero deposit address, and wsXMR is minted.
  */
 
-import { CONTRACTS, ABIS, DECIMALS, SWAP_CONFIG, getActiveChain } from './config.js?v=3.74';
+import { CONTRACTS, ABIS, DECIMALS, SWAP_CONFIG, getActiveChain } from './config.js?v=3.75';
 import { readHub, writeHub, watchContractEvent, getUserAddress, getNativeBalance, getPublicClient } from './viemClient.js?v=3.74';
 import { getPhantomAgent } from './phantomAgent.js?v=3.74';
 import { saveActiveSwap, updateSwapState, clearActiveSwap, saveToHistory, getActiveSwapByRequestId } from './storage.js?v=3.74';
@@ -278,7 +278,7 @@ export class MintFlow {
                 await writeHub('reclaimParkedDeposit', [this.requestId]);
                 await writeHub('withdrawReturns', ['0x0000000000000000000000000000000000000000']);
                 try {
-                    const { CONTRACTS } = await import('./config.js?v=3.74');
+                    const { CONTRACTS } = await import('./config.js?v=3.75');
                     await writeHub('withdrawReturns', [CONTRACTS.collateralToken]);
                 } catch (_) { /* no collateral return to claim */ }
                 saveToHistory({ ...savedState, status: 'Cancelled — deposit reclaimed', completedAt: Date.now() });
@@ -1301,7 +1301,7 @@ export class MintFlow {
                         console.log('Parked deposit reclaimed — deposit + slashed key bond returned');
                         await writeHub('withdrawReturns', ['0x0000000000000000000000000000000000000000']);
                         try {
-                            const { CONTRACTS } = await import('./config.js?v=3.74');
+                            const { CONTRACTS } = await import('./config.js?v=3.75');
                             await writeHub('withdrawReturns', [CONTRACTS.collateralToken]);
                             console.log('Slashed collateral key bond claimed via withdrawReturns');
                         } catch (collErr) {
@@ -1333,7 +1333,7 @@ export class MintFlow {
                         console.log('Griefing deposit claimed via withdrawReturns');
                         // Withdraw collateral returns (slashed collateral)
                         try {
-                            const { CONTRACTS } = await import('./config.js?v=3.74');
+                            const { CONTRACTS } = await import('./config.js?v=3.75');
                             await writeHub('withdrawReturns', [CONTRACTS.collateralToken]);
                             console.log('Slashed collateral claimed via withdrawReturns');
                         } catch (collErr) {
@@ -1374,7 +1374,7 @@ export class MintFlow {
                     // Try withdrawing collateral returns anyway in case a slash already landed.
                     if (status === 2) {
                         try {
-                            const { CONTRACTS } = await import('./config.js?v=3.74');
+                            const { CONTRACTS } = await import('./config.js?v=3.75');
                             await writeHub('withdrawReturns', [CONTRACTS.collateralToken]);
                             console.log('Slashed collateral claimed via withdrawReturns');
                         } catch (collErr) {
