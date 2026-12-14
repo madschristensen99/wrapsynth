@@ -279,7 +279,7 @@ async function readSolanaStats(key) {
         debt += BigInt(v.account.normalizedDebt.toString());
     }
     out.collUsd = await fetchCollateralUsd(key, state.chains[key].cfg).catch(() => 0);
-    const collateralUnits = Number(collateralRaw) / 1e6;
+    const collateralUnits = Number(collateralRaw) / 1e9; // WSOL lamports (collateralDecimals 9)
     out.tvlUsd = collateralUnits * out.collUsd;
     out.debtUsd = (Number(debt) / 1e8) * out.xmrUsd;
     return out;
@@ -292,7 +292,7 @@ async function readSolanaPoolPair(key) {
     try {
         const sdk = await import('./solana/sdk.js?v=15');
         const pool = await sdk.program.account.marketPool.fetch(sdk.cfg.marketPool);
-        const collateral = Number(pool.collateralReserve.toString()) / 1e6;
+        const collateral = Number(pool.collateralReserve.toString()) / 1e9; // WSOL lamports
         const wsxmr = Number(pool.wsxmrReserve.toString()) / 1e8;
         const collUsd = state.chains[key]?.onchain?.collUsd || 1;
         if (!(collateral > 0) || !(wsxmr > 0) || !(collUsd > 0)) return null;
