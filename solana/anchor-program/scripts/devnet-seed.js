@@ -66,7 +66,7 @@ const send = L.sendAndConfirm;
 // Pool wsXMR total ~0.415: 0.02 direct seed + 9 × 0.0438 user-requested.
 const RATIO_NUM = BigInt(process.env.SEED_RATIO_NUM || "6500000000"); // lamports per 1 wsXMR
 const DEPOSIT = BigInt(process.env.SEED_DEPOSIT_LAMPORTS || "7600000000"); // seed-vault backing deposit
-const MINT_WS = BigInt(process.env.SEED_MINT_WSXMR_RAW || "55000000"); // default 0.55 wsXMR gross — backing 6.6 SOL at the 12 SOL floor
+const MINT_WS = BigInt(process.env.SEED_MINT_WSXMR_RAW || "55000000"); // default 0.55 wsXMR gross — backing 8.25 SOL at the 15 SOL floor
 const DIRECT_WS = BigInt(process.env.SEED_DIRECT_WSXMR_RAW || "2000000"); // default 0.02 wsXMR direct seed leg (stays under share cap)
 const N_DIST_VAULTS = Number(process.env.SEED_DIST_VAULTS || "9");
 const DIST_POS_WS = BigInt(process.env.SEED_DIST_POS_WSXMR_RAW || "4380000"); // default 0.0438 wsXMR per distribution position (~35M shares < 40M cap)
@@ -284,10 +284,10 @@ async function ensureVaultSeeded(lp, depositAmount, isSeedVault) {
   }
   if (isSeedVault) {
     const vv = await program.account.vault.fetch(vault);
-    if (BigInt(vv.thresholdLamportsPerWsxmr.toString()) < 12_000_000_000n) {
+    if (BigInt(vv.thresholdLamportsPerWsxmr.toString()) < 15_000_000_000n) {
       await rpc(
         "set_threshold",
-        program.methods.setThreshold(new BN("12000000000")).accounts({ lp: lp.publicKey, vault }),
+        program.methods.setThreshold(new BN("15000000000")).accounts({ lp: lp.publicKey, vault }),
         [lp],
         lp
       );

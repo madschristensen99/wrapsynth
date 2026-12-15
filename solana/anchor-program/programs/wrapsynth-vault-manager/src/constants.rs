@@ -27,13 +27,16 @@ pub const RATIO_PRECISION: u64 = 100;
 pub const MINT_LOCK_RATIO: u64 = 110; // key bond / par lock = 110% of par collateral
 pub const BURN_LOCK_MULTIPLIER_BPS: u64 = 13_000; // 1.3× proportional burn lock
 
-/// Conservative static floor under LP threshold quotes: 12 SOL (12_000_000_000
-/// lamports) per 1 wsXMR. Calibrated 2026-12: 30-day high XMR/SOL ratio was
-/// ~7.37, so 1.5x that high is ~11.05 SOL — 12 SOL adds margin. This floor
-/// binds permanently (even with the endogenous oracle active), so it is the
-/// minimum backing per wsXMR for the life of this binary; activation can
+/// Conservative static floor under LP threshold quotes: 15 SOL (15_000_000_000
+/// lamports) per 1 wsXMR. Calibrated 2026-12-15: 30-day high XMR/SOL ratio was
+/// ~7.35, so 1.5x that high is ~11.02 SOL — 15 SOL is ~2.04x the high. Chosen
+/// over 12 SOL using the economic stress evidence (solana/economic-stress):
+/// in the moderate combined SOL -45% / XMR +30% shock, floor 12 left minimum
+/// economic coverage at 0.958 while 15 cleared full coverage at 1.164. This
+/// floor binds permanently (even with the endogenous oracle active), so it is
+/// the minimum backing per wsXMR for the life of this binary; activation can
 /// impose a higher market-priced threshold, never a lower one.
-pub const MIN_THRESHOLD_COLLATERAL: u128 = 12_000_000_000;
+pub const MIN_THRESHOLD_COLLATERAL: u128 = 15_000_000_000;
 
 /// Absolute ceiling for LP-declared thresholds: 1e15 lamports (1,000,000 SOL)
 /// per wsXMR. This is far above any plausible par quote but keeps the u128
@@ -217,6 +220,10 @@ pub const SECURITY_FLAG_PROPOSAL_TTL_SECONDS: i64 = 86_400;
 /// The recall pays no value to the caller; it only returns the vault-owned leg
 /// to the vault escrow so holder exits can continue when the LP is offline.
 pub const PERMISSIONLESS_COLP_RECALL_WINDOW_SECONDS: i64 = 86_400;
+
+pub const WSXMR_TOKEN_NAME: &str = "Wrapsynth Monero";
+pub const WSXMR_TOKEN_SYMBOL: &str = "wsXMR";
+pub const WSXMR_TOKEN_URI: &str = "https://wrapsynth.com/wsxmr-metadata.json";
 
 // PDA seeds
 pub const GLOBAL_STATE_SEED: &[u8] = b"global_state";

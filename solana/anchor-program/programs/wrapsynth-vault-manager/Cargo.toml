@@ -22,7 +22,7 @@ test-lifecycle = []
 
 [dependencies]
 anchor-lang = { version = "=0.31.2", features = ["init-if-needed"] }
-anchor-spl = { version = "=0.31.2", features = ["token_2022"] }
+anchor-spl = { version = "=0.31.2", features = ["token_2022", "token_2022_extensions"] }
 bytemuck = { version = "1.13", features = ["derive"] }
 bincode = "=1.3.3"
 sha2 = { version = "0.10", default-features = false }

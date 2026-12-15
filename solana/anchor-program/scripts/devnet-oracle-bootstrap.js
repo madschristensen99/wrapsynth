@@ -110,8 +110,8 @@ async function ensureVault(lp, collateralToDeposit) {
     }), [lp], lp);
   }
   const v = await program.account.vault.fetch(vault);
-  if (BigInt(v.thresholdLamportsPerWsxmr.toString()) < 12_000_000_000n) {
-    await rpc(`set_bootstrap_threshold`, program.methods.setThreshold(new BN("12000000000")).accounts({
+  if (BigInt(v.thresholdLamportsPerWsxmr.toString()) < 15_000_000_000n) {
+    await rpc(`set_bootstrap_threshold`, program.methods.setThreshold(new BN("15000000000")).accounts({
       lp: lp.publicKey,
       vault,
     }), [lp], lp);

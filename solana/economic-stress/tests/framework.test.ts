@@ -43,7 +43,7 @@ test('configuration rejects incomplete economic starting state', () => {
 test('production profile rejects collateral floor below compiled minimum', () => {
   const cfg = base();
   cfg.protocol.collateralFloorSolPerXmr = 10;
-  assert.throws(() => validateConfig(cfg), /12 SOL/);
+  assert.throws(() => validateConfig(cfg), /15 SOL/);
 });
 
 test('simulation is deterministic for identical seeds', () => {
@@ -56,10 +56,13 @@ test('simulation is deterministic for identical seeds', () => {
 });
 
 test('static beta distinguishes protocol coverage from external economic coverage', () => {
-  const cfg = fast(combinedShockScenario(0.45, 0.3, 3600).apply(base()));
+  // Severe shock calibration: at the 15 SOL floor the moderate SOL -45%/XMR +30%
+  // shock stays fully covered (that is why 15 was chosen over 12); economic
+  // undercoverage must still appear in the severe SOL -75%/XMR +150% shock.
+  const cfg = fast(combinedShockScenario(0.75, 1.5, 3600).apply(base()));
   const r = runSimulation(cfg, { scenarioId: 'combined-test', runId: 'combined-test' });
   assert.equal((r.summary as any).accountingInvariantFailures, 0);
-  assert.ok(Number((r.summary as any).minimumEconomicCoverage) < 1, 'combined shock should create external economic undercoverage');
+  assert.ok(Number((r.summary as any).minimumEconomicCoverage) < 1, 'severe combined shock should create external economic undercoverage');
   assert.ok(Number((r.summary as any).minimumProtocolCoverage) > Number((r.summary as any).minimumEconomicCoverage), 'static protocol terms must not be repriced by external market movement');
 });
 

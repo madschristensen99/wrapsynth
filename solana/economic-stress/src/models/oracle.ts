@@ -101,7 +101,7 @@ export class EndogenousOracle {
     }
     let mintThreshold = (maxPrice * ENDOGENOUS_MINT_RATIO + (RATIO_PRECISION - 1n)) / RATIO_PRECISION;
     let liquidationThreshold = minPrice * ENDOGENOUS_LIQUIDATION_RATIO / RATIO_PRECISION;
-    if (mintThreshold < 12_000_000_000n) mintThreshold = 12_000_000_000n;
+    if (mintThreshold < 15_000_000_000n) mintThreshold = 15_000_000_000n;
     if (liquidationThreshold === 0n) liquidationThreshold = 1n;
     return {
       active: true,

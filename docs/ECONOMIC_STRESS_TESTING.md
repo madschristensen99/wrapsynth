@@ -96,7 +96,7 @@ npm test
 Expected current result: **10/10 automated tests passing**.
 
 The tests include mandatory mathematical fixtures A-G, exact integer CPMM
-arithmetic, rejection of incomplete starting states, rejection of sub-12 SOL
+arithmetic, rejection of incomplete starting states, rejection of sub-15 SOL
 production floors, deterministic replay, static-vs-economic coverage separation,
 bank-run ledger reconciliation and historical CSV validation.
 
@@ -221,7 +221,7 @@ npm run stress:sweep -- --parameter keeper-inventory
 npm run stress:sweep -- --parameter keeper-reaction
 ```
 
-Implemented values follow the requested research grid. Sub-12 SOL floors are
+Implemented values follow the requested research grid. Sub-15 SOL floors are
 run only under the explicitly marked hypothetical profile. USD-denominated debt
 cap inputs are converted to token caps at initialization and are not represented
 as permanent USD caps.

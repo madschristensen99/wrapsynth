@@ -55,14 +55,20 @@ Owner decision record: capped-beta risk envelope accepted; final launch still re
 | Interactive timeouts | mint/burn `86400` seconds | LP downtime must not become a same-day par-slash exploit |
 | Burn minimum | `0.1` wsXMR for beta vaults | raises the cost of occupying all 50 interactive burn slots |
 
-**Static floor decision (R4)**: compile-time floor is 12 SOL/wsXMR
-(MIN_THRESHOLD_COLLATERAL = 12_000_000_000 lamports per 1e8 wsXMR — NOT 630
-USDC; earlier drafts predate the WSOL migration). Rule: floor must be ≥ 1.5 ×
-the 30-day HIGH XMR/SOL ratio at deploy time. At the 7.37 SOL/XMR 30-day high
-noted in constants.rs, 12 SOL covers 1.63× — above the rule but with little
-slack; if the XMR/SOL 30d-high at deploy time exceeds 8, recompile with a
-higher floor. Additionally consider requiring endogenous-active for minting on
-mainnet (small program change — evaluate after rehearsal).
+**Static floor decision (R4) — DECIDED 2026-12-15**: compile-time floor is
+**15 SOL/wsXMR** (MIN_THRESHOLD_COLLATERAL = 15_000_000_000 lamports per 1e8
+wsXMR — NOT 630 USDC; earlier drafts predate the WSOL migration). Rule: floor
+must be ≥ 1.5 × the 30-day HIGH XMR/SOL ratio at deploy time. Measured
+2026-12-15: true 30d-high ratio 7.348 (Kraken OHLC) → rule minimum 11.02;
+12 SOL passed with only ~9% slack while the economic stress suite showed the
+moderate combined SOL -45%/XMR +30% shock pushing minimum economic coverage
+to 0.958 at floor 12 versus 1.164 (fully covered) at floor 15
+(docs/ECONOMIC_STRESS_RESULTS.md §5). The owner chose the conservative 15 SOL
+(~2.04× the 30d high) at a cost of ~3 SOL additional idle capital per wsXMR
+of supply capacity. Recheck the ratio at deploy time: if the 30d-high exceeds
+10, recompile higher and re-freeze. Additionally consider requiring
+endogenous-active for minting on mainnet (small program change — evaluate
+after rehearsal).
 
 ## 2. Beta caps (the actual security model)
 
@@ -114,6 +120,9 @@ defense = arb-imposed hold cost ≈ 5–20× pool depth at 2–10min arb latency
    the browser bundle inputs, writes `frontend/deployment.solana.json`, and
    rebuilds `frontend/js/solana/sdk.js`. The frontend renders mainnet-beta
    banners/labels/explorer links automatically from the manifest cluster.
+   Before any user-facing traffic: verify `https://wrapsynth.com/wsxmr-metadata.json`
+   serves the Token-2022 metadata JSON — the on-chain mint metadata URI points
+   there and wallets/explorers fetch it to render name/symbol/icon.
 5. Create and seed the Raydium CPMM wsXMR/WSOL pool with the dedicated liquidity
    wallet (never the LP vault key or peg-bot key), using the externally
    cross-checked reference price. Write all resulting pool accounts into
@@ -242,7 +251,7 @@ stop-operators-and-notify-users incident:
   as much as an XMR rally; evaluate both assets, not XMR/USD alone;
 - any Solana mainnet instability event affecting liquidation timing.
 
-When the XMR/SOL ratio approaches the 12 SOL/wsXMR par floor, floor-priced
+When the XMR/SOL ratio approaches the 15 SOL/wsXMR par floor, floor-priced
 vaults become underbacked in market terms while staying unkickable. There is
 no automated on-chain response to this regime; the mitigation is the beta debt
 caps bounding total exposure plus public warning so holders can burn/redeem
@@ -270,9 +279,9 @@ and exit before backing erodes further.
 5. Monero bridge operational security is process, not code.
 6. Whole-debt auctions only — large vaults may fail to clear.
 7. M5 economics (mandatory user disclosure): with the oracle disabled, every
-   vault is judged only against its own declared par floor of 12 SOL/wsXMR —
-   roughly 2x a typical XMR market price (1.63x the 30-day high of 7.37 SOL at
-   writing, more whenever XMR trades lower). If XMR/SOL rises toward 12, floor
+   vault is judged only against its own declared par floor of 15 SOL/wsXMR —
+   roughly 2.4x a typical XMR market price (2.04x the 30-day high of 7.35 SOL at
+   writing, more whenever XMR trades lower). If XMR/SOL rises toward 15, floor
    vaults stay unkickable while their backing falls below the debt's market
    value; solvency in that regime rests entirely on off-chain incident response
    and holder exit — the protocol has no pause or kill switch, so nobody can

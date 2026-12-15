@@ -3,7 +3,15 @@ use anchor_lang::solana_program::bpf_loader_upgradeable::{self, UpgradeableLoade
 use anchor_lang::solana_program::program::invoke_signed;
 use anchor_lang::solana_program::system_instruction;
 use anchor_spl::token::{Mint as CollateralMint, Token, TokenAccount as CollateralTokenAccount};
+use anchor_spl::token_2022::spl_token_2022::{
+    extension::ExtensionType, state::Mint as Token2022Mint,
+};
 use anchor_spl::token_2022::{self, InitializeMint2, Token2022};
+use anchor_spl::token_2022_extensions::{
+    metadata_pointer_initialize, token_metadata_initialize,
+    spl_token_metadata_interface::state::TokenMetadata, MetadataPointerInitialize,
+    TokenMetadataInitialize,
+};
 
 use crate::constants::*;
 use crate::errors::WrapSynthError;
@@ -70,7 +78,7 @@ pub fn handler(ctx: Context<Initialize>) -> Result<()> {
         );
     }
 
-    let global = &mut ctx.accounts.global_state.load_init()?;
+    let mut global = ctx.accounts.global_state.load_init()?;
     global.authority = ctx.accounts.authority.key();
     global.wsxmr_mint = ctx.accounts.wsxmr_mint.key();
     global.collateral_mint = ctx.accounts.collateral_mint.key();
@@ -91,14 +99,24 @@ pub fn handler(ctx: Context<Initialize>) -> Result<()> {
     global.vault_allowlist_enabled = 1;
     global.allowlist_disable_after = 0;
     global._reserved = [0u8; 6];
+    drop(global);
 
     // Manual Token-2022 mint allocation/initialization. Anchor 0.30/0.31's
     // InterfaceAccount<Mint> init path double-invokes InitializeMint2 on Token-2022.
+    let token_metadata = TokenMetadata {
+        name: WSXMR_TOKEN_NAME.to_string(),
+        symbol: WSXMR_TOKEN_SYMBOL.to_string(),
+        uri: WSXMR_TOKEN_URI.to_string(),
+        ..Default::default()
+    };
     let mint_bump = ctx.bumps.wsxmr_mint;
     let mint_seeds: &[&[u8]] = &[WSXMR_MINT_SEED, &[mint_bump]];
     let mint_signer = &[mint_seeds];
-    let mint_space: u64 = 82;
-    let mint_rent = Rent::get()?.minimum_balance(mint_space as usize);
+    let mint_space = ExtensionType::try_calculate_account_len::<Token2022Mint>(&[
+        ExtensionType::MetadataPointer,
+    ])? as u64;
+    let mint_rent = Rent::get()?
+        .minimum_balance(mint_space as usize + token_metadata.tlv_size_of()?);
 
     // A griefing transfer of lamports to the mint PDA before initialize must not
     // brick deployment. Fund any missing rent first, then allocate/assign with
@@ -130,6 +148,18 @@ pub fn handler(ctx: Context<Initialize>) -> Result<()> {
     )?;
 
     let global_key = ctx.accounts.global_state.key();
+    metadata_pointer_initialize(
+        CpiContext::new(
+            ctx.accounts.token_program.to_account_info(),
+            MetadataPointerInitialize {
+                token_program_id: ctx.accounts.token_program.to_account_info(),
+                mint: ctx.accounts.wsxmr_mint.to_account_info(),
+            },
+        ),
+        Some(global_key),
+        Some(mint_key),
+    )?;
+
     token_2022::initialize_mint2(
         CpiContext::new(
             ctx.accounts.token_program.to_account_info(),
@@ -140,6 +170,24 @@ pub fn handler(ctx: Context<Initialize>) -> Result<()> {
         8,
         &global_key,
         None,
+    )?;
+
+    let global_signer_seeds: &[&[u8]] = &[GLOBAL_STATE_SEED, &[ctx.bumps.global_state]];
+    token_metadata_initialize(
+        CpiContext::new_with_signer(
+            ctx.accounts.token_program.to_account_info(),
+            TokenMetadataInitialize {
+                program_id: ctx.accounts.token_program.to_account_info(),
+                metadata: ctx.accounts.wsxmr_mint.to_account_info(),
+                update_authority: ctx.accounts.global_state.to_account_info(),
+                mint_authority: ctx.accounts.global_state.to_account_info(),
+                mint: ctx.accounts.wsxmr_mint.to_account_info(),
+            },
+            &[global_signer_seeds],
+        ),
+        WSXMR_TOKEN_NAME.to_string(),
+        WSXMR_TOKEN_SYMBOL.to_string(),
+        WSXMR_TOKEN_URI.to_string(),
     )?;
 
     // Pre-fund the zero-data SOL griefing escrow to rent exemption. Without a

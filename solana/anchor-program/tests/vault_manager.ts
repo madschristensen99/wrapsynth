@@ -27,6 +27,11 @@ import {
   createMint,
   getAccount,
   getAssociatedTokenAddressSync,
+  getExtensionTypes,
+  getMetadataPointerState,
+  getMint,
+  getTokenMetadata,
+  ExtensionType,
   mintTo,
 } from "@solana/spl-token";
 import { assert } from "chai";
@@ -63,7 +68,7 @@ const VAULT_ALLOWLIST_SEED = Buffer.from("vault_allowlist");
 
 const WSXMR_UNIT = 100_000_000n;
 const COLLATERAL_UNIT = 1_000_000_000n;
-const MIN_THRESHOLD = 12_000_000_000n; // 12 SOL per wsXMR (matches production MIN_THRESHOLD_COLLATERAL)
+const MIN_THRESHOLD = 15_000_000_000n; // 15 SOL per wsXMR (matches production MIN_THRESHOLD_COLLATERAL)
 const XMR_TO_WSXMR_DIVISOR = 10_000n;
 const MINT_FEE_BPS = 100n;
 const BURN_REWARD_BPS = 50n;
@@ -500,6 +505,23 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
           rent: SYSVAR_RENT_PUBKEY,
         })
         .rpc();
+
+      const wsxmrMintInfo = await getMint(conn, wsxmrMint, undefined, TOKEN_2022_PROGRAM_ID);
+      assert.equal(wsxmrMintInfo.decimals, 8);
+      assert.equal(wsxmrMintInfo.mintAuthority?.toBase58(), globalState.toBase58());
+      assert.deepEqual(getExtensionTypes(wsxmrMintInfo.tlvData), [
+        ExtensionType.MetadataPointer,
+        ExtensionType.TokenMetadata,
+      ]);
+      const metadataPointer = getMetadataPointerState(wsxmrMintInfo);
+      assert.equal(metadataPointer?.authority?.toBase58(), globalState.toBase58());
+      assert.equal(metadataPointer?.metadataAddress?.toBase58(), wsxmrMint.toBase58());
+      const tokenMetadata = await getTokenMetadata(conn, wsxmrMint, undefined, TOKEN_2022_PROGRAM_ID);
+      assert.equal(tokenMetadata?.name, "Wrapsynth Monero");
+      assert.equal(tokenMetadata?.symbol, "wsXMR");
+      assert.equal(tokenMetadata?.uri, "https://wrapsynth.com/wsxmr-metadata.json");
+      assert.equal(tokenMetadata?.mint.toBase58(), wsxmrMint.toBase58());
+      assert.equal(tokenMetadata?.updateAuthority?.toBase58(), globalState.toBase58());
 
       await rpcWithCu(
         program.methods
@@ -2585,7 +2607,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
     let t1 = (3n * backing * 100_000_000n) / debt0;
     const maxT = 1_000_000_000_000_000n;
     if (t1 > maxT) t1 = maxT;
-    if (t1 < 12_000_000_000n) t1 = 12_000_000_000n * 2n;
+    if (t1 < 15_000_000_000n) t1 = 15_000_000_000n * 2n;
     await rpcWithCu(
       program.methods.setThreshold(new BN(t1.toString())).accounts({ lp: lp.publicKey, vault }),
       [lp]

@@ -150,8 +150,8 @@ export function validateConfig(input: unknown): StressConfig {
 
   if (cfg.market.initialSolUsd <= 0 || cfg.market.initialXmrUsd <= 0) throw new Error('initial prices must be positive');
   if (Math.abs(cfg.market.returnCorrelation) > 1) throw new Error('market.returnCorrelation must be in [-1,1]');
-  if (cfg.protocol.collateralFloorSolPerXmr < 12 && cfg.profile !== 'hypothetical') {
-    throw new Error('production profiles reject collateral floors below the compiled 12 SOL/wsXMR minimum');
+  if (cfg.protocol.collateralFloorSolPerXmr < 15 && cfg.profile !== 'hypothetical') {
+    throw new Error('production profiles reject collateral floors below the compiled 15 SOL/wsXMR minimum');
   }
   if (cfg.liquidityProvider.mintFeeBps > 1000 || cfg.liquidityProvider.burnRewardBps > 1000) throw new Error('fee bps exceed production cap');
   if ((cfg.liquidityProvider.coLpFraction ?? 0) < 0 || (cfg.liquidityProvider.coLpFraction ?? 0) > 1) throw new Error('coLpFraction must be in [0,1]');

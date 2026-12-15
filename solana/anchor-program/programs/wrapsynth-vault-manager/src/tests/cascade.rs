@@ -707,14 +707,14 @@ fn bootstrap_caps_bind_even_when_oracle_active() {
 
 #[test]
 fn mid_handshake_kick_accounting_excludes_bonded_pending_mint() {
-    // M1 regression example from the audit: 1 wsXMR debt, 18.6 SOL idle
-    // collateral, and a 0.5 wsXMR in-flight mint whose 110% bond locks 6.6 SOL
-    // at the 12 SOL static floor. Correct kick accounting excludes BOTH the
-    // pending obligation and the locked bond, leaving exactly 12 SOL backing
-    // against 12 SOL required — the vault is not kickable merely because the
+    // M1 regression example from the audit: 1 wsXMR debt, 23.25 SOL idle
+    // collateral, and a 0.5 wsXMR in-flight mint whose 110% bond locks 8.25 SOL
+    // at the 15 SOL static floor. Correct kick accounting excludes BOTH the
+    // pending obligation and the locked bond, leaving exactly 15 SOL backing
+    // against 15 SOL required — the vault is not kickable merely because the
     // handshake is in flight.
-    let mut vault = make_vault(18_600_000_000, 0, INITIAL_DEBT_INDEX);
-    vault.locked_collateral = 6_600_000_000;
+    let mut vault = make_vault(23_250_000_000, 0, INITIAL_DEBT_INDEX);
+    vault.locked_collateral = 8_250_000_000;
     vault.normalized_debt = WSXMR_DECIMALS;
     vault.pending_debt = WSXMR_DECIMALS / 2;
     let pool = empty_market_pool();
@@ -759,7 +759,7 @@ fn static_mode_kick_boundary_is_eighty_percent_not_mint_capacity() {
     let static_threshold = MIN_THRESHOLD_COLLATERAL
         .saturating_mul(STATIC_LIQUIDATION_BPS as u128)
         / BPS_DENOMINATOR as u128;
-    assert_eq!(static_threshold, 9_600_000_000);
+    assert_eq!(static_threshold, 12_000_000_000); // 80% of the 15 SOL floor
 
     let near_capacity = make_vault((MIN_THRESHOLD_COLLATERAL - 1) as u64, debt, INITIAL_DEBT_INDEX);
     assert!(market_liquidation_coverage_ok(&pool, &near_capacity, debt, static_threshold, false));

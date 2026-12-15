@@ -47,8 +47,8 @@ below document only the fixes verified at review time.
   outside liquidation because its 110% key bond is separately reserved.
 - C2. When co-LP is deployed, ≥40% of required backing stays idle
   (`MIN_IDLE_REDEMPTION_BPS`) so par redemption is always partially serviceable.
-- C3. The static floor `MIN_THRESHOLD_COLLATERAL = 12_000_000_000` WSOL lamports per
-  wsXMR (12 SOL/wsXMR) applies even when the endogenous oracle is inactive.
+- C3. The static floor `MIN_THRESHOLD_COLLATERAL = 15_000_000_000` WSOL lamports per
+  wsXMR (15 SOL/wsXMR) applies even when the endogenous oracle is inactive.
 - C4. Liquidation trigger: `kick_backing < required(actual_debt, liquidation_threshold)`
   where `kick_backing = idle_free + burn_locked_collateral + conservative_coLP_backing`.
   When the endogenous oracle is active, `liquidation_threshold = 1.2 × min_window_price`;
@@ -171,7 +171,7 @@ liquidity, not just per-vault.
 
 ### R4 (MEDIUM, economics) — FIXED in beta hardening — static floor decouples from reality when oracle inactive
 If the market never activates, minting proceeds at LP-declared terms bounded
-only by the 12 SOL/wsXMR floor. If XMR trades above that, vaults
+only by the 15 SOL/wsXMR floor. If XMR trades above that, vaults
 can mint undercollateralized at inception. The LP is the first-loss party, but
 wsXMR holders and co-LP users share the tail risk. Beta hardening now implements
 the spec's bootstrap-cap behavior instead of treating the static floor as the
@@ -243,7 +243,7 @@ bug (the vault benefits), but it weakens keeper incentives exactly when the
 auction is slow — see keeper economics in the main report.
 
 ### R11 (LOW, documented) — LP threshold decreases are unrestricted while debt is open
-`set_threshold` lets a vault LP lower its declared par rate to the 12 SOL floor
+`set_threshold` lets a vault LP lower its declared par rate to the 15 SOL floor
 at any time, including with debt outstanding. Lowering the threshold reduces
 holders' `redeem_par` payout rate and the static-mode kick bar in the same
 transaction. Beta mitigation: vault creation is allowlisted and LPs are

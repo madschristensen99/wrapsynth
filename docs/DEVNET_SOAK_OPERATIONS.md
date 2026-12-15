@@ -29,7 +29,7 @@ This runbook tracks the week-long devnet operational test for the Tier-0-hardene
 
 **Retired deployment (historical reference only):** program `38jbcSgBENeQ9xV2oqVVPYue6wdgpTBprAhJ3oUjpczZ` (6-decimal test-mint collateral, pre-auction-fix binary sha `3a6ed4ca…`) — CLOSED 2026-12-09, rent reclaimed; it can never be invoked again. Old vault/pool state is inaccessible. Do not use any of its addresses.
 
-**Devnet SOL funding note:** the devnet RPC faucet is shut down chain-wide (`requestAirdrop` returns 410 "faucet is closed"); the web faucet (faucet.solana.com, ~5 SOL/day/IP) is the only source. With WSOL collateral every wsXMR minted needs ≥12 SOL of vault backing at the floor, so seeding is capital-hungry — budget drip-by-drip. `scripts/devnet-seed.js` is the minimal first-seed path for a fresh deployment (mint + direct seed + user position); run it before `devnet-oracle-bootstrap.js`.
+**Devnet SOL funding note:** the devnet RPC faucet is shut down chain-wide (`requestAirdrop` returns 410 "faucet is closed"); the web faucet (faucet.solana.com, ~5 SOL/day/IP) is the only source. With WSOL collateral every wsXMR minted needs ≥15 SOL of vault backing at the floor, so seeding is capital-hungry — budget drip-by-drip. `scripts/devnet-seed.js` is the minimal first-seed path for a fresh deployment (mint + direct seed + user position); run it before `devnet-oracle-bootstrap.js`.
 
 ## VPS services
 

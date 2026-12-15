@@ -445,7 +445,7 @@ async function main() {
   await rpc(
     "set_threshold",
     program.methods
-      .setThreshold(new BN("12000000000"))
+      .setThreshold(new BN("15000000000"))
       .accounts({ lp: lp.publicKey, vault }),
     [lp]
   );

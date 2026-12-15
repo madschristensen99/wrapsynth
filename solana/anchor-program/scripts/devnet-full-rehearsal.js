@@ -184,7 +184,7 @@ async function phaseSetup() {
       vaultCollateralEscrow: vaultEscrowOf(vault), collateralTokenProgram: TOKEN_PROGRAM_ID,
       systemProgram: SystemProgram.programId,
     }), [lp]);
-    await rpc("set_threshold", program.methods.setThreshold(new BN("12000000000")).accounts({ lp: lp.publicKey, vault }), [lp]);
+    await rpc("set_threshold", program.methods.setThreshold(new BN("15000000000")).accounts({ lp: lp.publicKey, vault }), [lp]);
     await rpc("set_mint_timeout", program.methods.setMintTimeout(new BN(1800)).accounts({ lp: lp.publicKey, vault }), [lp]).catch(e => console.log("setMintTimeout err (continuing):", e.message.slice(0,120)));
   }
   const v0 = await program.account.vault.fetch(vault);

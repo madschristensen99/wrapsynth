@@ -1,7 +1,7 @@
 // provision-vault.js — idempotent LP vault provisioning (create + threshold + fee
 // metrics + collateral deposit). Safe to re-run; only fills gaps.
 // Usage: node scripts/provision-vault.js [depositSol] [thresholdLamportsPerWsxmr]
-//   defaults: 3 SOL deposit, 12 SOL/wsXMR threshold
+//   defaults: 3 SOL deposit, 15 SOL/wsXMR threshold
 import { SystemProgram, Transaction, ComputeBudgetProgram } from '@solana/web3.js';
 import { TOKEN_PROGRAM_ID, getAccount } from '@solana/spl-token';
 import BN from 'bn.js';
@@ -16,7 +16,7 @@ const vaultCollateralEscrow = c.vaultCollateralEscrow(vaultPda);
 const send = (tx, s) => sendAndConfirm(c.conn, tx, s);
 
 const depositAmt = parseFloat(process.argv[2] || '3');
-const thresholdSol = parseFloat(process.argv[3] || '12');
+const thresholdSol = parseFloat(process.argv[3] || '15');
 const MINT_FEE_BPS = 100;
 const BURN_REWARD_BPS = 50;
 // Beta operational baseline from the mainnet-readiness audit: interactive

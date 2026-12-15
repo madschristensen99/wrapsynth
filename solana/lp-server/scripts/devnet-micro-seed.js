@@ -37,7 +37,7 @@ const randomU64 = () => {
   return x === 0n ? 1n : x;
 };
 const WSXMR_UNIT = 100_000_000n;
-const ratioLamportsPerWsxmr = BigInt(process.env.MICRO_SEED_RATIO_LAMPORTS || '12000000000');
+const ratioLamportsPerWsxmr = BigInt(process.env.MICRO_SEED_RATIO_LAMPORTS || '15000000000');
 const requestedWs = BigInt(process.env.MICRO_SEED_USER_WSXMR_RAW || '2000000'); // 0.02 wsXMR
 const evidence = { startedAt: new Date().toISOString(), transactions: {} };
 

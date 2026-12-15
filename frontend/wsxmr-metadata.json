@@ -1,0 +1,16 @@
+{
+  "name": "Wrapsynth Monero",
+  "symbol": "wsXMR",
+  "description": "wsXMR is the Solana Token-2022 asset issued by the Wrapsynth vault protocol.",
+  "image": "https://wrapsynth.com/wrapsynth-symbol.png",
+  "external_url": "https://wrapsynth.com",
+  "properties": {
+    "category": "image",
+    "files": [
+      {
+        "uri": "https://wrapsynth.com/wrapsynth-symbol.png",
+        "type": "image/png"
+      }
+    ]
+  }
+}

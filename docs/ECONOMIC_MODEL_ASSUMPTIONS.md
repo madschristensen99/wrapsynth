@@ -51,7 +51,7 @@ explicitly marked `hypothetical`:
 
 Configurations are illustrative research inputs, not operator-approved mainnet
 settings. Hypothetical floors/caps are marked `hypothetical` and production
-profiles reject floors below the compiled 12 SOL/wsXMR minimum.
+profiles reject floors below the compiled 15 SOL/wsXMR minimum.
 
 ## 3. Exact or high-confidence model components
 

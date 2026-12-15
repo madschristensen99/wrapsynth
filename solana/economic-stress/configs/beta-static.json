@@ -13,7 +13,7 @@
   },
   "protocol": {
     "oracleEnabled": false,
-    "collateralFloorSolPerXmr": 12,
+    "collateralFloorSolPerXmr": 15,
     "globalDebtCapWsXmr": "5",
     "vaultDebtCapWsXmr": "1",
     "twapWindowsSeconds": [7200, 21600, 86400],
