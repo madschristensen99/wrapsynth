@@ -1,0 +1,91 @@
+{
+  "profile": "beta-static",
+  "seed": 42,
+  "durationDays": 30,
+  "priceObservationSeconds": 900,
+  "market": {
+    "initialSolUsd": 100,
+    "initialXmrUsd": 600,
+    "solAnnualizedVolatility": 1.4,
+    "xmrAnnualizedVolatility": 1.2,
+    "returnCorrelation": 0.3,
+    "shocks": [],
+    "heavyTailed": true,
+    "jumpIntensityPerYear": 6,
+    "jumpStddev": 0.12,
+    "volatilityClustering": true,
+    "correlationRegimeStddev": 0.2
+  },
+  "protocol": {
+    "oracleEnabled": false,
+    "collateralFloorSolPerXmr": 12,
+    "globalDebtCapWsXmr": "5",
+    "vaultDebtCapWsXmr": "1",
+    "twapWindowsSeconds": [
+      7200,
+      21600,
+      86400
+    ],
+    "minLiquidityShares": "1000000",
+    "minDepthValueSol": "1"
+  },
+  "liquidityProvider": {
+    "count": 1,
+    "initialDebtWsXmr": "1",
+    "initialIdleCollateralSol": "12",
+    "initialXmrInventory": "1",
+    "mintFeeBps": 100,
+    "burnRewardBps": 50,
+    "availability": "cooperative",
+    "reactionSeconds": 900,
+    "operatingCostUsdPerDay": 10,
+    "capitalOpportunityCostAnnual": 0.08,
+    "maxCollateralTopUpSol": "2",
+    "coLpFraction": 0.5
+  },
+  "keeper": {
+    "enabled": true,
+    "reactionSeconds": 15,
+    "initialWsol": "2",
+    "initialWsXmr": "0.1",
+    "automaticReplenishment": false,
+    "maxTradeFractionOfPool": 0.1,
+    "minProfitBps": 20,
+    "replenishmentDelaySeconds": 3600
+  },
+  "internalLiquidity": {
+    "wsxmr": "0.25",
+    "collateralSol": "1.5",
+    "userSource": "users"
+  },
+  "externalLiquidity": {
+    "enabled": true,
+    "wsol": "0.9",
+    "wsxmr": "0.15"
+  },
+  "users": {
+    "holderCount": 100,
+    "initialWsXmr": "0.5",
+    "initialWsol": "8",
+    "initialXmr": "5",
+    "dailyMintVolumeWsXmr": "0.03",
+    "dailyBurnVolumeWsXmr": "0.02",
+    "dailyTradeVolumeWsXmr": "0.03",
+    "confidenceSensitive": true
+  },
+  "liquidator": {
+    "initialWsol": "4",
+    "initialWsXmr": "0",
+    "minProfitBps": 100,
+    "reactionSeconds": 60,
+    "maxVaultDebtWsXmr": "1"
+  },
+  "risk": {
+    "maximumAcceptedLossUsd": 250,
+    "maximumAcceptedDepegBps": 300,
+    "maximumDepegDurationMinutes": 15
+  },
+  "metadata": {
+    "classification": "Monte Carlo research profile; conditional on model assumptions"
+  }
+}

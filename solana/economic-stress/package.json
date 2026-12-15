@@ -1,0 +1,30 @@
+{
+  "name": "wrapsynth-economic-stress",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Deterministic economic stress-testing framework for the WrapSynth Solana protocol",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build --silent && node --test dist/tests/*.test.js",
+    "stress:baseline": "npm run build --silent && node dist/src/cli.js baseline",
+    "stress:all": "npm run build --silent && node dist/src/cli.js all",
+    "stress:beta": "npm run build --silent && node dist/src/cli.js suite --profile beta-static",
+    "stress:oracle": "npm run build --silent && node dist/src/cli.js suite --profile oracle-active",
+    "stress:monte-carlo": "npm run build --silent && node dist/src/cli.js monte-carlo",
+    "stress:compare-profiles": "npm run build --silent && node dist/src/cli.js compare-profiles",
+    "stress:scenario": "npm run build --silent && node dist/src/cli.js scenario",
+    "stress:sweep": "npm run build --silent && node dist/src/cli.js sweep",
+    "stress:historical": "npm run build --silent && node dist/src/cli.js historical",
+    "stress:replay": "npm run build --silent && node dist/src/cli.js replay",
+    "stress:localnet": "npm run build --silent && node dist/src/cli.js localnet",
+    "stress:devnet:snapshot": "npm run build --silent && node dist/src/cli.js devnet-snapshot",
+    "stress:devnet:preflight": "npm run build --silent && node dist/src/cli.js devnet-preflight",
+    "stress:devnet:observe": "npm run build --silent && node dist/src/cli.js devnet-observe",
+    "stress:report": "npm run build --silent && node dist/src/cli.js report"
+  },
+  "devDependencies": {
+    "@types/node": "22.10.2",
+    "typescript": "5.9.3"
+  }
+}
