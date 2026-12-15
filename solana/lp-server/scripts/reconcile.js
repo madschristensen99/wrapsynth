@@ -235,8 +235,11 @@ if (pendingRows && globalState) {
 }
 
 // ── In-flight settlement obligations ─────────────────────────────────────
-const TERMINAL_MINT = new Set(['finalized', 'cancelled', 'expired', 'refunded']);
-const TERMINAL_BURN = new Set(['settled', 'cancelled', 'expired', 'claimed', 'slashed']);
+// MintStatus: invalid/pending/keyProvided/ready/secretRevealed/completed/cancelled/keyCancelled/expiredReady
+// (expiredReady is NON-terminal: a ready mint whose timeout lapsed, still resolving)
+const TERMINAL_MINT = new Set(['completed', 'cancelled', 'keyCancelled']);
+// BurnStatus: invalid/requested/proposed/committed/completed/slashed/cancelled
+const TERMINAL_BURN = new Set(['completed', 'slashed', 'cancelled']);
 const openMints = (mintRows || []).filter((r) => !TERMINAL_MINT.has(statusName(r.account.status)));
 const openBurns = (burnRows || []).filter((r) => !TERMINAL_BURN.has(statusName(r.account.status)));
 const now = Math.floor(Date.now() / 1000);
