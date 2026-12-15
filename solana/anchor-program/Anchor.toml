@@ -6,10 +6,13 @@ resolution = true
 skip-lint = false
 
 [programs.devnet]
-wrapsynth_vault_manager = "5UmY1AfkRhtZ7KtdpjuAfvHkc5sjkjCuhadaWFhi6FPN"
+wrapsynth_vault_manager = "monerozbuBBb9c5dQMQUmtSMBGzPuFPgErGwwVA5vNc"
 
 [programs.localnet]
-wrapsynth_vault_manager = "5UmY1AfkRhtZ7KtdpjuAfvHkc5sjkjCuhadaWFhi6FPN"
+wrapsynth_vault_manager = "monerozbuBBb9c5dQMQUmtSMBGzPuFPgErGwwVA5vNc"
+
+[programs.mainnet]
+wrapsynth_vault_manager = "monerozbuBBb9c5dQMQUmtSMBGzPuFPgErGwwVA5vNc"
 
 [registry]
 url = "https://api.apr.dev"

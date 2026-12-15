@@ -21,7 +21,7 @@ anchor build
 ```
 
 ## General JS validation
-Run `node --check` on modified JavaScript files. `solana/lp-server` has no dedicated test script.
+Run `node --check` on modified JavaScript files. `solana/lp-server` has no dedicated test script. Frontend security regression checks: `cd frontend && node test-serve-security.mjs && node test-secret-store.mjs`.
 
 ## LP devnet processes
 The local devnet LP wrappers are `/tmp/start-lp.sh` (main) and `/tmp/start-lp2.sh` (smoke). Logs are `solana/lp-server/lp-server.log` and `solana/lp-server/lp-server-smoke.log`. Before starting them, check `pgrep -fa "node server.js"`; duplicate daemons for the same vault can race or double-submit crank transactions. Do not delete or overwrite `lp-secrets*.json`; those files are the crash-recovery ledger and contain secret key material.
@@ -230,3 +230,9 @@ The current devnet/deploy keypair `target/deploy/wrapsynth_vault_manager-keypair
 - The suite requires a fresh ledger: rerunning mocha against a validator that already served a run fails initialize with "already in use". When restarting, verify the old process is actually dead and port 8899 is free before starting the new one (pkill + poll loop, not pkill + fixed sleep).
 - "fetch failed" cascades mid-suite mean the validator stopped serving — check `getSlot` progression before believing assertion-less failure batches.
 - economic-stress dist/ is tsc build output and gitignored; after editing src/tests mirror files, npm test rebuilds via its own pipeline.
+
+## Mainnet freeze 2026-12-15 (solana-mainnet-freeze-2026-12-15)
+- Frozen mainnet program id: `monerozbuBBb9c5dQMQUmtSMBGzPuFPgErGwwVA5vNc` (vanity grind; keypair in ~/mainnet-keypair-grind/ AND target/deploy/ — both gitignored, never commit; offline backup still pending).
+- Frozen production artifact sha256: `46513c5b3d0bded5695e0ff45b736f1cb3120e01aa4734b6b59ebcece7a5b5cc` — reproduced byte-exact across two independent cargo-build-sbf --arch v3 builds at freeze time. Binary contents: floor-15 static collateral + Token-2022 mint metadata + all round-1..4 audit remediations.
+- declare_id!/Anchor.toml/IDL/types all carry the vanity id. The LIVE devnet program is still the old 5UmY deployment (floor-12, pre-metadata) — an obsolete plumbing fixture. The gate-0 soak must deploy the frozen bytes to devnet under the vanity id; only then does devnet evidence count. Frontend/solana deployment configs still point at 5UmY deliberately — do NOT sync them to the vanity id until the frozen-bytes devnet deployment exists.
+- Lifecycle evidence: 19/19 on the pre-freeze binary (identical logic; only declare_id/Anchor.toml changed at freeze). Any program-source change from here invalidates the freeze — re-tag and re-record.
