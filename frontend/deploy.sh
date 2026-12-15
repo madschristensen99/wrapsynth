@@ -72,7 +72,7 @@ excluded = {
     '.ftp-creds', 'deploy.sh', 'SHA256SUMS', 'deployment.json',
     'deployment.gnosis.json', 'deployment.hyperevm-legacy.json',
     'package.json', 'package-lock.json', 'serve.mjs', 'serve.py',
-    'test-manifest-lint.mjs', 'test-serve-security.mjs',
+    'test-manifest-lint.mjs', 'test-serve-security.mjs', 'test-secret-store.mjs',
 }
 rows = []
 for path in sorted(p for p in root.rglob('*') if p.is_file()):

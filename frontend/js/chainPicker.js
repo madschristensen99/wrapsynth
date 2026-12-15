@@ -10,6 +10,8 @@
 
 import { CHAINS, setActiveChain, getActiveChain, getActiveChainKey, loadDeployment, experimentalChainsEnabled } from './config.js?v=3.94';
 
+const escapeHtml = (value) => String(value ?? '').replace(/[&<>'"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[c]));
+
 const STORAGE_KEY = 'wrapsynth-active-chain';
 
 /** Keys of chains that have a deployment manifest served. */
@@ -55,11 +57,33 @@ export async function bootChain() {
 /** Chain logo + collateral-token logo as overlapping round badges. */
 function iconPair(c, size = 20) {
     const badge = (src, letter, off) => src
-        ? `<img src="${src}" alt="" style="width:${size}px;height:${size}px;border-radius:50%;object-fit:cover;${off}background:#222" onerror="this.outerHTML='<span style=&quot;display:inline-flex;width:${size}px;height:${size}px;border-radius:50%;background:#444;color:#fff;align-items:center;justify-content:center;font-size:${size * .55}px;font-weight:700;${off}&quot;>${letter}</span>'">`
-        : `<span style="display:inline-flex;width:${size}px;height:${size}px;border-radius:50%;background:#444;color:#fff;align-items:center;justify-content:center;font-size:${size * .55}px;font-weight:700;${off}">${letter}</span>`;
+        ? `<img src="${escapeHtml(src)}" alt="" style="width:${size}px;height:${size}px;border-radius:50%;object-fit:cover;${off}background:#222" data-icon-size="${size}" data-fallback-letter="${escapeHtml(letter)}">`
+        : `<span style="display:inline-flex;width:${size}px;height:${size}px;border-radius:50%;background:#444;color:#fff;align-items:center;justify-content:center;font-size:${size * .55}px;font-weight:700;${off}">${escapeHtml(letter)}</span>`;
     const collateralBadge = c.collateral.icon ? badge(c.collateral.icon, c.collateral.symbol[0], '') : '';
     const chainOffset = collateralBadge ? 'margin-left:-8px;border:2px solid var(--card,#14181f);' : '';
     return `<span style="display:inline-flex;align-items:center;flex:none">${collateralBadge}${badge(c.chainIcon, c.name[0], chainOffset)}</span>`;
+}
+
+/** Replace broken badge images without inline onerror handlers (CSP-safe). */
+export function wireIconFallbacks(root) {
+    root?.querySelectorAll?.('img[data-fallback-letter]').forEach((img) => {
+        if (img.dataset.fallbackWired) return;
+        img.dataset.fallbackWired = '1';
+        img.addEventListener('error', () => {
+            const size = Number(img.dataset.iconSize || 20);
+            const span = document.createElement('span');
+            span.style.cssText = img.getAttribute('style') || '';
+            span.style.display = 'inline-flex';
+            span.style.alignItems = 'center';
+            span.style.justifyContent = 'center';
+            span.style.background = '#444';
+            span.style.color = '#fff';
+            span.style.fontWeight = '700';
+            span.style.fontSize = `${size * .55}px`;
+            span.textContent = img.dataset.fallbackLetter || '?';
+            img.replaceWith(span);
+        }, { once: true });
+    });
 }
 
 /**
@@ -81,6 +105,7 @@ export async function initChainPicker(selectEl) {
         wrap.innerHTML = active
             ? `${iconPair(active, 18)}<span>${active.name}</span>`
             : 'Solana';
+        wireIconFallbacks(wrap);
         selectEl.replaceWith(wrap);
         return;
     }

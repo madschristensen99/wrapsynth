@@ -12,6 +12,9 @@
 // are cached in sessionStorage and refreshed every REFRESH_MS.
 
 import { CHAINS, loadDeployment, experimentalChainsEnabled } from './config.js?v=3.94';
+import { wireIconFallbacks } from './chainPicker.js?v=3.95';
+
+const escapeHtml = (value) => String(value ?? '').replace(/[&<>'"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[c]));
 
 const REFRESH_MS = 60_000;
 const DEX_CACHE_MS = 60_000;
@@ -336,8 +339,8 @@ function poolUrl(cfg, pool) {
 // (same visual idiom as the app's chain picker).
 function iconPair(c, size = 22) {
     const badge = (src, letter, off) => src
-        ? `<img src="${src}" alt="" style="width:${size}px;height:${size}px;border-radius:50%;object-fit:cover;${off}background:#222" onerror="this.outerHTML='<span style=&quot;display:inline-flex;width:${size}px;height:${size}px;border-radius:50%;background:#444;color:#fff;align-items:center;justify-content:center;font-size:${size * .55}px;font-weight:700;${off}&quot;>${letter}</span>'">`
-        : `<span style="display:inline-flex;width:${size}px;height:${size}px;border-radius:50%;background:#444;color:#fff;align-items:center;justify-content:center;font-size:${size * .55}px;font-weight:700;${off}flex:none">${letter}</span>`;
+        ? `<img src="${escapeHtml(src)}" alt="" style="width:${size}px;height:${size}px;border-radius:50%;object-fit:cover;${off}background:#222" data-icon-size="${size}" data-fallback-letter="${escapeHtml(letter)}">`
+        : `<span style="display:inline-flex;width:${size}px;height:${size}px;border-radius:50%;background:#444;color:#fff;align-items:center;justify-content:center;font-size:${size * .55}px;font-weight:700;${off}flex:none">${escapeHtml(letter)}</span>`;
     const collateralBadge = c.collateral.icon ? badge(c.collateral.icon, c.collateral.symbol[0], '') : '';
     const chainOffset = collateralBadge ? 'margin-left:-7px;border:2px solid #161621;' : '';
     return `<span style="display:inline-flex;align-items:center;flex:none">${collateralBadge}${badge(c.chainIcon, c.name[0], chainOffset)}</span>`;
@@ -374,13 +377,13 @@ function renderChainCard(key) {
         ${pool ? `<a href="${poolUrl(cfg, pool)}" target="_blank" rel="noopener">${cfg.evm === false ? 'Pool' : 'Trade'} ↗</a>` : ''}
         <a href="${explorerAddressUrl(cfg, 'address', hub)}" target="_blank" rel="noopener">Hub ↗</a>
         <a href="${explorerAddressUrl(cfg, 'token', wsXMR)}" target="_blank" rel="noopener">wsXMR ↗</a>
-        <a href="#" onclick="copyHubAddr('${hub}',this);return false">Copy</a>
+        <a href="#" data-copy-hub="${escapeHtml(hub)}">Copy</a>
         <a href="app.html?chain=${key}${cfg.experimental ? '&experimental=1' : ''}">Mint →</a>
       </div>
     </div>`;
 }
 
-window.copyHubAddr = function (addr, btn) {
+function copyHubAddr(addr, btn) {
     navigator.clipboard.writeText(addr).then(() => {
         const old = btn.textContent;
         btn.textContent = 'Copied ✓'; btn.style.color = 'var(--teal)';
@@ -471,7 +474,16 @@ async function main() {
     if (chainsEl) chainsEl.textContent = String(keys.length);
 
     // Skeletons first so layout doesn't jump
-    if (live) live.innerHTML = keys.map(renderChainCard).join('') + renderSoonCard();
+    if (live) {
+        live.innerHTML = keys.map(renderChainCard).join('') + renderSoonCard();
+        wireIconFallbacks(live);
+        live.querySelectorAll('[data-copy-hub]').forEach((link) => {
+            link.addEventListener('click', (event) => {
+                event.preventDefault();
+                copyHubAddr(link.dataset.copyHub || '', link);
+            });
+        });
+    }
 
     // XMR spot: CoinGecko — display only (protocol risk uses endogenous pool pricing)
     try {

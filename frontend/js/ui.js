@@ -269,9 +269,9 @@ export function showResumeBanner(swaps, onResume, onResolve) {
 
         row.innerHTML = `
             <span>
-                <strong>${typeLabel}</strong> <span class="swap-amount">${amount}</span>
-                <span class="swap-state">(${stateLabel})</span>
-                ${vaultShort ? `<span class="swap-vault"> ${vaultShort}</span>` : ''}${reqShort}
+                <strong>${escapeHtml(typeLabel)}</strong> <span class="swap-amount">${escapeHtml(amount)}</span>
+                <span class="swap-state">(${escapeHtml(stateLabel)})</span>
+                ${vaultShort ? `<span class="swap-vault"> ${escapeHtml(vaultShort)}</span>` : ''}${escapeHtml(reqShort)}
             </span>
         `;
 
@@ -332,7 +332,22 @@ export function showResumeBanner(swaps, onResume, onResolve) {
             const depositRow = document.createElement('div');
             depositRow.className = 'resume-swap-deposit';
             depositRow.style.cssText = 'font-size:0.8rem;color:var(--text-muted);margin-top:4px;margin-left:8px;word-break:break-all;';
-            depositRow.innerHTML = `Send XMR to: <span style="font-family:monospace;color:var(--text);">${addrShort}</span> <button class="btn-small" style="padding:2px 6px;font-size:0.7rem;margin-left:4px;" onclick="navigator.clipboard.writeText('${swap.depositAddress}');this.textContent='Copied!';setTimeout(()=>this.textContent='Copy',2000)">Copy</button>`;
+            depositRow.textContent = 'Send XMR to: ';
+            const addrSpan = document.createElement('span');
+            addrSpan.style.cssText = 'font-family:monospace;color:var(--text);';
+            addrSpan.textContent = addrShort;
+            const copyBtn = document.createElement('button');
+            copyBtn.className = 'btn-small';
+            copyBtn.style.cssText = 'padding:2px 6px;font-size:0.7rem;margin-left:4px;';
+            copyBtn.textContent = 'Copy';
+            copyBtn.addEventListener('click', () => {
+                navigator.clipboard.writeText(swap.depositAddress).then(() => {
+                    copyBtn.textContent = 'Copied!';
+                    setTimeout(() => { copyBtn.textContent = 'Copy'; }, 2000);
+                }).catch(() => {});
+            });
+            depositRow.appendChild(addrSpan);
+            depositRow.appendChild(copyBtn);
             container.appendChild(depositRow);
         }
 
@@ -586,7 +601,7 @@ export function renderVaultPicker(prefix, vaults) {
 
     // Populate hidden select for .value compatibility
     hiddenSelect.innerHTML = vaults.map(v =>
-        `<option value="${v.address}">${v.name || formatAddress(v.address)}</option>`
+        `<option value="${escapeHtml(v.address)}">${escapeHtml(v.name || formatAddress(v.address))}</option>`
     ).join('');
 
     if (vaults.length === 0) {
@@ -610,7 +625,7 @@ export function renderVaultPicker(prefix, vaults) {
         const crTitle = s.marketCr !== null
             ? 'Market CR — collateral value ÷ debt value at display prices'
             : 'Threshold coverage — collateral vs the LP declared quote (not a market price)';
-        return `<div class="vp-option${i === 0 ? ' selected' : ''}" data-address="${v.address}">
+        return `<div class="vp-option${i === 0 ? ' selected' : ''}" data-address="${escapeHtml(v.address)}">
             <span class="vp-o-dot" style="background:${capNearZero ? '#facc15' : s.dotColor};box-shadow:0 0 6px ${capNearZero ? '#facc1560' : s.dotColor + '60'}"></span>
             <span class="vp-o-addr">${shortAddr}${lockIcon}</span>
             <span class="vp-o-cr" style="color:${s.healthColor}" title="${crTitle}">${crVal > 9999 ? '>9k' : crVal + '%'} ${crTag}</span>
@@ -722,7 +737,7 @@ export function setVaultPickerDisabled(prefix, disabled) {
  */
 export function populateVaults(vaults) {
     const mintOptions = vaults.map(v => 
-        `<option value="${v.address}">${v.name || formatAddress(v.address)}</option>`
+        `<option value="${escapeHtml(v.address)}">${escapeHtml(v.name || formatAddress(v.address))}</option>`
     ).join('');
     
     const burnOptions = mintOptions;
@@ -792,7 +807,7 @@ export function populateVaults(vaults) {
                 const marketCrColor = marketCr === null ? 'var(--muted)' : (marketCr >= 150 ? 'var(--teal)' : marketCr >= 120 ? 'var(--amber)' : 'var(--red)');
                 const marketCrDisplay = marketCr === null ? '—' : (marketCr > 9999 ? '>9,999%' : `${marketCr}%`);
 
-                return `<div class="vc" onclick="window.location.href='lp-vault.html?chain=${getActiveChainKey()}&address=${v.address}'">
+                return `<div class="vc" data-vault-link="${escapeHtml(v.address)}">
                     <div class="vid">${shortAddr}</div>
                     <div class="ring" style="display:flex;justify-content:center;margin:8px 0">
                       ${pieChart}
@@ -817,6 +832,12 @@ export function populateVaults(vaults) {
                   </div>`;
             }).join('');
             vaultsList.innerHTML = vaultsHtml;
+            vaultsList.querySelectorAll('[data-vault-link]').forEach((card) => {
+                card.addEventListener('click', () => {
+                    const address = card.dataset.vaultLink || '';
+                    window.location.href = `lp-vault.html?chain=${encodeURIComponent(getActiveChainKey())}&address=${encodeURIComponent(address)}`;
+                });
+            });
         }
     }
 }
@@ -1505,7 +1526,7 @@ export function showCoLPTab() {
 }
 
 export function showSuccess(title, message) {
-    showModal(title, `<p style="color: var(--success-color);">${message}</p>`);
+    showModal(title, `<p style="color: var(--success-color);">${escapeHtml(message)}</p>`);
 }
 
 /**
@@ -1524,7 +1545,7 @@ export function showMintComplete(amount, panelId = 'mint-panel') {
     banner.innerHTML = `
         <div class="mint-complete-inner">
             <h3>Mint Complete</h3>
-            <p>Successfully minted ${amount} wsXMR!</p>
+            <p>Successfully minted ${escapeHtml(amount)} wsXMR!</p>
         </div>
         <span class="mint-complete-timer">0s ago</span>
     `;
@@ -1562,7 +1583,7 @@ export function showBurnComplete(amount, panelId = 'burn-panel') {
     banner.innerHTML = `
         <div class="burn-complete-inner">
             <h3>Burn Complete</h3>
-            <p>Successfully burned ${amount} wsXMR!</p>
+            <p>Successfully burned ${escapeHtml(amount)} wsXMR!</p>
         </div>
         <span class="burn-complete-timer">0s ago</span>
     `;
@@ -1660,7 +1681,7 @@ export function showBurnScanProgress(message, foundAmount = null) {
         loading.classList.remove('hidden');
         loading.innerHTML = `
             <svg class="spin" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="color:var(--accent-orange);"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>
-            <span>${message}</span>
+            <span>${escapeHtml(message)}</span>
         `;
     }
     // Keep manual buttons visible so user can confirm manually while scan runs
@@ -1830,8 +1851,8 @@ export function showMintSweepError(errorMsg, onBack) {
     el.innerHTML = `
         <div class="burn-sweep-error-inner">
             <h3>Recovery Failed</h3>
-            <p class="burn-sweep-error-friendly">${friendly}</p>
-            <details class="burn-sweep-error-details"><summary>Technical details</summary><p>${errorMsg}</p></details>
+            <p class="burn-sweep-error-friendly">${escapeHtml(friendly)}</p>
+            <details class="burn-sweep-error-details"><summary>Technical details</summary><p>${escapeHtml(errorMsg)}</p></details>
         </div>
         <div class="burn-sweep-error-actions">
             <button class="cta" id="mint-sweep-back">Back</button>
@@ -1884,21 +1905,21 @@ export function showBurnKeysFallback(keys, restoreHeight = 0, sharedAddress = ''
                 <div class="burn-key-row">
                     <label>Primary Address (shared)</label>
                     <div class="burn-key-copy">
-                        <input type="text" id="fallback-primary-address" value="${sharedAddress}" readonly>
+                        <input type="text" id="fallback-primary-address" value="${escapeHtml(sharedAddress)}" readonly>
                         <button class="btn-copy-sm" id="fallback-copy-address">Copy</button>
                     </div>
                 </div>
                 <div class="burn-key-row">
                     <label>Private Spend Key</label>
                     <div class="burn-key-copy">
-                        <input type="password" id="fallback-spend-key" value="${keys.spendKey}" readonly>
+                        <input type="password" id="fallback-spend-key" value="${escapeHtml(keys.spendKey)}" readonly>
                         <button class="btn-copy-sm" id="fallback-copy-spend">Copy</button>
                     </div>
                 </div>
                 <div class="burn-key-row">
                     <label>Private View Key</label>
                     <div class="burn-key-copy">
-                        <input type="password" id="fallback-view-key" value="${keys.viewKey}" readonly>
+                        <input type="password" id="fallback-view-key" value="${escapeHtml(keys.viewKey)}" readonly>
                         <button class="btn-copy-sm" id="fallback-copy-view">Copy</button>
                     </div>
                 </div>
@@ -1962,13 +1983,13 @@ export function showBurnKeysFallback(keys, restoreHeight = 0, sharedAddress = ''
  * Show error modal
  */
 export function showError(title, message) {
-    showModal(title, `<p style="color: var(--error-color);">${message}</p>`, true);
+    showModal(title, `<p style="color: var(--error-color);">${escapeHtml(message)}</p>`, true);
 }
 
 /**
  * Show slide-in notification
  * @param {string} title - Notification title
- * @param {string} message - Notification message (can include HTML)
+ * @param {string} message - Notification message (rendered as text)
  * @param {string} type - Notification type: 'info', 'success', 'error', 'warning'
  * @param {number} duration - Auto-dismiss duration in ms (0 = no auto-dismiss)
  */
@@ -1984,11 +2005,13 @@ export function showNotification(title, message, type = 'info', duration = 5000)
     
     notification.innerHTML = `
         <div class="notification-header">
-            <div class="notification-title">${title}</div>
+            <div class="notification-title"></div>
             <button class="notification-close" aria-label="Close">&times;</button>
         </div>
-        <div class="notification-body">${message}</div>
+        <div class="notification-body"></div>
     `;
+    notification.querySelector('.notification-title').textContent = String(title ?? '');
+    notification.querySelector('.notification-body').textContent = String(message ?? '');
     
     container.appendChild(notification);
     
@@ -2238,7 +2261,7 @@ export function showPreviousMintBanner(swap, onClick) {
     elements.previousMintBanner.innerHTML = `
         <span style="cursor: pointer; display: flex; align-items: center; gap: 0.5rem;" class="previous-mint-link">
             <span style="color: var(--primary);">&#8592;</span>
-            <span>Back to <strong>Mint ${shortId}</strong> ${amount ? `(${amount})` : ''} &mdash; ${stateLabel}</span>
+            <span>Back to <strong>Mint ${escapeHtml(shortId)}</strong> ${amount ? `(${escapeHtml(amount)})` : ''} &mdash; ${escapeHtml(stateLabel)}</span>
         </span>
     `;
     const link = elements.previousMintBanner.querySelector('.previous-mint-link');

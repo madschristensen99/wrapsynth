@@ -166,6 +166,11 @@ export function validateDeploymentManifest(key, manifest) {
         if (!_isNonzeroAddress(manifest.facets?.[facet])) return `missing/invalid facets.${facet}`;
     }
     if (!_isNonzeroAddress(manifest.collateralAddress)) return 'missing/invalid collateralAddress';
+    // Parked EVM beta deployments with an unlocked deployer are admin-upgradable
+    // total-loss centralization points. Never serve them as ordinary user chains.
+    if (manifest.adminControl?.deployerOperationsLocked === false) {
+        return 'deployer operations are not locked; refusing unsafe legacy admin-upgradable deployment';
+    }
     if (manifest.collateralAddress.toLowerCase() !== cfg.collateral.address.toLowerCase()) {
         return `manifest collateral ${manifest.collateralAddress} does not match ${cfg.collateral.symbol} ${cfg.collateral.address}`;
     }
@@ -315,9 +320,10 @@ export const MONERO_CONFIG = {
         // The browser WASM sweep was removed — XMR is claimed by importing keys
         // into a Monero wallet (GUI/Feather, "Restore from keys").
         mainnet: [
-            // Independent operators. Burn auto-confirmation requires agreement
-            // across at least two endpoints; users handling size should prefer
-            // their own local monerod over any public node list.
+            // Independent operators used only for remote-node assisted evidence.
+            // Public-node agreement is not consensus proof and must not trigger
+            // irreversible burn confirmation automatically; users handling size
+            // should verify with their own local monerod/wallet.
             'https://xmr-node.cakewallet.com:18081',
             'https://xmr.nodely.dev:18089',
             'https://kowalski.fiatfaucet.com',

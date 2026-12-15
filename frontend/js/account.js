@@ -1,6 +1,7 @@
 // Account page: balances + on-chain history
 import { explorerTxUrl, getActiveChain } from './config.js?v=3.94';
 import { bootChain, initChainPicker } from './chainPicker.js?v=3.95';
+import { decryptSecretFromStorage, normalizeTrackedSecretStorage } from './secretStore.js?v=1';
 
 
 let allHistory = [];
@@ -161,6 +162,15 @@ const SOL_BURN_STATUS = {
   cancelled: { label: 'Cancelled', class: 'status-cancelled' },
 };
 
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 const solBytesHex = (arr) => Array.from(arr || [], (b) => b.toString(16).padStart(2, '0')).join('');
 const solNum = (x) => Number(x?.toString?.() ?? x ?? 0);
 const solBig = (x) => BigInt(x?.toString?.() ?? x ?? 0);
@@ -221,7 +231,8 @@ async function initSolanaAccount() {
       prompt.innerHTML = `
         <h2 class="account-title" style="margin-bottom:12px">Phantom not detected</h2>
         <p style="color:var(--muted);font-size:14px;margin-bottom:20px">Install <a href="https://phantom.com" target="_blank" rel="noopener" style="color:var(--teal)">Phantom</a>, enable it for this site, then reload. Devnet is recommended for this deployment.</p>
-        <button class="connect" id="connect-wallet" onclick="location.reload()">Check again</button>`;
+        <button class="connect" id="connect-wallet" type="button">Check again</button>`;
+      prompt.querySelector('#connect-wallet')?.addEventListener('click', () => location.reload());
     }
     return;
   }
@@ -347,7 +358,7 @@ function solanaRequestHistoryItem(kind, row, sdk) {
   const pdaLink = `<a href="${solanaExplorerUrl('account', pda, sdk)}" target="_blank" rel="noopener">${formatAddr(pda)} ↗</a>`;
   const details = [
     { label: 'Request ID', value: formatAddr(id) },
-    { label: 'PDA', value: pdaLink },
+    { label: 'PDA', value: pdaLink, html: true },
     { label: 'LP Vault', value: formatAddr(vault) },
   ];
   if (kind === 'mint') details.push({ label: 'Fee', value: formatToken(solBig(acc.feeAmount), 8) + ' wsXMR' });
@@ -359,7 +370,7 @@ function solanaRequestHistoryItem(kind, row, sdk) {
 
   const solanaClaimable = kind === 'burn'
     && statusKey === 'completed'
-    && Boolean(solanaBurnSecretHex(id));
+    && solanaBurnHasSecret(id);
 
   return {
     kind,
@@ -392,10 +403,27 @@ function normalizeSecretHex(value) {
   return null;
 }
 
-function solanaBurnSecretHex(idHex) {
+function solanaBurnRecord(idHex) {
   try {
-    const parsed = JSON.parse(localStorage.getItem('sol-burn-' + idHex) || 'null');
-    return normalizeSecretHex(parsed?.secret ?? parsed);
+    return JSON.parse(localStorage.getItem('sol-burn-' + idHex) || 'null');
+  } catch {
+    return null;
+  }
+}
+
+function solanaBurnHasSecret(idHex) {
+  const parsed = solanaBurnRecord(idHex);
+  return !!(parsed?.secretEncrypted || normalizeSecretHex(parsed?.secret));
+}
+
+async function solanaBurnSecretHex(idHex) {
+  try {
+    const parsed = solanaBurnRecord(idHex);
+    if (!parsed) return null;
+    if (normalizeSecretHex(parsed.secret)) {
+      return normalizeTrackedSecretStorage('burn', idHex, parsed);
+    }
+    return await decryptSecretFromStorage(parsed);
   } catch {
     return null;
   }
@@ -418,7 +446,7 @@ async function buildSolanaBurnClaimKeys(requestId) {
   const sdk = activeSolanaSdk;
   if (!sdk) throw new Error('Solana module is not loaded yet — reload the account page and reconnect Phantom.');
   const idHex = requestId.replace(/^0x/, '').toLowerCase();
-  const userLe = solanaBurnSecretHex(idHex);
+  const userLe = await solanaBurnSecretHex(idHex);
   if (!userLe) {
     throw new Error('This browser does not have the burn recovery secret. Recovery data is browser-local; use the browser/device that created the burn, or restore from the recovery export.');
   }
@@ -540,7 +568,7 @@ async function fetchSolanaTransferHistory(owner, sdk) {
         timestampLabel: tsLabel(timestamp),
         details: [
           { label: 'Token account', value: formatAddr(ataB58) },
-          { label: 'Tx', value: `<a href="${solanaExplorerUrl('tx', sig.signature, sdk)}" target="_blank" rel="noopener">${formatAddr(sig.signature)} ↗</a>` },
+          { label: 'Tx', value: `<a href="${solanaExplorerUrl('tx', sig.signature, sdk)}" target="_blank" rel="noopener">${formatAddr(sig.signature)} ↗</a>`, html: true },
         ],
       });
     }
@@ -561,7 +589,7 @@ function renderHistory() {
 
   list.innerHTML = filtered.map((item) => {
     const detailsHtml = item.details.map((d) =>
-      `<div class="history-detail"><span class="lbl">${d.label}</span><span class="val">${d.value}</span></div>`
+      `<div class="history-detail"><span class="lbl">${escapeHtml(d.label)}</span><span class="val">${d.html ? String(d.value) : escapeHtml(d.value)}</span></div>`
     ).join('');
 
     const iconSvg = item.kind === 'mint'
@@ -573,21 +601,21 @@ function renderHistory() {
     return `
       <div class="history-row">
         <div class="history-row-header">
-          <span class="history-type">${iconSvg} ${item.type}</span>
-          <span class="history-status ${item.statusClass}">${item.status}</span>
+          <span class="history-type">${iconSvg} ${escapeHtml(item.type)}</span>
+          <span class="history-status ${escapeHtml(item.statusClass)}">${escapeHtml(item.status)}</span>
         </div>
         <div class="history-details">
           <div class="history-detail">
             <span class="lbl">Amount</span>
-            <span class="val">${item.amountLabel}</span>
+            <span class="val">${escapeHtml(item.amountLabel)}</span>
           </div>
           <div class="history-detail">
             <span class="lbl">Time</span>
-            <span class="val">${item.timestampLabel}</span>
+            <span class="val">${escapeHtml(item.timestampLabel)}</span>
           </div>
           ${detailsHtml}
         </div>
-        ${item.claimable ? `<button class="claim-xmr-btn" data-request-id="${item.requestId}" style="margin-top:0.75rem;padding:0.5rem 1rem;border-radius:8px;border:1px solid var(--xmr,#f97316);background:transparent;color:var(--xmr,#f97316);font-weight:600;cursor:pointer;">Claim XMR</button>` : ''}
+        ${item.claimable ? `<button class="claim-xmr-btn" data-request-id="${escapeHtml(item.requestId)}" style="margin-top:0.75rem;padding:0.5rem 1rem;border-radius:8px;border:1px solid var(--xmr,#f97316);background:transparent;color:var(--xmr,#f97316);font-weight:600;cursor:pointer;">Claim XMR</button>` : ''}
       </div>
     `;
   }).join('');

@@ -1,6 +1,7 @@
-// moneroVerify.js — trustless daemon-level deposit verification for the browser.
-// Decodes a Monero tx's outputs with the recipient's private view key to prove
-// it pays a given address — no monero-wallet-rpc or WASM wallet required.
+// moneroVerify.js — remote-node assisted daemon-level deposit verification.
+// Decodes a Monero tx's outputs with the recipient's private view key to check
+// whether a remote daemon-reported tx pays a given address — no monero-wallet-rpc
+// or WASM wallet required. This is not consensus proof or trustless verification.
 // Mirrors the LP server's scanDepositViaDaemon (verified live on-chain).
 // Browser-safe: uses Uint8Array, no Node Buffer.
 
@@ -200,11 +201,10 @@ export async function verifyTxPaysAddress(daemonUrl, txid, address, viewKeyLeHex
 
 /**
  * Verify the same tx/output against multiple independent daemon endpoints and
- * require agreement on inclusion block + decoded amount before trusting it.
- * Daemon responses are not consensus proofs; a single remote daemon can serve a
- * fabricated tx/block. A two-of-N cross-operator quorum does not make remote
- * nodes trustless, but it prevents one malicious or broken endpoint from
- * unilaterally triggering the browser's auto-confirm path.
+ * require agreement on inclusion block + decoded amount before treating the
+ * result as remote-node assisted evidence. Daemon responses are not consensus
+ * proofs; even a two-of-N cross-operator quorum can be malicious or compromised
+ * and must never trigger irreversible confirmation automatically.
  *
  * @param {string[]} daemonUrls - independent daemon base URLs
  * @param {string} txid - 64-char hex tx hash

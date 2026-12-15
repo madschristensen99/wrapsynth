@@ -3,6 +3,25 @@
 
 import { MONERO_CONFIG } from './config.js?v=3.94';
 
+/** Return unique URLs in a cryptographically shuffled order. */
+export function shuffledUrls(urls) {
+    const out = [...new Set((urls || []).filter(Boolean))];
+    if (out.length < 2) return out;
+    const random32 = () => {
+        if (globalThis.crypto?.getRandomValues) {
+            const buf = new Uint32Array(1);
+            globalThis.crypto.getRandomValues(buf);
+            return buf[0] / 0x100000000;
+        }
+        return Math.random();
+    };
+    for (let i = out.length - 1; i > 0; i--) {
+        const j = Math.floor(random32() * (i + 1));
+        [out[i], out[j]] = [out[j], out[i]];
+    }
+    return out;
+}
+
 /**
  * Monero RPC Client for daemon and wallet operations
  * Supports multi-daemon fallback for resilience.
@@ -11,7 +30,7 @@ class MoneroRpcClient {
     constructor(rpcUrl = null) {
         this.daemonUrls = rpcUrl
             ? [rpcUrl]
-            : [...(MONERO_CONFIG.publicNodes?.mainnet || [MONERO_CONFIG.rpcUrl])];
+            : shuffledUrls(MONERO_CONFIG.publicNodes?.mainnet || [MONERO_CONFIG.rpcUrl]);
         this.rpcUrl = rpcUrl || MONERO_CONFIG.rpcUrl;
         this.walletRpcUrl = null; // Set when wallet RPC is available
         this._connectedUrl = null;
@@ -22,7 +41,7 @@ class MoneroRpcClient {
      * Returns the first URL that responds to a simple RPC call.
      */
     async _findWorkingDaemon() {
-        for (const url of this.daemonUrls) {
+        for (const url of shuffledUrls(this.daemonUrls)) {
             try {
                 const controller = new AbortController();
                 const timeout = setTimeout(() => controller.abort(), 8000);

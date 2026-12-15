@@ -639,7 +639,11 @@ async function _pollDepositRpcOnce(depositAddress, lpViewKey, expectedAmountAtom
     // transaction in the most recent block already has exactly 1 confirmation.
     const confirmations = t.height > 0 && tip > t.height ? tip - t.height : 0;
     console.log(`[Monero] deposit-rpc transfer: txid=${t.txid} amount=${amt} height=${t.height} confirmations=${confirmations}`);
-    if (diffBps <= toleranceBps && confirmations >= minConfirmations) {
+    if (amt < expectedAmountAtomic) {
+      console.warn(`[Monero] Ignoring underpaid deposit-rpc transfer: txid=${t.txid} amount=${amt} expected=${expectedAmountAtomic}`);
+      continue;
+    }
+    if (confirmations >= minConfirmations) {
       console.log(`[Monero] Deposit confirmed via deposit-rpc: txid=${t.txid} amount=${amt} height=${t.height} confirmations=${confirmations}`);
       return { txid: t.txid, amount: amt, height: t.height, confirmations };
     }
@@ -651,7 +655,7 @@ async function _pollDepositRpcOnce(depositAddress, lpViewKey, expectedAmountAtom
 }
 
 /**
- * Poll for an incoming transfer matching expected amount (within tolerance).
+ * Poll for an incoming transfer paying at least the expected amount.
  * Creates a view-only wallet for the deposit address so the wallet can detect
  * outputs sent to that address. Mint deposits are LP-VIEWABLE: the deposit's
  * private view key is the per-mint lpSecret (lpPublicViewKey = lpSpendPub), so
@@ -663,7 +667,7 @@ async function _pollDepositRpcOnce(depositAddress, lpViewKey, expectedAmountAtom
  * @param {string} opts.depositAddress - deposit address to watch (required)
  * @param {string} opts.viewKeyHex - private view key for the deposit address (64-char hex, no 0x)
  * @param {number} opts.restoreHeight - block height to start scanning from
- * @param {number} opts.toleranceBps - amount tolerance (default 50 = 0.5%)
+ * @param {number} opts.toleranceBps - near-match diagnostic tolerance (default 50 = 0.5%); underpayment is never accepted
  * @param {number} opts.intervalMs - poll interval (default 10s)
  * @param {number} opts.maxWaitMs - give up after this long (default 10 min)
  * @param {Function} opts.shouldAbort - optional; return true to stop polling early
@@ -674,7 +678,7 @@ export async function pollForDeposit(expectedAmountAtomic, opts = {}) {
     depositAddress = null,
     viewKeyHex = null,
     restoreHeight = 0,
-    toleranceBps = 50,           // 0.5% tolerance
+    toleranceBps = 50,           // 0.5% near-match diagnostic tolerance
     intervalMs = 10000,          // 10s
     maxWaitMs = 600000,          // 10 min
     minConfirmations = parseInt(process.env.MONERO_MIN_CONFIRMATIONS || '10', 10),
@@ -771,7 +775,11 @@ export async function pollForDeposit(expectedAmountAtomic, opts = {}) {
               console.log(`[Monero] daemon-scan transfer: txid=${tx.txid} amount=${tx.amount} height=${tx.height}`);
               // Monero get_height is chain length, not zero-indexed tip height.
               const confirmations = tx.height > 0 && tip > tx.height ? tip - tx.height : 0;
-              if (diffBps <= toleranceBps && confirmations >= minConfirmations) {
+              if (tx.amount < expectedAmountAtomic) {
+                console.warn(`[Monero] Ignoring underpaid daemon-scan transfer: txid=${tx.txid} amount=${tx.amount} expected=${expectedAmountAtomic}`);
+                continue;
+              }
+              if (confirmations >= minConfirmations) {
                 console.log(`[Monero] Deposit confirmed via daemon scan: txid=${tx.txid} amount=${tx.amount} height=${tx.height} confirmations=${confirmations}`);
                 found = { ...tx, confirmations };
                 break;

@@ -203,6 +203,10 @@ function validateDeploymentForLp(chainKey, deployment) {
     if (!isNonzeroAddress(deployment.facets?.[facet])) return `missing/invalid facets.${facet}`;
   }
   if (!isNonzeroAddress(deployment.collateralAddress)) return 'missing/invalid collateralAddress';
+  if (deployment.adminControl?.deployerOperationsLocked === false
+      && process.env.ALLOW_UNLOCKED_EVM_DEPLOYER !== 'true') {
+    return 'deployer operations are not locked (set ALLOW_UNLOCKED_EVM_DEPLOYER=true only for an intentionally unsafe legacy rehearsal)';
+  }
   const expected = EXPECTED_COLLATERAL[chainKey];
   if (expected && deployment.collateralAddress.toLowerCase() !== expected.toLowerCase()) {
     return `collateralAddress ${deployment.collateralAddress} does not match expected ${expected}`;
@@ -735,7 +739,7 @@ async function processMint(ctx, reqIdHex, lpPublicSpendKey, lpPublicViewKey, lpS
           depositAddress: mint.depositAddress,
           viewKeyHex: scanViewKey,
           restoreHeight: scanHeight,
-          toleranceBps: 300,   // 3% tolerance for fees / rounding
+          toleranceBps: 300,   // 3% near-match diagnostic logging only — underpayment is never accepted
           intervalMs: 15000,   // 15s
           maxWaitMs: 2 * 60 * 60 * 1000, // 2 hours — deposit scan window
         });
