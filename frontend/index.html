@@ -445,63 +445,41 @@
   .tl-feat .fb{font-size:13px;color:var(--muted);line-height:1.5}
 
   /* ADVANTAGES COMPARISON */
-  .adv-thesis{margin-top:14px;font-size:15.5px;color:var(--fg);max-width:68ch;font-weight:500}
-  .adv-thesis b{color:var(--teal);font-weight:600}
-  .wrap-compare{position:relative;display:grid;grid-template-columns:1fr auto 1fr;gap:14px;
-    align-items:stretch;margin-top:30px}
-  .wc-card{background:linear-gradient(135deg,rgba(255,255,255,.025),rgba(255,255,255,.006));
-    border:1px solid var(--line-2);border-radius:16px;padding:22px 22px 20px;
-    backdrop-filter:blur(8px)}
-  .wc-card.central{border-color:rgba(255,133,128,.18)}
-  .wc-card.wrapsynth{border-color:rgba(62,252,224,.22);
-    box-shadow:0 0 36px rgba(62,252,224,.05)}
-  .wc-kicker{font-family:'JetBrains Mono';font-size:11px;text-transform:uppercase;
-    letter-spacing:.1em;color:var(--muted);margin-bottom:8px}
-  .wc-card.central .wc-kicker{color:var(--red)}
-  .wc-card.wrapsynth .wc-kicker{color:var(--teal)}
-  .wc-card h3{font-family:'Plus Jakarta Sans';font-weight:600;font-size:18px;letter-spacing:-.01em}
-  .wc-card ul{list-style:none;margin-top:14px;display:grid;gap:9px}
-  .wc-card li{position:relative;padding-left:20px;color:var(--muted);font-size:13.5px;line-height:1.45}
-  .wc-card li::before{content:"";position:absolute;left:0;top:.58em;width:7px;height:7px;border-radius:50%}
-  .wc-card.central li::before{background:var(--red);box-shadow:0 0 10px rgba(255,133,128,.35)}
-  .wc-card.wrapsynth li::before{background:var(--teal);box-shadow:0 0 10px rgba(62,252,224,.35)}
-  .wc-vs{align-self:center;font-family:'JetBrains Mono';font-size:11px;text-transform:uppercase;
-    letter-spacing:.1em;color:var(--faint);border:1px solid var(--line-2);border-radius:999px;
-    padding:7px 10px;background:rgba(255,255,255,.025)}
-  .wc-note{margin-top:13px;color:var(--faint);font-size:12.5px;line-height:1.55;max-width:82ch}
+  .adv-sub{max-width:78ch;font-size:14.5px}
+  .wc-compact{margin-top:22px;display:grid;grid-template-columns:1fr auto 1fr;align-items:stretch;
+    border:1px solid var(--line-2);border-radius:14px;overflow:hidden;
+    background:linear-gradient(135deg,rgba(255,255,255,.025),rgba(255,255,255,.006))}
+  .wc-side{padding:14px 16px;min-width:0}
+  .wc-side.central{background:rgba(255,133,128,.025)}
+  .wc-side.wrapsynth{background:rgba(62,252,224,.025)}
+  .wc-label{font-family:'JetBrains Mono';font-size:10.5px;text-transform:uppercase;
+    letter-spacing:.1em;margin-bottom:5px}
+  .wc-side.central .wc-label{color:var(--red)}
+  .wc-side.wrapsynth .wc-label{color:var(--teal)}
+  .wc-side h3{font-family:'Plus Jakarta Sans';font-weight:600;font-size:15.5px;letter-spacing:-.01em}
+  .wc-side p{margin-top:6px;color:var(--muted);font-size:13px;line-height:1.48}
+  .wc-side b{color:var(--fg);font-weight:600}
+  .wc-vs{align-self:center;font-family:'JetBrains Mono';font-size:10px;text-transform:uppercase;
+    letter-spacing:.08em;color:var(--faint);border-left:1px solid var(--line-2);border-right:1px solid var(--line-2);
+    padding:8px 9px;background:rgba(255,255,255,.018)}
+  .wc-note{margin-top:9px;color:var(--faint);font-size:12px;line-height:1.45;max-width:88ch}
   .wc-note b{color:var(--muted);font-weight:500}
-  .wc-case{margin-top:18px;border:1px solid rgba(255,133,128,.18);border-radius:18px;
-    padding:22px;background:linear-gradient(135deg,rgba(255,133,128,.045),rgba(255,255,255,.008));
+  .wc-case{margin-top:12px;border:1px solid rgba(255,133,128,.18);border-radius:14px;
+    padding:14px 16px;background:linear-gradient(135deg,rgba(255,133,128,.04),rgba(255,255,255,.006));
     position:relative;overflow:hidden}
   .wc-case::before{content:"";position:absolute;inset:0 auto 0 0;width:3px;
     background:linear-gradient(var(--red),transparent)}
-  .wc-case-kicker{font-family:'JetBrains Mono';font-size:11px;text-transform:uppercase;
-    letter-spacing:.1em;color:var(--red);margin-bottom:7px}
-  .wc-case h3{font-family:'Plus Jakarta Sans';font-weight:650;font-size:21px;letter-spacing:-.015em;
-    line-height:1.28;max-width:760px}
-  .wc-case p{margin-top:11px;color:var(--muted);font-size:14px;line-height:1.65;max-width:88ch}
+  .wc-case-kicker{font-family:'JetBrains Mono';font-size:10.5px;text-transform:uppercase;
+    letter-spacing:.1em;color:var(--red);margin-bottom:4px}
+  .wc-case h3{font-family:'Plus Jakarta Sans';font-weight:650;font-size:16px;letter-spacing:-.01em;line-height:1.3}
+  .wc-case p{margin-top:7px;color:var(--muted);font-size:13px;line-height:1.52;max-width:96ch}
   .wc-case p b{color:var(--fg);font-weight:600}
-  .wc-metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:18px}
-  .wc-metric{padding:14px 15px;border:1px solid var(--line-2);border-radius:13px;
-    background:rgba(255,255,255,.025)}
-  .wc-metric .num{font-family:'Plus Jakarta Sans';font-weight:750;font-size:22px;color:var(--fg);
-    letter-spacing:-.02em}
-  .wc-metric .lbl{margin-top:4px;color:var(--muted);font-size:12.5px;line-height:1.4}
-  .wc-lessons{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:18px}
-  .wc-lesson{border-top:1px solid var(--line-2);padding-top:12px}
-  .wc-lesson .lh{font-family:'JetBrains Mono';font-size:11px;text-transform:uppercase;
-    letter-spacing:.09em;color:var(--xmr);margin-bottom:5px}
-  .wc-lesson .lb{color:var(--muted);font-size:13px;line-height:1.52}
-  .wc-sources{margin-top:16px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;
-    color:var(--faint);font-size:12px}
-  .wc-sources a{color:var(--muted);text-decoration:none;border:1px solid var(--line-2);
-    border-radius:999px;padding:5px 9px;background:rgba(255,255,255,.02);transition:border-color .2s,color .2s}
-  .wc-sources a:hover{color:var(--teal);border-color:rgba(62,252,224,.35)}
+  .wc-case a{color:var(--muted);text-decoration:underline;text-decoration-color:rgba(255,255,255,.18);text-underline-offset:3px}
+  .wc-case a:hover{color:var(--teal);text-decoration-color:rgba(62,252,224,.45)}
   @media(max-width:760px){
-    .wrap-compare{grid-template-columns:1fr}
-    .wc-vs{justify-self:center;margin:-2px 0}
-    .wc-metrics,.wc-lessons{grid-template-columns:1fr}
-    .wc-case{padding:19px}
+    .wc-compact{grid-template-columns:1fr}
+    .wc-vs{border-left:0;border-right:0;border-top:1px solid var(--line-2);border-bottom:1px solid var(--line-2);
+      text-align:center;padding:5px 8px}
   }
 
   /* BUBBLE CHART */
@@ -901,57 +879,26 @@
   <div class="wrap sec-pad">
     <span class="eyebrow-sm">Advantages</span>
     <h2 class="sec-h">Why avoid a centralized control entity?</h2>
-    <p class="sec-sub">Monero is powerful money isolated from DeFi. A custodial wrapper could connect it — but only by recreating a single point of control over issuance, redemption, and issuer inventory.</p>
-    <p class="adv-thesis">Wrapsynth uses <b>atomic key-reveal swaps</b> and <b>permissionless issuer markets</b> instead of a bridge multisig or central issuer.</p>
-    <div class="wrap-compare">
-      <div class="wc-card central">
-        <div class="wc-kicker">The centralized shortcut</div>
+    <p class="sec-sub adv-sub">Custodial wrappers recreate a single control point over issuance, redemption, and inventory. Wrapsynth replaces it with <b>atomic key-reveal swaps</b> and <b>permissionless issuer markets</b>.</p>
+    <div class="wc-compact">
+      <div class="wc-side central">
+        <div class="wc-label">Centralized shortcut</div>
         <h3>Custodial wrapper</h3>
-        <ul>
-          <li>One operator controls backing and issuer inventory</li>
-          <li>Redemption depends on that operator remaining online, solvent, and uncompromised</li>
-          <li>Key compromise, insider misuse, seizure, or coercion becomes market-wide risk</li>
-          <li>Reserve composition and control are difficult for users to verify in real time</li>
-        </ul>
+        <p>One operator controls backing, inventory, and redemption. Key compromise, misuse, seizure, or coercion becomes <b>market-wide risk</b>.</p>
       </div>
       <div class="wc-vs">vs</div>
-      <div class="wc-card wrapsynth">
-        <div class="wc-kicker">The Wrapsynth model</div>
+      <div class="wc-side wrapsynth">
+        <div class="wc-label">Wrapsynth model</div>
         <h3>Atomic issuer markets</h3>
-        <ul>
-          <li>Atomic mints and redemptions enforced by on-chain key-reveal handshakes</li>
-          <li>Open issuer markets instead of discretionary access to one bridge operator</li>
-          <li>On-chain collateral, permissionless liquidation, and publicly auditable vault state</li>
-          <li>No central issuer inventory outside the protocol's collateral and settlement rules</li>
-        </ul>
+        <p>Key-reveal settlement, open issuer markets, and auditable collateral replace discretionary control by a universal issuer.</p>
       </div>
     </div>
     <div class="wc-case">
       <div class="wc-case-kicker">Case study · 20 November 2026</div>
-      <h3>XMR1 showed how quickly centralized issuer control becomes user risk.</h3>
-      <p>Wagyu's wrapped Monero token fell from roughly <b>$500 to $1</b> after an account received <b>5.2 million XMR1</b> from the token deployer and sold into waiting bids. Wagyu's operator later said the deployer key had been stolen from a compromised host. Whether the root cause was theft, misuse, or operational compromise, the structural lesson is the same: when one control entity can move issuer inventory and users depend on that entity for redemption, its failure becomes every holder's failure.</p>
-      <div class="wc-metrics">
-        <div class="wc-metric"><div class="num">5.2m</div><div class="lbl">XMR1 transferred out of the deployer account in three transactions</div></div>
-        <div class="wc-metric"><div class="num">$13.51m</div><div class="lbl">paid by 420 buyers for the attacker-controlled inventory, according to Bitquery</div></div>
-        <div class="wc-metric"><div class="num">99.8%</div><div class="lbl">reported price collapse while Monero futures held near $482</div></div>
-      </div>
-      <div class="wc-lessons">
-        <div class="wc-lesson">
-          <div class="lh">What centralization adds</div>
-          <div class="lb">A single operational perimeter: keys, servers, redemption processes, legal exposure, and issuer-controlled inventory. Users cannot price which part fails first — they only inherit the result.</div>
-        </div>
-        <div class="wc-lesson">
-          <div class="lh">What Wrapsynth removes</div>
-          <div class="lb">The universal issuer. Mint and burn settlement is program-mediated, collateral is visible on-chain, and liquidation does not wait for a centralized desk. Wrapsynth still has LP custody and market risk; it does not concentrate them in one controlling entity.</div>
-        </div>
-      </div>
-      <div class="wc-sources">
-        <span>Sources:</span>
-        <a href="https://bitquery.io/investigations/xmr1-hyperliquid-hack" target="_blank" rel="noopener">Bitquery investigation</a>
-        <a href="https://blockonomi.com/wrapped-monero-token-sinks-below-1-as-xmr-futures-hold-near-482/" target="_blank" rel="noopener">Blockonomi report</a>
-      </div>
+      <h3>XMR1 showed the cost of centralized issuer control.</h3>
+      <p>An account received <b>5.2m XMR1</b> from the deployer and sold into waiting bids; buyers paid <b>$13.51m</b> before the token collapsed <b>99.8%</b>. One control entity's failure became every holder's failure. Sources: <a href="https://bitquery.io/investigations/xmr1-hyperliquid-hack" target="_blank" rel="noopener">Bitquery</a> · <a href="https://blockonomi.com/wrapped-monero-token-sinks-below-1-as-xmr-futures-hold-near-482/" target="_blank" rel="noopener">Blockonomi</a></p>
     </div>
-    <p class="wc-note"><b>Trust-minimized, not risk-free.</b> Backing XMR remains LP-custodied; the design goal is to remove a single issuer's universal control, not to pretend market or counterparty risk away.</p>
+    <p class="wc-note"><b>Trust-minimized, not risk-free.</b> Backing XMR remains LP-custodied.</p>
     <div class="bc-wrap">
       <svg class="bc-lines" viewBox="0 0 100 100" preserveAspectRatio="none">
         <line id="bl-0" x1="50" y1="50" x2="10" y2="10"/>
