@@ -7,16 +7,16 @@
     "@noble/ed25519": "2.1.0",
     "@noble/hashes": "1.5.0",
     "@scure/base": "1.1.5",
-    "ethers": "^5.7.2",
-    "monero-ts": "^0.11.10",
     "playwright": "^1.63.0",
     "qrcode": "^1.5.4",
-    "viem": "2.21.54"
+    "viem": "2.58.10"
   },
   "devDependencies": {
     "esbuild": "^0.28.2"
   },
   "scripts": {
-    "test:manifest": "node test-manifest-lint.mjs"
+    "test": "npm run test:manifest && npm run test:serve-security",
+    "test:manifest": "node test-manifest-lint.mjs",
+    "test:serve-security": "node test-serve-security.mjs"
   }
 }

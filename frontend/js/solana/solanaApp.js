@@ -322,7 +322,7 @@ function requestVaultBase58(req) {
     return pk?.toBase58?.() || myVault?.pda?.toBase58?.() || '';
 }
 
-// Front-and-center beta risk disclosure. Mandatory user disclosure per the
+// Hover beta risk disclosure. Mandatory user disclosure per the
 // mainnet-beta runbook: LP failure pays the collateral par floor, not XMR
 // market value, and no pause/kill switch exists on any cluster.
 function renderSolanaRiskBanner() {
@@ -330,15 +330,15 @@ function renderSolanaRiskBanner() {
     const body = $('risk-banner-body');
     if (!title || !body) return;
     const sym = collSymbol();
-    const floorRisk = `If an LP fails you are paid the vault's par floor (minimum 12 ${sym} per wsXMR) — <b>not XMR market value</b>; whenever XMR trades above that floor, an LP can profit by settling in ${sym} instead of delivering XMR.`;
+    const floorRisk = `If an LP fails you are paid the vault's par floor (minimum 15 ${sym} per wsXMR) — <b>not XMR market value</b>; whenever XMR trades above that floor, an LP can profit by settling in ${sym} instead of delivering XMR.`;
     const noPause = `There is <b>no pause or kill switch</b>: no operator, admin, or multisig can freeze, halt, or reverse anything — in an incident your only protections are the supply caps, the liquidation auctions, and your own decision to exit.`;
     const close = `<b>Only deposit what you can afford to lose entirely.</b>`;
     if (isMainnet()) {
         title.textContent = `Solana mainnet beta — real ${sym} collateral and real XMR at stake`;
-        body.innerHTML = `Supply is hard-capped and backing XMR is custodied by independent liquidity providers, not by the protocol. ${floorRisk} ${noPause} ${close}`;
+        body.innerHTML = `wsXMR is experimental, unaudited software. Supply is hard-capped and backing XMR is custodied by independent liquidity providers, not by the protocol. ${floorRisk} ${noPause} ${close}`;
     } else {
         title.textContent = `Solana ${clusterLabel()} beta — devnet collateral, but real mainnet XMR custody`;
-        body.innerHTML = `Devnet ${sym} and wsXMR have no value, but the LP custody arrangement is the production rehearsal: backing XMR is real mainnet XMR custodied by the liquidity provider, not by the protocol. ${floorRisk} ${noPause} ${close}`;
+        body.innerHTML = `wsXMR is experimental, unaudited software. Devnet ${sym} and wsXMR have no value, but the LP custody arrangement is the production rehearsal: backing XMR is real mainnet XMR custodied by the liquidity provider, not by the protocol. ${floorRisk} ${noPause} ${close}`;
     }
 }
 
@@ -909,7 +909,7 @@ function setSolBurnLoading(status, detail = '') {
     }
     const waiting = /waiting|scanning|submitting|verifying|checking|confirming|sending/i.test(status);
     const spinner = '<svg class="spin" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>';
-    el.innerHTML = `${waiting ? spinner : '<span style="font-size:16px;line-height:1">✓</span>'}<span>${status}${detail ? `<span class="burn-status-detail">${detail}</span>` : ''}</span>`;
+    el.innerHTML = `${waiting ? spinner : '<span style="font-size:16px;line-height:1">✓</span>'}<span>${escapeHtml(status)}${detail ? `<span class="burn-status-detail">${escapeHtml(detail)}</span>` : ''}</span>`;
     el.classList.remove('hidden');
 }
 
@@ -3268,7 +3268,7 @@ async function refreshColpPositions(force = false) {
         el.innerHTML = [...reqRows, ...posRows].join('') ||
             '<div style="text-align:center;padding:20px;color:var(--muted);font-size:13px">No open requests or active positions for this wallet. Other wallets’ positions are not shown here.</div>';
     } catch (e) {
-        el.innerHTML = `<div style="text-align:center;padding:20px;color:var(--danger,#ff5470);font-size:13px">Co-LP scan failed: ${e.message}</div>`;
+        el.innerHTML = `<div style="text-align:center;padding:20px;color:var(--danger,#ff5470);font-size:13px">Co-LP scan failed: ${escapeHtml(e.message || String(e))}</div>`;
     }
 }
 

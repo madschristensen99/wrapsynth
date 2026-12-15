@@ -11,15 +11,15 @@ The web application for trustless XMR ⇄ wsXMR atomic swaps: permissionless acc
 ```bash
 cd frontend
 npm install
-# Serve locally (any static server works — the app is pure ES modules)
-npx serve .
+# Serve locally (the included server applies clean URLs and security headers)
+node serve.mjs
 # or
-python3 -m http.server 8000
+python3 serve.py
 ```
 
 Open `http://localhost:8000` — for the live Solana devnet deployment, connect a Solana wallet (Phantom, Solflare, etc.). The legacy EVM entries use an EVM wallet (MetaMask, Rabby, etc.) and prompt a network switch if needed.
 
-No build step is required. The app uses native ES modules with CDN imports for `viem`.
+No build step is required. The app uses native ES modules with vendored browser bundles.
 
 ### Requirements
 

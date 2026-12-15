@@ -135,7 +135,7 @@ node scripts/liquidator.js      # permissionless liquidation keeper
 
 ```bash
 cd frontend
-python3 -m http.server 8000     # pure ES modules, no build step
+node serve.mjs                    # pure ES modules, no build step
 ```
 
 ### EVM reference implementation (legacy)

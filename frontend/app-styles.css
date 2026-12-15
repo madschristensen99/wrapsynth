@@ -75,6 +75,33 @@ nav{display:flex;align-items:center;justify-content:space-between;height:66px;
 .wallet-address{font-family:'JetBrains Mono';font-size:13px;color:var(--fg)}
 .wallet-balance{font-size:11px;color:var(--muted)}
 
+/* Risk disclosure */
+.risk-disclosure{position:relative;display:flex;align-items:center}
+.risk-disclosure::after{content:"";position:absolute;top:100%;left:-8px;right:-8px;height:12px}
+.risk-trigger{display:grid;place-items:center;width:34px;height:34px;padding:0;cursor:help;
+  color:var(--amber);background:rgba(255,217,94,.12);border:1px solid rgba(255,217,94,.42);
+  border-radius:9px;box-shadow:0 0 16px rgba(255,217,94,.1);transition:background .15s,border-color .15s,box-shadow .15s}
+.risk-trigger:hover,.risk-trigger:focus-visible{background:rgba(255,217,94,.2);border-color:rgba(255,217,94,.7);
+  box-shadow:0 0 22px rgba(255,217,94,.2);outline:none}
+.risk-popover{position:absolute;top:calc(100% + 12px);right:0;z-index:100;width:min(440px,calc(100vw - 32px));
+  padding:14px 16px;border-radius:12px;border:1px solid rgba(255,217,94,.38);
+  background:rgba(22,22,33,.97);box-shadow:0 18px 50px rgba(0,0,0,.5),0 0 24px rgba(255,217,94,.1);
+  color:var(--amber);font-size:13.5px;line-height:1.6;opacity:0;visibility:hidden;
+  transform:translateY(-4px);pointer-events:none;transition:opacity .15s,transform .15s,visibility .15s}
+.risk-popover::before{content:"";position:absolute;top:-6px;right:12px;width:10px;height:10px;
+  background:rgba(22,22,33,.97);border-left:1px solid rgba(255,217,94,.38);border-top:1px solid rgba(255,217,94,.38);
+  transform:rotate(45deg)}
+.risk-disclosure:hover .risk-popover,.risk-disclosure:focus-within .risk-popover{
+  opacity:1;visibility:visible;transform:translateY(0);pointer-events:auto}
+.risk-popover-title{display:flex;align-items:center;gap:.5rem;margin-bottom:.4rem;color:var(--amber)}
+.risk-popover-title b{color:var(--fg)}
+.risk-popover b{color:var(--fg)}
+@media(max-width:760px){
+  .risk-trigger{width:30px;height:30px}
+  .risk-popover{position:fixed;top:66px;left:12px;right:12px;width:auto;font-size:12.5px}
+  .risk-popover::before{display:none}
+}
+
 /* Banner */
 .banner{padding:14px 20px;margin:16px auto;border-radius:12px;border:1px solid var(--line);max-width:486px}
 .banner-warning{background:rgba(255,217,94,.1);border-color:rgba(255,217,94,.35);color:var(--amber);box-shadow:0 0 24px rgba(255,217,94,.1)}

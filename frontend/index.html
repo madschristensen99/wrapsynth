@@ -75,10 +75,6 @@
   h1 .o{color:var(--xmr)}h1 .t{color:var(--teal)}
   .lede{margin-top:22px;font-size:clamp(16px,2vw,18.5px);color:var(--muted);max-width:60ch;line-height:1.6}
   .lede b{color:var(--fg);font-weight:500}
-  .beta-note{margin-top:24px;max-width:720px;padding:13px 16px;border-radius:12px;
-    border:1px solid rgba(255,217,94,.35);background:rgba(255,217,94,.09);color:var(--amber);
-    font-size:13.5px;line-height:1.55}
-  .beta-note b{color:var(--fg)}
   .hero-ctas{display:flex;gap:13px;margin-top:34px;flex-wrap:wrap}
   .btn{font-family:'Plus Jakarta Sans';font-weight:600;font-size:15px;text-decoration:none;
     display:inline-flex;align-items:center;gap:8px;padding:13px 22px;border-radius:12px;
@@ -104,7 +100,7 @@
   .sec-h{font-family:'Plus Jakarta Sans';font-weight:600;letter-spacing:-.025em;
     font-size:clamp(26px,3.4vw,36px);margin:12px 0 0}
   .sec-sub{color:var(--muted);margin-top:12px;max-width:54ch;font-size:15.5px}
-  .sec-pad{padding:84px 0}
+  .sec-pad{padding-top:84px;padding-bottom:84px}
   .sec-line{border-bottom:1px solid var(--line-2)}
 
   /* FEATURES */
@@ -474,9 +470,38 @@
     padding:7px 10px;background:rgba(255,255,255,.025)}
   .wc-note{margin-top:13px;color:var(--faint);font-size:12.5px;line-height:1.55;max-width:82ch}
   .wc-note b{color:var(--muted);font-weight:500}
+  .wc-case{margin-top:18px;border:1px solid rgba(255,133,128,.18);border-radius:18px;
+    padding:22px;background:linear-gradient(135deg,rgba(255,133,128,.045),rgba(255,255,255,.008));
+    position:relative;overflow:hidden}
+  .wc-case::before{content:"";position:absolute;inset:0 auto 0 0;width:3px;
+    background:linear-gradient(var(--red),transparent)}
+  .wc-case-kicker{font-family:'JetBrains Mono';font-size:11px;text-transform:uppercase;
+    letter-spacing:.1em;color:var(--red);margin-bottom:7px}
+  .wc-case h3{font-family:'Plus Jakarta Sans';font-weight:650;font-size:21px;letter-spacing:-.015em;
+    line-height:1.28;max-width:760px}
+  .wc-case p{margin-top:11px;color:var(--muted);font-size:14px;line-height:1.65;max-width:88ch}
+  .wc-case p b{color:var(--fg);font-weight:600}
+  .wc-metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:18px}
+  .wc-metric{padding:14px 15px;border:1px solid var(--line-2);border-radius:13px;
+    background:rgba(255,255,255,.025)}
+  .wc-metric .num{font-family:'Plus Jakarta Sans';font-weight:750;font-size:22px;color:var(--fg);
+    letter-spacing:-.02em}
+  .wc-metric .lbl{margin-top:4px;color:var(--muted);font-size:12.5px;line-height:1.4}
+  .wc-lessons{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:18px}
+  .wc-lesson{border-top:1px solid var(--line-2);padding-top:12px}
+  .wc-lesson .lh{font-family:'JetBrains Mono';font-size:11px;text-transform:uppercase;
+    letter-spacing:.09em;color:var(--xmr);margin-bottom:5px}
+  .wc-lesson .lb{color:var(--muted);font-size:13px;line-height:1.52}
+  .wc-sources{margin-top:16px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;
+    color:var(--faint);font-size:12px}
+  .wc-sources a{color:var(--muted);text-decoration:none;border:1px solid var(--line-2);
+    border-radius:999px;padding:5px 9px;background:rgba(255,255,255,.02);transition:border-color .2s,color .2s}
+  .wc-sources a:hover{color:var(--teal);border-color:rgba(62,252,224,.35)}
   @media(max-width:760px){
     .wrap-compare{grid-template-columns:1fr}
     .wc-vs{justify-self:center;margin:-2px 0}
+    .wc-metrics,.wc-lessons{grid-template-columns:1fr}
+    .wc-case{padding:19px}
   }
 
   /* BUBBLE CHART */
@@ -551,12 +576,6 @@
     <p class="lede rv r2">Permissionless access between Monero's private monetary network and Solana's public liquidity markets. Mint and redeem <b>wsXMR</b>
       through key-reveal swaps backed by LP-custodied XMR and market-priced collateral insurance — no trusted third-party price oracle.
       wsXMR is a publicly observable Solana asset; Monero's privacy properties do not automatically transfer to subsequent Solana transactions.</p>
-    <div class="beta-note rv r2"><b>Beta — read this before depositing anything.</b> wsXMR is experimental, unaudited software.
-      Backing XMR is custodied by independent liquidity providers, not by the protocol itself. If an LP fails, holders are paid the vault's
-      <b>collateral par floor — not XMR market value</b>; whenever XMR trades above that floor, an LP can profit by settling in collateral
-      instead of delivering XMR. There is <b>no pause or kill switch</b>: no operator, admin, or multisig can freeze, halt, or reverse anything —
-      in an incident your only protections are the supply caps, the liquidation auctions, and your own decision to exit.
-      <b>Only deposit what you can afford to lose entirely.</b></div>
     <div class="hero-ctas rv r3">
       <a class="btn btn-primary" href="app.html">Launch app →</a>
       <a class="btn btn-ghost" href="#features">How it works</a>
@@ -882,17 +901,18 @@
 <section id="advantages" class="sec-line">
   <div class="wrap sec-pad">
     <span class="eyebrow-sm">Advantages</span>
-    <h2 class="sec-h">Composability without the centralized wrapper</h2>
-    <p class="sec-sub">Monero is powerful money isolated from DeFi. A custodial wrapper could connect it — but only by recreating a single point of control.</p>
-    <p class="adv-thesis">Wrapsynth uses <b>atomic key-reveal swaps</b> and <b>permissionless issuer markets</b> instead of a bridge multisig.</p>
+    <h2 class="sec-h">Why avoid a centralized control entity?</h2>
+    <p class="sec-sub">Monero is powerful money isolated from DeFi. A custodial wrapper could connect it — but only by recreating a single point of control over issuance, redemption, and issuer inventory.</p>
+    <p class="adv-thesis">Wrapsynth uses <b>atomic key-reveal swaps</b> and <b>permissionless issuer markets</b> instead of a bridge multisig or central issuer.</p>
     <div class="wrap-compare">
       <div class="wc-card central">
         <div class="wc-kicker">The centralized shortcut</div>
         <h3>Custodial wrapper</h3>
         <ul>
-          <li>One operator controls backing</li>
-          <li>Redemption can be gated</li>
-          <li>Concentrated custody and compliance risk</li>
+          <li>One operator controls backing and issuer inventory</li>
+          <li>Redemption depends on that operator remaining online, solvent, and uncompromised</li>
+          <li>Key compromise, insider misuse, seizure, or coercion becomes market-wide risk</li>
+          <li>Reserve composition and control are difficult for users to verify in real time</li>
         </ul>
       </div>
       <div class="wc-vs">vs</div>
@@ -900,13 +920,39 @@
         <div class="wc-kicker">The Wrapsynth model</div>
         <h3>Atomic issuer markets</h3>
         <ul>
-          <li>Atomic mints and redemptions</li>
-          <li>Open issuer markets</li>
-          <li>On-chain collateral and liquidation</li>
+          <li>Atomic mints and redemptions enforced by on-chain key-reveal handshakes</li>
+          <li>Open issuer markets instead of discretionary access to one bridge operator</li>
+          <li>On-chain collateral, permissionless liquidation, and publicly auditable vault state</li>
+          <li>No central issuer inventory outside the protocol's collateral and settlement rules</li>
         </ul>
       </div>
     </div>
-    <p class="wc-note"><b>Trust-minimized, not risk-free.</b> Backing XMR remains LP-custodied.</p>
+    <div class="wc-case">
+      <div class="wc-case-kicker">Case study · 20 November 2026</div>
+      <h3>XMR1 showed how quickly centralized issuer control becomes user risk.</h3>
+      <p>Wagyu's wrapped Monero token fell from roughly <b>$500 to $1</b> after an account received <b>5.2 million XMR1</b> from the token deployer and sold into waiting bids. Wagyu's operator later said the deployer key had been stolen from a compromised host. Whether the root cause was theft, misuse, or operational compromise, the structural lesson is the same: when one control entity can move issuer inventory and users depend on that entity for redemption, its failure becomes every holder's failure.</p>
+      <div class="wc-metrics">
+        <div class="wc-metric"><div class="num">5.2m</div><div class="lbl">XMR1 transferred out of the deployer account in three transactions</div></div>
+        <div class="wc-metric"><div class="num">$13.51m</div><div class="lbl">paid by 420 buyers for the attacker-controlled inventory, according to Bitquery</div></div>
+        <div class="wc-metric"><div class="num">99.8%</div><div class="lbl">reported price collapse while Monero futures held near $482</div></div>
+      </div>
+      <div class="wc-lessons">
+        <div class="wc-lesson">
+          <div class="lh">What centralization adds</div>
+          <div class="lb">A single operational perimeter: keys, servers, redemption processes, legal exposure, and issuer-controlled inventory. Users cannot price which part fails first — they only inherit the result.</div>
+        </div>
+        <div class="wc-lesson">
+          <div class="lh">What Wrapsynth removes</div>
+          <div class="lb">The universal issuer. Mint and burn settlement is program-mediated, collateral is visible on-chain, and liquidation does not wait for a centralized desk. Wrapsynth still has LP custody and market risk; it does not concentrate them in one controlling entity.</div>
+        </div>
+      </div>
+      <div class="wc-sources">
+        <span>Sources:</span>
+        <a href="https://bitquery.io/investigations/xmr1-hyperliquid-hack" target="_blank" rel="noopener">Bitquery investigation</a>
+        <a href="https://blockonomi.com/wrapped-monero-token-sinks-below-1-as-xmr-futures-hold-near-482/" target="_blank" rel="noopener">Blockonomi report</a>
+      </div>
+    </div>
+    <p class="wc-note"><b>Trust-minimized, not risk-free.</b> Backing XMR remains LP-custodied; the design goal is to remove a single issuer's universal control, not to pretend market or counterparty risk away.</p>
     <div class="bc-wrap">
       <svg class="bc-lines" viewBox="0 0 100 100" preserveAspectRatio="none">
         <line id="bl-0" x1="50" y1="50" x2="10" y2="10"/>
@@ -970,7 +1016,7 @@
     <p>Move between Monero's private monetary network and Solana's public liquidity markets. Atomic execution, permissionless issuance, no trusted price oracle.</p>
     <div class="hero-ctas">
       <a class="btn btn-primary" href="app.html">Launch app →</a>
-      <a class="btn btn-ghost" href="https://github.com/madschristensen99/wrapsynth" target="_blank">Read the docs</a>
+      <a class="btn btn-ghost" href="https://github.com/madschristensen99/wrapsynth" target="_blank" rel="noopener">Read the docs</a>
     </div>
   </div>
 </section>
@@ -985,14 +1031,14 @@
       </div>
       <div>
         <h4>Resources</h4>
-        <a href="https://github.com/madschristensen99/wrapsynth" target="_blank">GitHub</a>
-        <a href="https://github.com/madschristensen99/wrapsynth" target="_blank">Protocol spec</a>
+        <a href="https://github.com/madschristensen99/wrapsynth" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/madschristensen99/wrapsynth" target="_blank" rel="noopener">Protocol spec</a>
         <a href="app.html">Launch app</a>
       </div>
       <div>
         <h4>Contract</h4>
-        <a id="footer-link-hub" href="#" target="_blank">wsXmrHub (Diamond)</a>
-        <a id="footer-link-wsxmr" href="#" target="_blank">wsXMR token</a>
+        <a id="footer-link-hub" href="#" target="_blank" rel="noopener">wsXmrHub (Diamond)</a>
+        <a id="footer-link-wsxmr" href="#" target="_blank" rel="noopener">wsXMR token</a>
       </div>
     </div>
     <div class="foot-bot">

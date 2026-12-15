@@ -5,6 +5,8 @@ import { DECIMALS, ASSET, explorerAddressUrl, getActiveChain, getActiveChainKey 
 import { getIconSVG } from './icons.js?v=3.94';
 import { launchMintCelebration, launchBurnAnimation } from './animations.js?v=3.94';
 
+const escapeHtml = (s) => String(s ?? '').replace(/[&<>'"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[c]));
+
 /**
  * UI Element References
  */
@@ -1042,7 +1044,7 @@ export function updateMintProgress(step, status = null) {
                 const statusEl = stepEl.querySelector('.step-status');
                 if (statusEl) {
                     if (status.includes('Waiting')) {
-                        statusEl.innerHTML = `<svg class="spin" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:middle;margin-right:6px;color:var(--accent-orange);"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg> ${status}`;
+                        statusEl.innerHTML = `<svg class="spin" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:middle;margin-right:6px;color:var(--accent-orange);"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg> ${escapeHtml(status)}`;
                     } else {
                         statusEl.textContent = status;
                     }
@@ -1231,8 +1233,14 @@ export function showLPVerificationStatus() {
 
                 const tx = data.data;
                 const REQUIRED = 10;
-                const confirmations = tx.confirmations || 0;
-                const inPool = confirmations === 0 && !tx.block_height;
+                const safeNum = (v) => {
+                    const n = Number(v);
+                    return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0;
+                };
+                const confirmations = safeNum(tx.confirmations);
+                const blockHeight = safeNum(tx.block_height);
+                const currentHeight = safeNum(tx.current_height);
+                const inPool = confirmations === 0 && !blockHeight;
                 const confirmed = confirmations >= REQUIRED;
 
                 const iconSvg = confirmed
@@ -1245,13 +1253,13 @@ export function showLPVerificationStatus() {
 
                 txResult.innerHTML = `
                     <div style="display:flex;justify-content:space-between;gap:8px;"><span style="color:var(--text-muted);">Status</span><span style="color:${statusColor};">${status}</span></div>
-                    ${tx.block_height ? `<div style="display:flex;justify-content:space-between;gap:8px;"><span style="color:var(--text-muted);">Block</span><span>${tx.block_height}</span></div>` : ''}
+                    ${blockHeight ? `<div style="display:flex;justify-content:space-between;gap:8px;"><span style="color:var(--text-muted);">Block</span><span>${blockHeight}</span></div>` : ''}
                     <div style="display:flex;justify-content:space-between;gap:8px;"><span style="color:var(--text-muted);">Confirmations</span><span>${confirmations} / ${REQUIRED}</span></div>
-                    ${tx.current_height ? `<div style="display:flex;justify-content:space-between;gap:8px;"><span style="color:var(--text-muted);">Chain Height</span><span>${tx.current_height}</span></div>` : ''}
-                    <div style="margin-top:6px;"><a href="https://moneroblocks.info/search/${txHash}" target="_blank" style="color:var(--teal);text-decoration:none;font-size:11px;">View on moneroblocks.info ↗</a></div>
+                    ${currentHeight ? `<div style="display:flex;justify-content:space-between;gap:8px;"><span style="color:var(--text-muted);">Chain Height</span><span>${currentHeight}</span></div>` : ''}
+                    <div style="margin-top:6px;"><a href="https://moneroblocks.info/search/${txHash}" target="_blank" rel="noopener" style="color:var(--teal);text-decoration:none;font-size:11px;">View on moneroblocks.info ↗</a></div>
                 `;
             } catch (err) {
-                txResult.innerHTML = `<span style="color:#f87171;">Error: ${err.message}</span>`;
+                txResult.innerHTML = `<span style="color:#f87171;">Error: ${escapeHtml(err.message || String(err))}</span>`;
             }
         }
 
@@ -1389,7 +1397,7 @@ export function updateBurnProgress(step, status = null) {
             } else if (step === 'evm-request') {
                 detail = '<span class="burn-status-detail">Submitting the burn transaction on-chain. Your wsXMR is burned and the LP is notified.</span>';
             }
-            loadingEl.innerHTML = `${isWaiting ? spinnerSvg : '<span style="font-size:16px;">✓</span>'} <span>${status}${detail}</span>`;
+            loadingEl.innerHTML = `${isWaiting ? spinnerSvg : '<span style="font-size:16px;">✓</span>'} <span>${escapeHtml(status)}${detail}</span>`;
         }
         // When status is null, leave the loading indicator as-is (burnFlow.js owns it)
     }

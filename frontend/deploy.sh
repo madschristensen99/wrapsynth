@@ -71,11 +71,13 @@ out = root / 'SHA256SUMS'
 excluded = {
     '.ftp-creds', 'deploy.sh', 'SHA256SUMS', 'deployment.json',
     'deployment.gnosis.json', 'deployment.hyperevm-legacy.json',
+    'package.json', 'package-lock.json', 'serve.mjs', 'serve.py',
+    'test-manifest-lint.mjs', 'test-serve-security.mjs',
 }
 rows = []
 for path in sorted(p for p in root.rglob('*') if p.is_file()):
     rel = path.relative_to(root).as_posix()
-    if rel in excluded or rel.startswith(('node_modules/', '.git/')) or rel.endswith('.log'):
+    if rel in excluded or rel.startswith(('node_modules/', '.git/', 'test-results/', 'vendor-src/')) or rel.endswith('.log'):
         continue
     rows.append((hashlib.sha256(path.read_bytes()).hexdigest(), rel))
 out.write_text(''.join(f'{digest}  {rel}\n' for digest, rel in rows), encoding='utf8')
@@ -101,7 +103,10 @@ fi
 # Exclude: secrets, local deploy config, dev artifacts, legacy manifests.
 EXCLUDES=(--exclude='.ftp-creds' --exclude='deploy.sh' --exclude='node_modules'
           --exclude='.git' --exclude='\.log$' --exclude='deployment.json'
-          --exclude='deployment.gnosis.json' --exclude='deployment.hyperevm-legacy.json')
+          --exclude='deployment.gnosis.json' --exclude='deployment.hyperevm-legacy.json'
+          --exclude='package\.json$' --exclude='package-lock\.json$'
+          --exclude='serve\.mjs$' --exclude='serve\.py$'
+          --exclude='test-.*\.mjs$' --exclude='test-results/' --exclude='vendor-src/')
 
 lftp -e "set net:timeout 15; $TLS_SETTINGS open --env-password --user $USER -p $PORT $SCHEME://$HOST; mirror --reverse --delete --verbose ${EXCLUDES[*]} $LOCAL_DIR $REMOTE_DIR; bye"
 
