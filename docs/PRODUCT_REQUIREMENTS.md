@@ -4,6 +4,17 @@ This file is the product-intent baseline for reviews and audits. Any design,
 code, or audit finding that conflicts with it must be called out explicitly
 rather than silently treated as an implementation detail.
 
+## Positioning and privacy boundary
+
+1. Product and marketing copy must position wsXMR as permissionless access between
+   Monero's private monetary network and Solana's public liquidity markets.
+2. Do not claim that wsXMR brings Monero's anonymity set to DeFi, makes Solana
+   transactions private, or otherwise inherits Monero's privacy guarantees.
+   wsXMR is a publicly observable Solana asset.
+3. Copy may state that the Monero leg uses Monero's privacy properties, but must
+   not imply that those properties automatically transfer to wsXMR or subsequent
+   Solana transactions.
+
 ## Trading and liquidity
 
 1. wsXMR must be publicly tradable on Solana from launch day.

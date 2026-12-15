@@ -4,9 +4,9 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>WrapSynth — Trust-Minimized XMR Issuance</title>
-<meta name="description" content="Mint and redeem wsXMR through atomic key-reveal swaps. Collateral risk is priced by endogenous on-chain markets; liquidation execution is auction-based.">
+<meta name="description" content="Permissionless access between Monero's private monetary network and Solana's public liquidity markets through atomic key-reveal swaps.">
 <meta property="og:title" content="WrapSynth | Endogenous-Market XMR Issuance">
-<meta property="og:description" content="Mint and redeem wsXMR through atomic key-reveal swaps. Collateral risk is priced by endogenous on-chain markets; liquidation execution is auction-based.">
+<meta property="og:description" content="Permissionless access between Monero's private monetary network and Solana's public liquidity markets through atomic key-reveal swaps.">
 <meta property="og:image" content="https://wrapsynth.com/frontend/og-image.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
@@ -14,7 +14,7 @@
 <meta property="og:type" content="website">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="WrapSynth | Endogenous-Market XMR Issuance">
-<meta name="twitter:description" content="Mint and redeem wsXMR through atomic key-reveal swaps. Collateral risk is priced by endogenous on-chain markets; liquidation execution is auction-based.">
+<meta name="twitter:description" content="Permissionless access between Monero's private monetary network and Solana's public liquidity markets through atomic key-reveal swaps.">
 <meta name="twitter:image" content="https://wrapsynth.com/frontend/og-image.png">
 <link rel="icon" type="image/x-icon" href="./favicon_monero/favicon.ico">
 <link rel="icon" type="image/png" sizes="32x32" href="./favicon_monero/favicon-32x32.png">
@@ -547,9 +547,16 @@
   <canvas id="gl"></canvas>
   <div class="hero-scrim"></div>
   <div class="hero-in">
-    <h1 class="rv r1">Bring <span class="o">Monero</span> to <span class="t">DeFi</span><br>with atomic redemption</h1>
-    <p class="lede rv r2">Permissionless synthetic XMR with atomic issuance and redemption. Mint and redeem <b>wsXMR</b>
-      through key-reveal swaps backed by LP-custodied XMR and market-priced collateral insurance — no trusted third-party price oracle.</p>
+    <h1 class="rv r1"><span class="o">Private money</span> meets <span class="t">public liquidity</span></h1>
+    <p class="lede rv r2">Permissionless access between Monero's private monetary network and Solana's public liquidity markets. Mint and redeem <b>wsXMR</b>
+      through key-reveal swaps backed by LP-custodied XMR and market-priced collateral insurance — no trusted third-party price oracle.
+      wsXMR is a publicly observable Solana asset; Monero's privacy properties do not automatically transfer to subsequent Solana transactions.</p>
+    <div class="beta-note rv r2"><b>Beta — read this before depositing anything.</b> wsXMR is experimental, unaudited software.
+      Backing XMR is custodied by independent liquidity providers, not by the protocol itself. If an LP fails, holders are paid the vault's
+      <b>collateral par floor — not XMR market value</b>; whenever XMR trades above that floor, an LP can profit by settling in collateral
+      instead of delivering XMR. There is <b>no pause or kill switch</b>: no operator, admin, or multisig can freeze, halt, or reverse anything —
+      in an incident your only protections are the supply caps, the liquidation auctions, and your own decision to exit.
+      <b>Only deposit what you can afford to lose entirely.</b></div>
     <div class="hero-ctas rv r3">
       <a class="btn btn-primary" href="app.html">Launch app →</a>
       <a class="btn btn-ghost" href="#features">How it works</a>
@@ -632,7 +639,7 @@
     <span class="eyebrow-sm">Metrics</span>
     <h2 class="sec-h">On-chain activity</h2>
     <div class="ferry-dock-wrap">
-      <p class="sec-sub" style="margin-top:0">WrapSynth is a trust-minimized XMR issuance network. Atomic key-reveal swaps execute mints and redemptions, independent LPs custody backing XMR, and endogenous on-chain market pricing gates collateral risk — no trusted third-party price oracle.</p>
+      <p class="sec-sub" style="margin-top:0">WrapSynth is a trust-minimized XMR issuance network connecting Monero's private monetary network with Solana's public liquidity markets. Atomic key-reveal swaps execute mints and redemptions, independent LPs custody backing XMR, and endogenous on-chain market pricing gates collateral risk — no trusted third-party price oracle.</p>
       <div class="ferry-dock-ill">
         <svg class="ferry-dock-svg" viewBox="0 0 520 320" xmlns="http://www.w3.org/2000/svg">
           <defs>
@@ -927,7 +934,7 @@
         <span class="b-icon"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="24" height="16" rx="3"/><path d="M4 13h24"/><path d="M8 18h5M8 21h3"/><circle cx="22" cy="19" r="2"/></svg></span>
         <span class="b-tag">Spend</span>
         <span class="b-title">Payments and commerce</span>
-        <span class="b-sub">Private value on programmable rails</span>
+        <span class="b-sub">XMR-linked value on programmable rails</span>
       </div>
       <div class="bub amber b-build">
         <span class="b-icon"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="4"/><circle cx="24" cy="8" r="4"/><circle cx="8" cy="24" r="4"/><circle cx="24" cy="24" r="4"/><path d="M12 8h12M8 12v12M24 12v12M12 24h12" opacity=".4"/><path d="M11 11l10 10M21 11l-10 10"/></svg></span>
@@ -960,7 +967,7 @@
 <section class="sec-line">
   <div class="wrap final">
     <h2>Fungibility is fundamental</h2>
-    <p>Use Monero in DeFi. Atomic execution, permissionless issuance, no trusted price oracle.</p>
+    <p>Move between Monero's private monetary network and Solana's public liquidity markets. Atomic execution, permissionless issuance, no trusted price oracle.</p>
     <div class="hero-ctas">
       <a class="btn btn-primary" href="app.html">Launch app →</a>
       <a class="btn btn-ghost" href="https://github.com/madschristensen99/wrapsynth" target="_blank">Read the docs</a>
@@ -974,7 +981,7 @@
     <div class="foot-grid">
       <div>
         <h4>Wrapsynth</h4>
-        <p>Trust-minimized synthetic XMR via atomic key-reveal exchanges. Bringing Monero's anonymity set to DeFi, and DeFi liquidity to Monero.</p>
+        <p>Trust-minimized synthetic XMR via atomic key-reveal exchanges. Permissionless access between Monero's private monetary network and Solana's public liquidity markets; wsXMR itself is publicly observable on Solana.</p>
       </div>
       <div>
         <h4>Resources</h4>

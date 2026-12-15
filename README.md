@@ -4,7 +4,7 @@
 
 🌐 **[wrapsynth.com](https://wrapsynth.com)**
 
-WrapSynth brings Monero's anonymity set to DeFi and DeFi liquidity to Monero. Users swap XMR for wsXMR through atomic-swap mechanics enforced on-chain: LPs post collateral, mint/burn settlement is gated by Ed25519 secret reveals verified on-chain, and timeout-based collateral slashing protects both sides.
+WrapSynth provides permissionless access between Monero's private monetary network and Solana's public liquidity markets. wsXMR itself is a publicly observable Solana asset: the Monero leg provides privacy properties, but those properties do not automatically transfer to wsXMR or subsequent Solana transactions. Users swap XMR for wsXMR through atomic-swap mechanics enforced on-chain: LPs post collateral, mint/burn settlement is gated by Ed25519 secret reveals verified on-chain, and timeout-based collateral slashing protects both sides.
 
 **The protocol uses no trusted third-party oracle.** Atomic execution is price-independent. Collateral risk is separate: once the deployment's own wsXMR/WSOL pool has enough sustained readable liquidity, its multi-window TWAP gates minting and liquidation triggers. The endogenous pool oracle never sets a collateral seizure price — Dutch auctions remain the execution-price discovery mechanism. Before activation, the protocol runs in hard-capped static/bootstrap fallback mode.
 
@@ -105,6 +105,7 @@ The protocol design has been through multiple rounds of security review on both 
 - The endogenous pool oracle can still be manipulated if canonical liquidity is insufficient or honest participants fail to defend the pool during challenge windows
 - Backing XMR is controlled by independent LPs off-chain; collateral compensates for nonperformance but cannot physically prevent LP theft or key loss
 - LP-side Monero payment confirmation is off-chain; protection is economic (slashing), not cryptographic proof of XMR transfer
+- wsXMR is publicly observable on Solana; holding or transacting it does not inherit Monero's transaction-privacy guarantees
 - **LP liveness is assumed** — a live LP always reveals inside its claim window; an outage past the window forfeits the key bond even for phantom deposits, because the chain cannot distinguish real deposits from phantom ones
 - Use amounts you can afford to lose
 
@@ -208,7 +209,7 @@ MIT
 
 ---
 
-Built with ❤️ for privacy and decentralization
+Built with ❤️ for fungibility, permissionless access, and decentralization
 
 ## Solana product requirements
 

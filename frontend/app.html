@@ -7,9 +7,9 @@
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
 <title>WrapSynth — Trust-Minimized XMR Issuance</title>
-<meta name="description" content="Mint and redeem wsXMR through atomic key-reveal swaps. Market-priced collateral triggers auctions; atomic execution stays independent of price feeds.">
+<meta name="description" content="Permissionless access between Monero's private monetary network and Solana's public liquidity markets. Mint and redeem wsXMR through atomic key-reveal swaps.">
 <meta property="og:title" content="WrapSynth | Atomic XMR Issuance">
-<meta property="og:description" content="Mint and redeem wsXMR through atomic key-reveal swaps. Market-priced collateral triggers auctions; atomic execution stays independent of price feeds.">
+<meta property="og:description" content="Permissionless access between Monero's private monetary network and Solana's public liquidity markets. Mint and redeem wsXMR through atomic key-reveal swaps.">
 <meta property="og:image" content="https://wrapsynth.com/frontend/og-image.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
@@ -17,7 +17,7 @@
 <meta property="og:type" content="website">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="WrapSynth | Atomic XMR Issuance">
-<meta name="twitter:description" content="Mint and redeem wsXMR through atomic key-reveal swaps. Market-priced collateral triggers auctions; atomic execution stays independent of price feeds.">
+<meta name="twitter:description" content="Permissionless access between Monero's private monetary network and Solana's public liquidity markets. Mint and redeem wsXMR through atomic key-reveal swaps.">
 <meta name="twitter:image" content="https://wrapsynth.com/frontend/og-image.png">
 <link rel="icon" type="image/x-icon" href="./favicon_monero/favicon.ico">
 <link rel="icon" type="image/png" sizes="32x32" href="./favicon_monero/favicon-32x32.png">
@@ -95,6 +95,14 @@ if ('serviceWorker' in navigator) {
     </div>
   </nav>
 
+  <!-- Beta risk disclosure — always visible, front and center -->
+  <div id="risk-banner" class="banner banner-warning" style="max-width:720px;font-size:13.5px;line-height:1.6">
+    <div style="display:flex;align-items:center;gap:0.5rem;margin-bottom:0.4rem">
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
+      <b id="risk-banner-title" style="color:var(--fg)">Beta — read before depositing anything</b>
+    </div>
+    <span id="risk-banner-body">Backing XMR is custodied by independent liquidity providers, not by the protocol. If an LP fails you are paid the vault's collateral par floor — <b>not XMR market value</b>. There is no pause or kill switch: nobody can freeze, halt, or reverse anything. Only deposit what you can afford to lose entirely.</span>
+  </div>
 
   <!-- Resume Active Swap Banner -->
   <div id="resume-banner" class="banner banner-warning hidden">

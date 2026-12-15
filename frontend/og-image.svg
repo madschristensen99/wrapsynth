@@ -43,9 +43,10 @@
   <!-- Gradient mark (logo will be composited on top later) -->
   <rect x="565" y="90" width="70" height="70" rx="18" fill="url(#mark)" filter="url(#markGlow)"/>
 
-  <text x="600" y="280" font-family="'Plus Jakarta Sans', 'Inter', sans-serif" font-size="72" font-weight="800" fill="#ffffff" text-anchor="middle" letter-spacing="-0.035em">Bring <tspan fill="#ff7a3d">Monero</tspan> to <tspan fill="#3efce0">DeFi</tspan></text>
+  <text x="600" y="268" font-family="'Plus Jakarta Sans', 'Inter', sans-serif" font-size="64" font-weight="800" fill="#ffffff" text-anchor="middle" letter-spacing="-0.035em">Permissionless <tspan fill="#3efce0">access</tspan></text>
 
-  <text x="600" y="335" font-family="'Inter', sans-serif" font-size="26" font-weight="400" fill="#a8a8c0" text-anchor="middle">Trustless wrapped Monero via atomic liquidity</text>
+  <text x="600" y="315" font-family="'Inter', sans-serif" font-size="25" font-weight="400" fill="#a8a8c0" text-anchor="middle">between <tspan fill="#ff7a3d">Monero's</tspan> private monetary network</text>
+  <text x="600" y="350" font-family="'Inter', sans-serif" font-size="25" font-weight="400" fill="#a8a8c0" text-anchor="middle">and <tspan fill="#3efce0">Solana's</tspan> public liquidity markets</text>
 
   <rect x="470" y="390" width="260" height="56" rx="14" fill="url(#ctaBg)" filter="url(#ctaGlow)"/>
   <text x="600" y="427" font-family="'Plus Jakarta Sans', sans-serif" font-size="22" font-weight="600" fill="#160a02" text-anchor="middle">Launch app  →</text>
@@ -57,7 +58,7 @@
   <text x="430" y="535" font-family="'Inter', sans-serif" font-size="15" font-weight="400" fill="#686880" text-anchor="middle">Swap timeout</text>
 
   <text x="770" y="510" font-family="'JetBrains Mono', monospace" font-size="22" font-weight="600" fill="#3efce0" text-anchor="middle">wsXMR</text>
-  <text x="770" y="535" font-family="'Inter', sans-serif" font-size="15" font-weight="400" fill="#686880" text-anchor="middle">On Gnosis Chain</text>
+  <text x="770" y="535" font-family="'Inter', sans-serif" font-size="15" font-weight="400" fill="#686880" text-anchor="middle">On Solana</text>
 
   <line x1="515" y1="495" x2="515" y2="540" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>
   <line x1="685" y1="495" x2="685" y2="540" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>
