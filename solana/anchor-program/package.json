@@ -26,5 +26,14 @@
     "ts-mocha": "^10.0.0",
     "typescript": "^5.7.3"
   },
-  "type": "commonjs"
+  "type": "commonjs",
+  "overrides": {
+    "jayson": {
+      "ws": "7.5.14"
+    },
+    "rpc-websockets": {
+      "ws": "8.23.1"
+    },
+    "toml": "5.0.1"
+  }
 }
