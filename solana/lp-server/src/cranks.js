@@ -96,7 +96,7 @@ export class Cranks {
       return [];
     });
     for (const { pubkey, request: req } of mints) {
-      const id = hex(req.requestId).slice(0, 8);
+      const id = pubkey.toBase58().slice(0, 8); // PDA-labeled: request ids are client-chosen and can collide
       const status = accounts.statusName(req.status);
       const timeout = Number(req.timeout.toString());
       try {
@@ -162,7 +162,7 @@ export class Cranks {
       return [];
     });
     for (const { pubkey, request: req } of burns) {
-      const id = hex(req.requestId).slice(0, 8);
+      const id = pubkey.toBase58().slice(0, 8); // PDA-labeled: request ids are client-chosen and can collide
       const status = accounts.statusName(req.status);
       const deadline = Number(req.deadline.toString());
       if (status === 'requested') {
@@ -233,7 +233,7 @@ export class Cranks {
     try {
       const colpReqs = await this.client.scanCoLpRequests(this.vault, new Set(['requested']));
       for (const { pubkey, account: req } of colpReqs) {
-        const id = hex(req.requestId).slice(0, 8);
+        const id = pubkey.toBase58().slice(0, 8); // PDA-labeled: request ids are client-chosen and can collide
         const deadline = Number(req.deadline.toString());
         try {
           if (now > deadline) {
@@ -375,12 +375,9 @@ export class Cranks {
 
 
   async claimExpiredReady(id, pda, req) {
-    const requestIdHex = req ? hex(req.requestId) : null;
-    const full = (requestIdHex && this.mintStore.get(requestIdHex) && requestIdHex)
-      || Object.keys(this.mintStore.data).find((k) => k.startsWith(id));
-    const entry = full && this.mintStore.get(full);
+    const key = pda.toBase58();
+    const entry = this.mintStore.get(key);
     if (!entry?.lpSecret) {
-      const key = full || requestIdHex || id;
       const prior = this.mintStore.get(key) || {};
       if (!prior.manualRecoveryRequired) {
         this.mintStore.set(key, {
@@ -412,15 +409,12 @@ export class Cranks {
   }
 
   async abandonKeyed(id, pda, req = null) {
-    const requestIdHex = req ? hex(req.requestId) : null;
-    const full = (requestIdHex && this.mintStore.get(requestIdHex) && requestIdHex)
-      || Object.keys(this.mintStore.data).find((k) => k.startsWith(id));
-    const entry = full && this.mintStore.get(full);
+    const key = pda.toBase58();
+    const entry = this.mintStore.get(key);
     if (!entry?.lpSecret) {
       // This is terminal for the automated path: without the LP secret we can
       // never publish it or claim the parked deposit. Persist the manual state so
       // restarts do not keep rediscovering it as a new warning.
-      const key = full || requestIdHex || id;
       const prior = this.mintStore.get(key) || {};
       if (!prior.manualRecoveryRequired) {
         this.mintStore.set(key, {
