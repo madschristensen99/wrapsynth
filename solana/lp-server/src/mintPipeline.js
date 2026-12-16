@@ -590,7 +590,7 @@ export class MintPipeline {
       this.store.set(id, { completedAt: Date.now() });
       entry = this.store.get(id);
     }
-    if (entry?.swept || entry?.sweepStatus === 'swept') {
+    if (entry?.swept || entry?.sweepStatus === 'swept' || entry?.fixtureAcknowledged) {
       meta.finalStatus = 'completed';
       return;
     }
@@ -608,7 +608,7 @@ export class MintPipeline {
 
   async sweepIfNeeded(id, pda, req, meta, { terminal = false } = {}) {
     const entry = this.store.get(id);
-    if (entry?.swept || entry?.sweepStatus === 'swept') return;
+    if (entry?.swept || entry?.sweepStatus === 'swept' || entry?.fixtureAcknowledged) return;
 
     const now = Date.now();
     if (terminal && entry?.sweepNextAttemptAt && entry.sweepNextAttemptAt > now) return;
