@@ -273,6 +273,13 @@ The current devnet/deploy keypair `target/deploy/wrapsynth_vault_manager-keypair
 - Recovery export never silently selects: multiple tracked mints/burns export together as a version-2 multi-request bundle.
 - Cache tokens bumped: shared modules v=3.98, solanaApp v=4.1, sdk v=20. `solana/frontend/dist/bundle.js` rebuilt without close instructions.
 
+### Remediated binary deployed to devnet (2026-12-16)
+- Upgrade-in-place at the vanity id `monerozbuBBb9c5dQMQUmtSMBGzPuFPgErGwwVA5vNc`, tx `4uEqxtG9NZKe3TRwjF8P54aArhzDsfVz92322ii4m5L6HL48vg9bw1r21kYCWjQG8dSqWY2fPBRKwfGpFSkehtmx`. On-chain dump verified byte-exact vs the post-remediation artifact `601d85b63ac908907909aa5b839d129422dc720e3bfc26a11a61f24abce271b9`. All state preserved: vaults, pool, oracle history windows (upgrade, NOT redeploy — closing would have permanently bricked the vanity id on devnet and reset the 24h oracle maturation clock).
+- Buffer rent is fully reclaimed after upgrade: net cost was fees only.
+- VPS lp-server hardened code deployed; ledger migration ran live (legacy hex-keyed entries rekeyed to PDAs at startup). Reconciler HEALTHY zero-violations post-upgrade. Zero 429s post-restart — the api.devnet.solana.com primary is holding.
+- **Soak baseline reset 2026-12-16 ~15:20 UTC**: pre-upgrade fixture entries annotated via `lp-server/scripts/annotate-fixtures.js` (writes `fixtureAcknowledged` tombstones for script-driven terminal requests; idempotent — safe to rerun after any future fixture ops). Any reconciliation CRITICAL after this point is genuine soak evidence.
+- Variant sweep results: `fourfold/audits/atomic-settlement-integrity/variant-sweeps/` — Construct A extinct program-wide (zero close constraints anywhere), Construct B last survivor was cranks.js (fixed e0d85a2), H1/H2 no surviving instances. Caveat: these are author self-sweeps — the independent Fourfold `/audit-variant-sweep` agentic runs are still the audit-recommended confirmation.
+
 ### Accepted-as-design (documented, not fixed)
 - Multi-daemon failover-not-cross-verification (Low plausible): mitigated by the mainnet loopback-daemon startup gate; true cross-verification of multiple independent daemons is defense-in-depth beyond this remediation scope.
 

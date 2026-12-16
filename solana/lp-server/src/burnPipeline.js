@@ -581,6 +581,7 @@ export class BurnPipeline {
     for (const { pubkey, request: req } of reqs) {
       const id = pubkey.toBase58();
       const entry = this.store.get(id) || {};
+      if (entry.fixtureAcknowledged) continue;
       let sharedAddress = entry.sharedAddress;
       if (!sharedAddress) {
         const lpSpend = hex(req.lpPublicSpendKey);
