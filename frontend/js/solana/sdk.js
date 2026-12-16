@@ -47325,7 +47325,7 @@ function validateExternalPools(input) {
 
 // frontend/idl.json
 var idl_default = {
-  address: "5UmY1AfkRhtZ7KtdpjuAfvHkc5sjkjCuhadaWFhi6FPN",
+  address: "monerozbuBBb9c5dQMQUmtSMBGzPuFPgErGwwVA5vNc",
   metadata: {
     name: "wrapsynth_vault_manager",
     version: "0.1.0",
@@ -58600,20 +58600,20 @@ var idl_default = {
 var devnet_config_default = {
   cluster: "devnet",
   rpc: "https://api.devnet.solana.com",
-  programId: "5UmY1AfkRhtZ7KtdpjuAfvHkc5sjkjCuhadaWFhi6FPN",
+  programId: "monerozbuBBb9c5dQMQUmtSMBGzPuFPgErGwwVA5vNc",
   deployerAuthority: "7FvX1WSggPmLNVsoQSWkYabEFHGSzetYJGfbz4vwyowU",
-  globalState: "EfdYxBS3a92mCrmFDyArauw6YZ2ibwVuk2HnhmAWu3VL",
-  wsxmrMint: "4GhbBaJNBXT9NqGiiKm18s5nPysjV22t5KG8FtNAAVv1",
+  globalState: "3T53ynUntdtDA2fzABosNX9o1agPc4iiFnwvkPHxrju7",
+  wsxmrMint: "2kayRZRtiDC6pq3canVPTJCsFkbaF7CCpFmYFkR2Nces",
   collateralMint: "So11111111111111111111111111111111111111112",
   collateralDecimals: 9,
   collateralKind: "Wrapped SOL (NATIVE_MINT, 9 decimals)",
-  programCollateralVault: "Vh6WiUGRPMuHbTfqxD4vGyXeSSWVYmnNTB5AZ6PnJqm",
+  programCollateralVault: "BSghRwiJUFF8vhCS6f5jcvVngbNMXKMWykwq58e66F4M",
   externalPools: [],
   market: {
-    pool: "8f2qY3YbynEyPcWiaNBZe7ZJeqauDpoBwKkP2wR1hEE7",
-    collateralVault: "2cW3Tc1YnjXHQD8j6uUzRV72FaLdhj2w8nh3BZ4F2fbm",
-    wsxmrVault: "3omyzwmhLkKhci2hhTuRG7TvZaPdVQEKEW19jMQ2YJr1",
-    coLpRequestEscrow: "8rFonJhUU3tsSMWvWDnyUo5NEBYAXYiD2tvzkKC5p6E3",
+    pool: "B8E6Qeo6Tn7jpaFKczVaGuC7r1tpkwtxNUsHv89CZfZd",
+    collateralVault: "EvkMs6R1djqohQp2qzM9Jpnnf7Xps42Ks85VATzL3tAG",
+    wsxmrVault: "1277jjhJZfDwk1Q4AyBHCjUewuJoEX1gwihsV4MY7VFg",
+    coLpRequestEscrow: "JCQJUnyWLnhD4KfmSoSTc8SFzYgJeWEk6vqUS69HwvNZ",
     twapWindowsSeconds: [
       7200,
       21600,
@@ -58645,14 +58645,14 @@ var devnet_config_default = {
   },
   transactions: {
     collateralMint: null,
-    initialize: "5Meu6hadL1Aur9iFaoEyVFBfNdqbiw7vtiFSKjeQ5h8y1gMWDo7oNatjLmq5YBGCrxMF7TKQ1gB1NZHaJx1mihv1",
-    initializeMarket: "4UHjoYqm4QkwzffewBBNXtv5NnaiEMAx5JUUmCWCFumgLc3NM9yJjWAMc19pv1GRn3jSpoQiRfbYeBZKn33qedz7",
-    bootstrapCaps: "7p64kymQKfArVfFEwpWwv24MYk3pFGN2ug7V1nzfo3fm17Zs2kvVa9eaAgSGZL7yPfGPnaGZ8gpjQmcjg1Be5BD"
+    initialize: "5XxWNEzFDDVVUSSnJRbx1Jmmc2M5mynRd5NMWvFrze6Di5X4iD8jhKxwPdVKfFofFMQUwvVDCmbWsjvvTNfWSsrn",
+    initializeMarket: "4zNtG43efag7GZnn4qyMZf6VrKnfWig4JbEuc8pgjhMegDwQQXQ8gYmgQ3BHpRgifpvC8DCTz6wkTScE7P7xZi3X",
+    bootstrapCaps: "3f18o7fmKumTrixtCLAmCgApNfJqUrxcPeBjqtXSfupfPPYhcmQURWUMzNqdrrKpZ96KSkgDDVLm22YJKnSVEHAF"
   },
-  generatedAt: "2026-12-14T22:19:02.380Z",
+  generatedAt: "2026-12-15T23:54:04.741Z",
   lpAddress: "9nmVNZLvcnd4CRsDAAwfVHXTxLriQQQwAUwrrbRPWCPG",
   vaults: [
-    "6xz8azMbZ42TFuZcP6BcykkS6CW9nqN8zB7nYemGnG4F"
+    "814gwtESRewqo53rVyLEVzvnSKepgvYzn2XPipKLA2AX"
   ],
   gpaRpc: "https://solana-devnet.api.onfinality.io/public"
 };

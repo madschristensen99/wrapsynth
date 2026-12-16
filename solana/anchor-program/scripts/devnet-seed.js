@@ -65,7 +65,7 @@ const send = L.sendAndConfirm;
 // Ratio 6.5 SOL/wsXMR. Depth floor is 5 SOL total value; target ~5.4 (8% buffer).
 // Pool wsXMR total ~0.415: 0.02 direct seed + 9 × 0.0438 user-requested.
 const RATIO_NUM = BigInt(process.env.SEED_RATIO_NUM || "6500000000"); // lamports per 1 wsXMR
-const DEPOSIT = BigInt(process.env.SEED_DEPOSIT_LAMPORTS || "7600000000"); // seed-vault backing deposit
+const DEPOSIT = BigInt(process.env.SEED_DEPOSIT_LAMPORTS || "10000000000"); // seed-vault backing deposit — floor-15: 0.55 wsXMR needs 8.25 SOL base + bond/coverage margin
 const MINT_WS = BigInt(process.env.SEED_MINT_WSXMR_RAW || "55000000"); // default 0.55 wsXMR gross — backing 8.25 SOL at the 15 SOL floor
 const DIRECT_WS = BigInt(process.env.SEED_DIRECT_WSXMR_RAW || "2000000"); // default 0.02 wsXMR direct seed leg (stays under share cap)
 const N_DIST_VAULTS = Number(process.env.SEED_DIST_VAULTS || "9");
@@ -443,6 +443,10 @@ async function main() {
   // distribution funding, re-depositing would defeat the rescue.
   const seedVaultPda = vaultOf(seedLp.publicKey);
   let seedNeedsFunding = true;
+  if (process.env.SEED_FORCE_FUND === "1") {
+    // Explicit operator override: top up toward DEPOSIT even on a rerun.
+    // Safe only when no distribution withdrawal has happened yet.
+  } else
   if (await conn.getAccountInfo(seedVaultPda)) {
     const sv = await program.account.vault.fetch(seedVaultPda);
     if (
