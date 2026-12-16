@@ -18,7 +18,7 @@ async function init() {
     }
     await initChainPicker(document.getElementById('chain-select'));
 
-    const { initSolanaWorkspace } = await import('./solana/solanaApp.js?v=4.0');
+    const { initSolanaWorkspace } = await import('./solana/solanaApp.js?v=4.1');
     await initSolanaWorkspace();
 }
 

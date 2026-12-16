@@ -74,6 +74,17 @@ const vault = client.vaultPda(lpPubkey);
 const mintSecrets = new JsonStore(cfg.secretsFile);
 const burnSecrets = new JsonStore(cfg.burnSecretsFile);
 
+// Fourfold Critical-2 remediation: legacy ledgers were keyed by client-chosen
+// request id, which can collide across users. Re-key by full request PDA
+// before any serving logic reads them. Collision notes are critical alerts:
+// they mean the reuse precondition existed in this ledger's history.
+for (const [label, store] of [['mint', mintSecrets], ['burn', burnSecrets]]) {
+  for (const note of store.migrateToPdaKeys()) {
+    const level = note.startsWith('CRITICAL') ? 'error' : 'log';
+    console[level](`[${label} ledger migration] ${note}`);
+  }
+}
+
 // Deterministic secret seed validation. An absent seed is still tolerated on
 // non-mainnet for legacy random-secret development vaults, but an existing
 // deterministic ledger entry without a seed (or with a mismatched seed) must

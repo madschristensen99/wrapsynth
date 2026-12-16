@@ -101,6 +101,39 @@ export class JsonStore {
     try { fs.chmodSync(file, 0o600); } catch {}
   }
 
+  /** One-time migration: pre-Critical-2-remediation ledgers were keyed by
+   * hex(requestId). Request ids are client-chosen and can collide across
+   * users, so entries are re-keyed by their stored full request PDA, which is
+   * seed-bound to the user and — with permanent request accounts — unique per
+   * instantiation. A key collision during migration means two distinct
+   * requests already shared an id in this ledger: quarantine the loser rather
+   * than overwrite, and surface it for the operator. Returns a list of
+   * human-readable migration notes for startup logging/alerting. */
+  migrateToPdaKeys() {
+    const notes = [];
+    const next = {};
+    for (const [key, entry] of Object.entries(this.data || {})) {
+      const pda = entry?.pda;
+      if (!pda || key === pda) {
+        next[key] = entry;
+        continue;
+      }
+      if (next[pda] && next[pda] !== entry) {
+        const quarantine = `QUARANTINED-${key}`;
+        next[quarantine] = { ...entry, quarantined: true, quarantineReason: 'pda-key-migration-collision' };
+        notes.push(`CRITICAL: ledger collision migrating ${key.slice(0, 12)}… — two entries claim pda ${pda}; quarantined one as ${quarantine}`);
+        continue;
+      }
+      next[pda] = entry;
+      notes.push(`rekeyed ledger entry ${key.slice(0, 12)}… -> pda ${pda.slice(0, 12)}…`);
+    }
+    if (notes.length) {
+      this.data = next;
+      this.flush();
+    }
+    return notes;
+  }
+
   get(id) {
     return this.data[id];
   }

@@ -10,9 +10,9 @@
 //       actions currently available for each item.
 //   node recover.js export   <owner> [--out file]
 //       Write a self-contained recovery JSON: request ids, PDAs, deadlines,
-//       on-chain revealed secrets, vault nonces. Back this up BEFORE closing
-//       any terminal request account — closing removes the on-chain
-//       revealed-secret recovery evidence.
+//       on-chain revealed secrets, vault nonces. Request accounts are permanent
+//       protocol nullifiers (they cannot be closed), so the on-chain evidence
+//       persists — the export is your offline pre-reveal secret record.
 //   node recover.js withdraw <keypair.json>
 //       Claim pending SOL + collateral returns to the owner wallet.
 //
@@ -133,10 +133,21 @@ async function scanOwner() {
       const expired = deadline > 0 && deadline <= now && !TERMINAL_BURN.has(status);
       const vault = vaultByPda[a.lpVault.toBase58()];
       const actions = [];
+      const BURN_FINALIZE_GRACE_SECONDS = 600;
+      const ABANDONED_CLAIM_WINDOW_SECONDS = 30 * 86400;
+      const slashClaim = bi(a.auction_slash_claim ?? a.auctionSlashClaim ?? 0);
+      const graceElapsed = expired && now >= deadline + BURN_FINALIZE_GRACE_SECONDS;
+      const abandonedWindowOpen = expired && now < deadline + ABANDONED_CLAIM_WINDOW_SECONDS;
       if (!TERMINAL_BURN.has(status)) {
-        if (status === 'proposed' && expired) actions.push('forceSettleBurn / claim — LP proposal deadline lapsed');
+        if (status === 'requested' && expired) actions.push('abortBurn (re-mint wsXMR) or forceSettleBurn (par collateral) — LP never proposed before the deadline');
+        if (status === 'proposed' && expired) actions.push('resolveDeclinedProposal — LP proposal lapsed; requires your burn secret (see export/recovery backup)');
+        if (status === 'committed' && graceElapsed) actions.push('claimSlashedBurn — LP never finalized; slash claim pays par collateral to pending returns');
         if (a.abandoned) actions.push('abandoned burn — late claim or permissionless expiry path applies');
         if (vault?.kickActive) actions.push('vault kicked — burn obligations settle through auction/slash paths; see docs/AUCTION_LIQUIDATION.md');
+      } else {
+        // Terminal status does NOT mean terminal recovery rights:
+        if (status === 'slashed' && slashClaim > 0n) actions.push('claimSlashedBurn — auction slash claim still outstanding');
+        if (status === 'cancelled' && a.abandoned && abandonedWindowOpen) actions.push('reclaimAbandonedBurn — re-mint wsXMR (reveals your key half; LP can sweep the shared XMR back); expires 30 days after the deadline');
       }
       return {
         pda: r.publicKey.toBase58(), status, expired, abandoned: !!a.abandoned,
@@ -149,6 +160,7 @@ async function scanOwner() {
         deadline, deadlineIso: ts(deadline),
         revealedSecret: hex(a.revealed_secret ?? a.revealedSecret).replace(/^0+$/, '') || null,
         userSecret: hex(a.user_secret ?? a.userSecret).replace(/^0+$/, '') || null,
+        auctionSlashClaim: slashClaim.toString(),
         actions,
       };
     });
@@ -195,8 +207,9 @@ if (cmd === 'inspect' || cmd === 'export') {
     const file = outPath || `wrapsynth-recovery-${owner.toBase58().slice(0, 8)}-${Date.now()}.json`;
     fs.writeFileSync(file, JSON.stringify(data, null, 2));
     console.log(`recovery data written to ${file}`);
-    console.log('WARNING: back this file up BEFORE closing any terminal request account —');
-    console.log('closing removes on-chain revealed-secret recovery evidence.');
+    console.log('NOTE: request accounts are permanent protocol nullifiers (they cannot be closed),');
+    console.log('so on-chain revealed-secret evidence persists — but keep this file regardless:');
+    console.log('it is the offline record of your pre-reveal secrets and recovery inputs.');
     process.exit(0);
   }
   if (JSON_OUT) { console.log(JSON.stringify(data, null, 2)); process.exit(0); }

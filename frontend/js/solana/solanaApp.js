@@ -10,7 +10,7 @@
 //   --bundle --format=esm --inject:frontend/buffer-shim.js \
 //   --outfile=../frontend/js/solana/sdk.js
 
-import { getActiveChain, loadDeployment, MONERO_CONFIG } from '../config.js?v=3.94';
+import { getActiveChain, loadDeployment, MONERO_CONFIG } from '../config.js?v=3.98';
 import {
     web3, splToken, BN,
     cfg, conn, program, attachWallet, walletTx, sendWalletTransaction, confirm, fetchRetry,
@@ -18,8 +18,8 @@ import {
     listVaults, pdas, accounts, secrets, secretRecovery, wsol,
     accruePoolLocal, sampleWindowTwap, deployedBackingTwap, kickBacking as sharedKickBacking,
     SECRET_REVEAL_SAFETY_MARGIN_SECONDS,
-} from './sdk.js?v=19';
-import { computeDepositAddress, computeBurnAddress, validateMintLpKeyBinding } from '../moneroCrypto.js?v=3.94';
+} from './sdk.js?v=20';
+import { computeDepositAddress, computeBurnAddress, validateMintLpKeyBinding } from '../moneroCrypto.js?v=3.98';
 import {
     initUI, showResumeBanner, hideResumeBanner,
     showMintComplete as showSharedMintComplete,
@@ -27,14 +27,14 @@ import {
     renderVaultPicker as renderSharedVaultPicker,
     makePieChart,
     setWithdrawReturnsVisible,
-} from '../ui.js?v=3.94';
+} from '../ui.js?v=3.98';
 import {
     loadActiveSwaps, addOrUpdateActiveSwap, removeActiveSwap,
-} from '../storage.js?v=3.94';
+} from '../storage.js?v=3.98';
 import {
     bytesToBase64, ensureSecretStoreUnlocked, encryptSecretForStorage, normalizeTrackedSecretStorage,
 } from '../secretStore.js?v=1';
-import { combineSpendKeys, reverseHexBytes } from '../burnSweep.js?v=3.94';
+import { combineSpendKeys, reverseHexBytes } from '../burnSweep.js?v=3.98';
 
 const {
     PublicKey, SystemProgram, ComputeBudgetProgram, Transaction,
@@ -74,7 +74,7 @@ const escapeHtml = (s) => String(s ?? '').replace(/[&<>'"]/g, (c) => ({ '&': '&a
 
 
 function trackedStateFromStorageData(data, secretHex) {
-    const { pda, celebrated, createdAt, depositAddress, userPublicKeyHex, lpPublicSpendKeyHex, lpPublicViewKeyHex, sharedAddress, moneroTxHash, moneroTxHeight, restoreHeight, scanCursor } = data;
+    const { pda, celebrated, createdAt, depositAddress, userPublicKeyHex, lpPublicSpendKeyHex, lpPublicViewKeyHex, sharedAddress, moneroTxHash, moneroTxHeight, restoreHeight, scanCursor, timeLockedPayment } = data;
     return {
         secret: { secret: Buffer.from(secretHex, 'hex') },
         pda: new PublicKey(pda),
@@ -89,6 +89,9 @@ function trackedStateFromStorageData(data, secretHex) {
         moneroTxHeight,
         restoreHeight,
         scanCursor,
+        // Negative-security flag: once a time-locked payout has been observed it
+        // must keep blocking manual confirmation even across browser restarts.
+        timeLockedPayment: timeLockedPayment || null,
     };
 }
 
@@ -1853,7 +1856,7 @@ async function checkSolMintTxStatus() {
     solMintTxChecking = true;
     result.innerHTML = '<span style="color:var(--text-muted)">Checking transaction…</span>';
     try {
-        const { getMoneroRpc } = await import('../moneroRpc.js?v=3.94');
+        const { getMoneroRpc } = await import('../moneroRpc.js?v=3.98');
         const tx = await getMoneroRpc().verifyTransaction(txHash);
         const REQUIRED = MONERO_CONFIG.confirmations || 20;
         if (!tx?.found) {
@@ -2030,7 +2033,7 @@ async function inferSolBurnRestoreHeight(st, req) {
     // (~2min/block), and add a safety margin. Earlier-than-necessary is safe;
     // it only makes wallet sync scan a few extra blocks.
     try {
-        const { getMoneroRpc } = await import('../moneroRpc.js?v=3.94');
+        const { getMoneroRpc } = await import('../moneroRpc.js?v=3.98');
         const tip = await getMoneroRpc().getHeight();
         const deadline = Number(toBig(req?.deadline));
         const proposedAt = deadline - 7200; // BURN_COMMIT_TIMEOUT in the program
@@ -2083,7 +2086,7 @@ async function inferSolMintRestoreHeight(st, req) {
     const saved = Number(st.restoreHeight || st.scanCursor || 0);
     if (saved > 0) return saved;
     try {
-        const { getMoneroRpc } = await import('../moneroRpc.js?v=3.94');
+        const { getMoneroRpc } = await import('../moneroRpc.js?v=3.98');
         const tip = await getMoneroRpc().getHeight();
         const now = Math.floor(Date.now() / 1000);
         const createdSec = st.createdAt ? Math.floor(Number(st.createdAt) / 1000) : 0;
@@ -2292,10 +2295,7 @@ async function showRecoveryExport(title, bundle) {
     });
 }
 
-async function exportMintRecovery() {
-    const active = latestTracked(mintState);
-    if (!active) return log('no mint request to export');
-    const [idHex, st] = active;
+async function buildMintRecoveryBundle(idHex, st) {
     const req = st.req || await program.account.mintRequest.fetch(st.pda).catch(() => null);
     let depositAddress = null;
     if (req && !isZero32(req.lpPublicSpendKey)) {
@@ -2303,7 +2303,7 @@ async function exportMintRecovery() {
             depositAddress = await computeDepositAddress(bytesHex(req.userPublicKey), bytesHex(req.lpPublicSpendKey), bytesHex(req.lpPublicViewKey));
         } catch {}
     }
-    showRecoveryExport('Mint recovery data', {
+    return {
         version: 1,
         chain: `solana-${cfg.raw.cluster || 'devnet'}`,
         type: 'mint',
@@ -2325,13 +2325,31 @@ async function exportMintRecovery() {
             'If the mint completed or the LP secret was otherwise revealed on-chain, combine both secrets mod l to sweep the deposit.',
             'Do not share this file while the request is active.',
         ],
+    };
+}
+
+async function exportMintRecovery() {
+    const entries = Object.entries(mintState);
+    if (!entries.length) return log('no mint request to export');
+    // Never silently select one of several tracked swaps: a backup of the wrong
+    // request is a backup you don't have. One request keeps the legacy single
+    // shape; several export together so none is dropped.
+    if (entries.length === 1) {
+        const [idHex, st] = entries[0];
+        return showRecoveryExport('Mint recovery data', await buildMintRecoveryBundle(idHex, st));
+    }
+    const bundles = [];
+    for (const [idHex, st] of entries) bundles.push(await buildMintRecoveryBundle(idHex, st));
+    showRecoveryExport(`Mint recovery data (${bundles.length} requests)`, {
+        version: 2,
+        chain: bundles[0].chain,
+        type: 'mint-multi',
+        requests: bundles,
+        recoveryNotes: ['This bundle contains every mint tracked in this browser — each entry is independently sufficient for its own recovery.'],
     });
 }
 
-async function exportBurnRecovery() {
-    const active = latestTracked(burnState);
-    if (!active) return log('no burn request to export');
-    const [idHex, st] = active;
+async function buildBurnRecoveryBundle(idHex, st) {
     const req = st.req || await program.account.burnRequest.fetch(st.pda).catch(() => null);
     let sharedAddress = st.sharedAddress || null;
     if (!sharedAddress && req && !isZero32(req.lpPublicSpendKey)) {
@@ -2339,7 +2357,7 @@ async function exportBurnRecovery() {
             sharedAddress = await computeBurnAddress(bytesHex(req.userPublicKey), bytesHex(req.userViewKey), bytesHex(req.lpPublicSpendKey));
         } catch {}
     }
-    showRecoveryExport('Burn recovery data', {
+    return {
         version: 1,
         chain: `solana-${cfg.raw.cluster || 'devnet'}`,
         type: 'burn',
@@ -2363,6 +2381,24 @@ async function exportBurnRecovery() {
             'Once the LP reveals lpSecret in finalize_burn/settle_burn, combine both secrets mod l to sweep the shared XMR.',
             'Do not share this file while the request is active.',
         ],
+    };
+}
+
+async function exportBurnRecovery() {
+    const entries = Object.entries(burnState);
+    if (!entries.length) return log('no burn request to export');
+    if (entries.length === 1) {
+        const [idHex, st] = entries[0];
+        return showRecoveryExport('Burn recovery data', await buildBurnRecoveryBundle(idHex, st));
+    }
+    const bundles = [];
+    for (const [idHex, st] of entries) bundles.push(await buildBurnRecoveryBundle(idHex, st));
+    showRecoveryExport(`Burn recovery data (${bundles.length} requests)`, {
+        version: 2,
+        chain: bundles[0].chain,
+        type: 'burn-multi',
+        requests: bundles,
+        recoveryNotes: ['This bundle contains every burn tracked in this browser — each entry is independently sufficient for its own recovery.'],
     });
 }
 
@@ -2456,6 +2492,22 @@ async function doBurnInner() {
     const tryRequest = async (nonce) => {
         const id = pdas.burnRequestId(wallet.publicKey, vpda, wsxmrAmt, nonce);
         const pda = pdas.burnRequestPda(id, wallet.publicKey, program.programId);
+        // H2 (Fourfold audit): persist the burn secret BEFORE broadcast. A
+        // confirmation timeout does not mean non-inclusion — the transaction
+        // may land after the client throws, and request_burn burns wsXMR
+        // immediately, so a secret that only exists post-confirmation can
+        // leave the user with neither wsXMR, XMR, nor recovery ability.
+        // Persisting inside tryRequest also covers the nonce-retry path: if
+        // the first broadcast actually landed, its entry exists too.
+        const earlyHex = Buffer.from(id).toString('hex');
+        if (!localStorage.getItem('sol-burn-' + earlyHex)) {
+            localStorage.setItem('sol-burn-' + earlyHex, JSON.stringify({
+                secretEncrypted: await encryptSecretForStorage(Buffer.from(secret.secret).toString('hex')),
+                secretStorage: 'pbkdf2-sha256+aes-256-gcm-v1',
+                pda: pda.toBase58(),
+                createdAt: Date.now(),
+            }));
+        }
         await walletTx(program.methods.requestBurn(
             new BN(wsxmrAmt.toString()), Array.from(secret.commitment),
             Array.from(secret.pubKey), Array.from(secret.pubKey), Array.from(id),
@@ -2530,8 +2582,8 @@ function updateBurnManualButton(st, minConf = MONERO_CONFIG.confirmations || 20)
     const requiredConfsReached = verified && !inPool && confs >= minConf;
     const earlySafe = !isMainnet() && verified && !inPool && confs >= 2;
     btn.classList.toggle('ghost', !(earlySafe || requiredConfsReached));
-    btn.disabled = !!st?.timeLockedPayment && !verified;
-    if (st?.timeLockedPayment && !verified) {
+    btn.disabled = !!st?.timeLockedPayment;
+    if (st?.timeLockedPayment) {
         btn.textContent = 'Time-locked payout detected — do not confirm';
         if (note) {
             note.style.color = 'var(--error,#ff5f5f)';
@@ -2585,7 +2637,10 @@ async function confirmSolBurn(idHex, source = 'verified') {
             log(`burn ${idHex.slice(0, 8)} is ${curStatus || '?'} — confirmation skipped`);
             return;
         }
-        log(`burn ${idHex.slice(0, 8)} — submitting on-chain receipt confirmation (${source})`);
+        log(`burn ${idHex.slice(0, 8)} — submitting on-chain receipt confirmation (${source}) ` +
+            `[target: request ${idHex.slice(0, 16)}…, shared address ${(st.sharedAddress || '?').slice(0, 12)}…, ` +
+            `payment tx ${st.moneroTxHash ? st.moneroTxHash.slice(0, 12) + '…' : 'none detected'}, ` +
+            `verified=${!!st.paymentVerified}, confs=${st.paymentConfirmations || 0}]`);
         const sig = await walletTx(program.methods.confirmMoneroLock().accounts({
             user: wallet.publicKey, burnRequest: st.pda, globalState: cfg.globalState,
         }), wallet);
@@ -2613,8 +2668,8 @@ async function startBurnVerifier(idHex) {
     st.verifyRunning = true;
     try {
         const [{ getMoneroRpc, shuffledUrls }, verifyMod] = await Promise.all([
-            import('../moneroRpc.js?v=3.94'),
-            import('../moneroVerify.js?v=3.94'),
+            import('../moneroRpc.js?v=3.98'),
+            import('../moneroVerify.js?v=3.98'),
         ]);
         const moneroRpc = getMoneroRpc();
         const daemonUrl = await moneroRpc.getConnectedUrl();
@@ -2649,21 +2704,45 @@ async function startBurnVerifier(idHex) {
                 const matches = await verifyMod.scanBlocksForPayment(
                     daemonUrl, st.scanCursor, tip - 1, st.sharedAddress, viewKeyLe
                 );
-                st.scanCursor = tip;
+                // Never advance the persistent cursor over incompletely scanned
+                // ranges — silent fetch failures would permanently skip blocks.
+                if (!matches.incomplete) {
+                    st.scanCursor = tip;
+                    updateSolBurnStorage(idHex, { scanCursor: st.scanCursor });
+                } else {
+                    setBurnScanStatus('scan incomplete (remote node fetch failures) — retrying the same range');
+                    await sleep(10000);
+                    continue;
+                }
                 if (!matches.length) {
                     setBurnScanStatus('no LP payment found yet — waiting for the next Monero block');
                     await sleep(10000);
                     continue;
                 }
-                const m = matches[0];
-                if (m.timeLocked) {
-                    st.timeLockedPayment = { txid: m.txid, height: m.height, unlockTime: m.unlockTime };
+                // Evaluate ALL candidates, not just the first: an unlocked dust
+                // output must not suppress the time-lock warning, and a locked
+                // dust output must not hide a valid spendable payment.
+                const spendable = matches.spendableCandidates || matches.filter((c) => !c.timeLocked);
+                const locked = matches.lockedCandidates || matches.filter((c) => c.timeLocked);
+                const sufficient = expectedAtomic > 0n
+                    ? spendable.filter((c) => BigInt(c.amount?.toString?.() ?? 0) >= expectedAtomic)
+                    : spendable;
+                if (locked.length && !sufficient.length) {
+                    const lk = locked[0];
+                    st.timeLockedPayment = { txid: lk.txid, height: lk.height, unlockTime: lk.unlockTime };
                     updateSolBurnStorage(idHex, { scanCursor: st.scanCursor, timeLockedPayment: st.timeLockedPayment });
-                    setBurnScanStatus(`SECURITY WARNING: LP payment ${short(m.txid, 8)} is time-locked (unlock_time ${m.unlockTime}) — do not confirm`, true);
-                    log(`burn ${idHex.slice(0, 8)} rejected time-locked LP payment candidate: ${m.txid.slice(0, 12)}…`);
+                    updateBurnManualButton(st, minConf);
+                    setBurnScanStatus(`SECURITY WARNING: LP payment ${short(lk.txid, 8)} is time-locked (unlock_time ${lk.unlockTime}) — do not confirm`, true);
+                    log(`burn ${idHex.slice(0, 8)} rejected time-locked LP payment candidate: ${lk.txid.slice(0, 12)}…`);
                     await sleep(10000);
                     continue;
                 }
+                if (!spendable.length) {
+                    setBurnScanStatus('no spendable LP payment found yet — waiting for the next Monero block');
+                    await sleep(10000);
+                    continue;
+                }
+                const m = sufficient[0] || spendable[0];
                 st.timeLockedPayment = null;
                 st.moneroTxHash = m.txid;
                 st.moneroTxHeight = m.height;
@@ -2679,6 +2758,7 @@ async function startBurnVerifier(idHex) {
                 st.paymentVerified = false;
                 st.paymentConfirmations = Number(res.confirmations || 0);
                 st.paymentInPool = !!res.inPool;
+                updateSolBurnStorage(idHex, { timeLockedPayment: st.timeLockedPayment });
                 updateBurnManualButton(st, minConf);
                 setBurnScanStatus(`SECURITY WARNING: LP payment is time-locked (unlock_time ${res.unlockTime}) — do not confirm`, true);
                 await sleep(10000);
@@ -2689,6 +2769,10 @@ async function startBurnVerifier(idHex) {
             st.paymentVerified = !!(res.found && amountSufficient);
             st.paymentConfirmations = Number(res.confirmations || 0);
             st.paymentInPool = !!res.inPool;
+            if (st.timeLockedPayment && !res.timeLocked) {
+                st.timeLockedPayment = null;
+                updateSolBurnStorage(idHex, { timeLockedPayment: null });
+            }
             updateBurnManualButton(st, minConf);
             if (!res.found) {
                 setBurnScanStatus(`payment tx ${short(st.moneroTxHash, 8)} seen but output is not confirmed yet`);
@@ -3007,9 +3091,33 @@ async function trackBurn(idHex) {
 }
 
 $('sol-burn-confirm-manual')?.addEventListener('click', async () => {
-    const active = Object.entries(burnState).find(([, st]) => st.req && statusName(st.req.status) === 'proposed' && !st.confirmed);
-    if (!active) return;
+    // M7 (Fourfold audit): with concurrent burns the singleton panel must never
+    // confirm an arbitrary first-in-insertion-order burn — confirm_monero_lock
+    // cannot verify payment, so a wrong-target confirmation is irreversible.
+    // Selection is unambiguous only when exactly one proposed burn carries the
+    // payment evidence currently displayed; otherwise refuse with directions.
+    const candidates = Object.entries(burnState).filter(([, st]) => st.req && statusName(st.req.status) === 'proposed' && !st.confirmed);
+    if (!candidates.length) return;
+    let active;
+    if (candidates.length === 1) {
+        active = candidates[0];
+    } else {
+        const evidenced = candidates.filter(([, st]) => st.paymentVerified && st.moneroTxHash);
+        if (evidenced.length === 1) {
+            active = evidenced[0];
+        } else {
+            log(`multiple burns are active (${candidates.length}) and manual confirmation would be target-ambiguous — ` +
+                `verify payment for exactly one burn first (or let the others resolve), then confirm. ` +
+                `Active request ids: ${candidates.map(([h]) => h.slice(0, 8)).join(', ')}`);
+            setBurnScanStatus('multiple active burns — manual confirmation blocked as ambiguous; see log', true);
+            return;
+        }
+    }
     const [idHex, st] = active;
+    if (st.timeLockedPayment) {
+        log(`burn ${idHex.slice(0, 8)} has a time-locked payout flag — confirmation refused`);
+        return;
+    }
     const verified = !!st.paymentVerified;
     const confs = Number(st.paymentConfirmations || 0);
     const minConf = MONERO_CONFIG.confirmations || 20;

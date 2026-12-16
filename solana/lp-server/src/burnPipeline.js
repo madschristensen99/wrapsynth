@@ -72,8 +72,23 @@ export class BurnPipeline {
     // deliberately expiring excess requests would pay par instead of XMR.
     const liveIds = new Set();
     for (const { pubkey, request } of reqs) {
-      liveIds.add(hex(request.requestId));
+      liveIds.add(pubkey.toBase58());
       this.observeRequest(pubkey, request);
+    }
+    // Critical-2 (Fourfold audit): request ids are client-chosen and unbound —
+    // two users can share one at different PDAs. Detect and loudly alert any
+    // live collision; keying below is by full request PDA, so secrets can
+    // never be reused across the colliding requests, but the collision itself
+    // is an attack signal worth paging on.
+    {
+      const byReqId = new Map();
+      for (const { pubkey, request } of reqs) {
+        const rid = hex(request.requestId);
+        if (byReqId.has(rid) && byReqId.get(rid) !== pubkey.toBase58()) {
+          this.log(`[burn SECURITY] request-id collision across live PDAs ${byReqId.get(rid)} / ${pubkey.toBase58()} (id ${rid.slice(0, 12)}…) — serving strictly by PDA`);
+        }
+        byReqId.set(rid, pubkey.toBase58());
+      }
     }
     for (const { pubkey, request } of reqs) this.maybeProcess(pubkey, request);
     await this.reconcileVanished(liveIds);
@@ -171,7 +186,12 @@ export class BurnPipeline {
   }
 
   observeRequest(pda, req) {
-    const id = hex(req.requestId);
+    // Secrets/tracking are keyed by the full request PDA, never by the
+    // client-chosen request id — request ids are unbound 32 bytes and can
+    // collide across users (Fourfold Critical-2). The PDA is seed-bound to
+    // the user and can never be reinitialized (permanent-account remediation),
+    // so it is the unique-per-instantiation identity.
+    const id = pda.toBase58();
     const status = accounts.statusName(req.status);
     const meta = this.tracked.get(id) || {};
     meta.status = status;
@@ -225,7 +245,7 @@ export class BurnPipeline {
   }
 
   maybeProcess(pda, req) {
-    const id = hex(req.requestId);
+    const id = pda.toBase58();
     if (this.inFlight.has(id)) return;
     const p = this.process(id, pda, req)
       .catch((e) => this.log(`[burn ${id.slice(0, 8)}] error: ${e.message ?? e}`))
@@ -235,6 +255,16 @@ export class BurnPipeline {
 
   async process(id, pda, req) {
     const { status, meta } = this.observeRequest(pda, req);
+
+    // Fourfold belt-and-braces: refuse to engage a request whose ledger entry
+    // is terminal while the live phase is not (see mintPipeline note).
+    {
+      const existing = this.store.get(id);
+      if (existing && TERMINAL.has(existing.status) && !TERMINAL.has(status)) {
+        this.log(`[burn ${id.slice(0, 8)}] SECURITY REFUSAL: terminal ledger entry (${existing.status}) but live status ${status} — refusing to serve`);
+        return;
+      }
+    }
 
     const prior = this.store.get(id);
     if (!prior || prior.status !== status || prior.pda !== meta.pda) {
@@ -548,8 +578,8 @@ export class BurnPipeline {
     const reqs = await this.client.fetchRetry(() =>
       this.client.scanBurnRequests(this.vault, new Set(['committed', 'completed']))
     );
-    for (const { request: req } of reqs) {
-      const id = hex(req.requestId);
+    for (const { pubkey, request: req } of reqs) {
+      const id = pubkey.toBase58();
       const entry = this.store.get(id) || {};
       let sharedAddress = entry.sharedAddress;
       if (!sharedAddress) {

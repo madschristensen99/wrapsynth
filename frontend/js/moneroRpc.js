@@ -1,7 +1,7 @@
 // Monero RPC Client
 // Handles all Monero daemon and wallet RPC interactions
 
-import { MONERO_CONFIG } from './config.js?v=3.94';
+import { MONERO_CONFIG } from './config.js?v=3.98';
 
 /** Return unique URLs in a cryptographically shuffled order. */
 export function shuffledUrls(urls) {

@@ -1182,49 +1182,6 @@ pub fn expire_abandoned_burn(ctx: Context<ExpireAbandonedBurn>) -> Result<()> {
     Ok(())
 }
 
-// ─── close_burn_request ─────────────────────────────────────────────────────
-
-/// Close a terminal burn request and refund its rent to the user. This is
-/// deliberately user-signed rather than permissionless: completed burn accounts
-/// contain the revealed LP secret used to construct the Monero claim keys, so
-/// the user must explicitly decide when that recovery evidence is no longer
-/// needed on-chain.
-pub fn close_burn_request(ctx: Context<CloseBurnRequest>) -> Result<()> {
-    let request = &ctx.accounts.burn_request;
-    let terminal = match request.status {
-        BurnStatus::Completed => true,
-        BurnStatus::Cancelled => !request.abandoned,
-        BurnStatus::Slashed => request.auction_slash_claim == 0,
-        _ => false,
-    };
-    require!(terminal, WrapSynthError::InvalidStatus);
-    if request.user_secret != [0u8; 32] {
-        let now = Clock::get()?.unix_timestamp;
-        require!(
-            now >= request.deadline.saturating_add(SECRET_CLOSE_GRACE_SECONDS),
-            WrapSynthError::DeadlineNotExpired
-        );
-    }
-    msg!("Burn request closed: {:?}", request.request_id);
-    Ok(())
-}
-
-// ─── Accounts ────────────────────────────────────────────────────────────────
-
-#[derive(Accounts)]
-pub struct CloseBurnRequest<'info> {
-    #[account(mut)]
-    pub user: Signer<'info>,
-    #[account(
-        mut,
-        close = user,
-        seeds = [BURN_REQUEST_SEED, user.key().as_ref(), burn_request.request_id.as_ref()],
-        bump = burn_request.bump,
-        constraint = burn_request.user == user.key() @ WrapSynthError::Unauthorized,
-    )]
-    pub burn_request: Box<Account<'info, BurnRequest>>,
-}
-
 #[derive(Accounts)]
 #[instruction(wsxmr_amount: u64, claim_commitment: [u8; 32], user_public_key: [u8; 32], user_view_key: [u8; 32], request_id: [u8; 32], min_burn_reward_bps: u16)]
 pub struct RequestBurn<'info> {

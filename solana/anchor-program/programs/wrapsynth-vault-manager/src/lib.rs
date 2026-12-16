@@ -200,9 +200,6 @@ pub mod wrapsynth_vault_manager {
         mint_flow::sweep_unclaimed_expired_mint(ctx)
     }
 
-    pub fn close_mint_request(ctx: Context<CloseMintRequest>) -> Result<()> {
-        mint_flow::close_mint_request(ctx)
-    }
 
     // ── Burning Flow (3-step handshake) ───────────────────────────────────────
 
@@ -288,9 +285,6 @@ pub mod wrapsynth_vault_manager {
         burn_flow::expire_abandoned_burn(ctx)
     }
 
-    pub fn close_burn_request(ctx: Context<CloseBurnRequest>) -> Result<()> {
-        burn_flow::close_burn_request(ctx)
-    }
 
     // ── Auction Liquidation (permissionless kick → Dutch auction) ────────────
 

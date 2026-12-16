@@ -1,5 +1,5 @@
 // Account page: balances + on-chain history
-import { explorerTxUrl, getActiveChain } from './config.js?v=3.94';
+import { explorerTxUrl, getActiveChain } from './config.js?v=3.98';
 import { bootChain, initChainPicker } from './chainPicker.js?v=3.95';
 import { decryptSecretFromStorage, normalizeTrackedSecretStorage } from './secretStore.js?v=1';
 
@@ -200,7 +200,7 @@ async function initSolanaAccount() {
 
   let sdk;
   try {
-    sdk = await import('./solana/sdk.js?v=19');
+    sdk = await import('./solana/sdk.js?v=20');
     activeSolanaSdk = sdk;
   } catch (e) {
     console.error('Solana SDK load failed:', e);
@@ -479,8 +479,8 @@ async function buildSolanaBurnClaimKeys(requestId) {
   }
 
   const [{ combineSpendKeys, reverseHexBytes }, { computeBurnAddress }] = await Promise.all([
-    import('./burnSweep.js?v=3.94'),
-    import('./moneroCrypto.js?v=3.94'),
+    import('./burnSweep.js?v=3.98'),
+    import('./moneroCrypto.js?v=3.98'),
   ]);
   const keys = {
     spendKey: combineSpendKeys('0x' + reverseHexBytes(userLe), '0x' + lpLe, true),
@@ -498,7 +498,7 @@ async function buildSolanaBurnClaimKeys(requestId) {
   const hist = allHistory.find((h) => h.kind === 'burn' && h.requestId === idHex);
   let restoreHeight = 0;
   try {
-    const { getMoneroRpc } = await import('./moneroRpc.js?v=3.94');
+    const { getMoneroRpc } = await import('./moneroRpc.js?v=3.98');
     const tip = await Promise.race([
       getMoneroRpc().getHeight(),
       new Promise((_, reject) => setTimeout(() => reject(new Error('height timeout')), 8000)),
@@ -628,7 +628,7 @@ function renderHistory() {
     btn.disabled = true;
     btn.textContent = 'Loading keys…';
     try {
-      const { showBurnKeysFallback } = await import('./ui.js?v=3.94');
+      const { showBurnKeysFallback } = await import('./ui.js?v=3.98');
       const keysResult = await buildSolanaBurnClaimKeys(requestId);
       const { keys, sharedAddress, restoreHeight } = keysResult;
       showBurnKeysFallback(keys, restoreHeight, sharedAddress);
@@ -636,7 +636,7 @@ function renderHistory() {
       console.error('Claim failed:', err);
       const message = err.message || 'Could not rebuild your claim keys.';
       try {
-        const { showError } = await import('./ui.js?v=3.94');
+        const { showError } = await import('./ui.js?v=3.98');
         showError('Cannot Claim XMR', message);
       } catch {
         window.alert('Cannot Claim XMR: ' + message);

@@ -70,8 +70,21 @@ export class MintPipeline {
     );
     const liveIds = new Set();
     for (const { pubkey, request } of reqs) {
-      liveIds.add(hex(request.requestId));
+      liveIds.add(pubkey.toBase58());
       this.maybeProcess(pubkey, request);
+    }
+    // Fourfold Critical-2: client-chosen request ids can collide across users.
+    // Keying is strictly by PDA so collisions cannot reuse secrets, but a live
+    // collision is itself an attack signal.
+    {
+      const byReqId = new Map();
+      for (const { pubkey, request } of reqs) {
+        const rid = hex(request.requestId);
+        if (byReqId.has(rid) && byReqId.get(rid) !== pubkey.toBase58()) {
+          this.log(`[mint SECURITY] request-id collision across live PDAs ${byReqId.get(rid)} / ${pubkey.toBase58()} (id ${rid.slice(0, 12)}…) — serving strictly by PDA`);
+        }
+        byReqId.set(rid, pubkey.toBase58());
+      }
     }
     await this.reconcileVanished(liveIds);
     // prune finished entries from tracked
@@ -161,7 +174,7 @@ export class MintPipeline {
   }
 
   maybeProcess(pda, req) {
-    const id = hex(req.requestId);
+    const id = pda.toBase58(); // PDA-keyed: Fourfold Critical-2
     if (this.inFlight.has(id)) return;
     const p = this.process(id, pda, req)
       .catch((e) => this.log(`[mint ${id.slice(0, 8)}] error: ${e.message ?? e}`))
@@ -171,6 +184,18 @@ export class MintPipeline {
 
   async process(id, pda, req) {
     const status = accounts.statusName(req.status);
+    // Fourfold belt-and-braces: permanent on-chain request accounts make PDA
+    // reinitialization impossible, so a terminal ledger entry must never
+    // coexist with an early-phase live request at the same PDA. If it does —
+    // ledger corruption, migration artifact, or an impossible chain state —
+    // refuse to engage rather than risk any secret reuse.
+    {
+      const existing = this.store.get(id);
+      if (existing && DONE.has(existing.status) && !DONE.has(status)) {
+        this.log(`[mint ${id.slice(0, 8)}] SECURITY REFUSAL: terminal ledger entry (${existing.status}) but live status ${status} — refusing to serve`);
+        return;
+      }
+    }
     const meta = this.tracked.get(id) || {};
     meta.status = status;
     meta.xmrAmount = req.xmrAmount.toString();

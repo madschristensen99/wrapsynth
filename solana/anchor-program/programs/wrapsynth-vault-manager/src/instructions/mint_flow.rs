@@ -1069,45 +1069,6 @@ pub fn sweep_unclaimed_expired_mint(ctx: Context<SweepUnclaimedExpiredMint>) -> 
     Ok(())
 }
 
-// ─── close_mint_request ─────────────────────────────────────────────────────
-
-/// Close a terminal mint request and refund its rent to the initiator. This is
-/// deliberately user-signed rather than permissionless: completed mint accounts
-/// can still be useful Monero recovery evidence until the user has exported or
-/// swept the deposit, so only the owner of the rent may choose to discard it.
-pub fn close_mint_request(ctx: Context<CloseMintRequest>) -> Result<()> {
-    let request = &ctx.accounts.mint_request;
-    require!(
-        request.status == MintStatus::Completed || request.status == MintStatus::Cancelled,
-        WrapSynthError::InvalidStatus
-    );
-    if request.revealed_secret != [0u8; 32] {
-        let now = Clock::get()?.unix_timestamp;
-        require!(
-            now >= request.timeout.saturating_add(SECRET_CLOSE_GRACE_SECONDS),
-            WrapSynthError::DeadlineNotExpired
-        );
-    }
-    msg!("Mint request closed: {:?}", request.request_id);
-    Ok(())
-}
-
-// ─── Accounts ────────────────────────────────────────────────────────────────
-
-#[derive(Accounts)]
-pub struct CloseMintRequest<'info> {
-    #[account(mut)]
-    pub initiator: Signer<'info>,
-    #[account(
-        mut,
-        close = initiator,
-        seeds = [MINT_REQUEST_SEED, initiator.key().as_ref(), mint_request.request_id.as_ref()],
-        bump = mint_request.bump,
-        constraint = mint_request.initiator == initiator.key() @ WrapSynthError::Unauthorized,
-    )]
-    pub mint_request: Box<Account<'info, MintRequest>>,
-}
-
 #[derive(Accounts)]
 #[instruction(xmr_amount: u64, claim_commitment: [u8; 32], user_public_key: [u8; 32], request_id: [u8; 32], max_fee_bps: u16, max_griefing_deposit: u64)]
 pub struct InitiateMint<'info> {

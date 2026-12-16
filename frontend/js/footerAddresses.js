@@ -1,5 +1,5 @@
 const { bootChain } = await import('./chainPicker.js?v=3.95');
-  const { getActiveChain, CONTRACTS } = await import('./config.js?v=3.94');
+  const { getActiveChain, CONTRACTS } = await import('./config.js?v=3.98');
   const key = await bootChain();
   if (key) {
     const explorer = getActiveChain().explorer;

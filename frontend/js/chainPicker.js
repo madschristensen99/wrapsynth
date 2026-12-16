@@ -8,7 +8,7 @@
 // it resolves the active chain and populates CONTRACTS from the chain's
 // deployment manifest.
 
-import { CHAINS, setActiveChain, getActiveChain, getActiveChainKey, loadDeployment, experimentalChainsEnabled } from './config.js?v=3.94';
+import { CHAINS, setActiveChain, getActiveChain, getActiveChainKey, loadDeployment, experimentalChainsEnabled } from './config.js?v=3.98';
 
 const escapeHtml = (value) => String(value ?? '').replace(/[&<>'"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[c]));
 

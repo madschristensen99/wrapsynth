@@ -233,7 +233,7 @@ The current devnet/deploy keypair `target/deploy/wrapsynth_vault_manager-keypair
 
 ## Mainnet freeze 2026-12-15 (solana-mainnet-freeze-2026-12-15)
 - Frozen mainnet program id: `monerozbuBBb9c5dQMQUmtSMBGzPuFPgErGwwVA5vNc` (vanity grind; keypair in ~/mainnet-keypair-grind/ AND target/deploy/ — both gitignored, never commit; offline backup still pending).
-- Frozen production artifact sha256: `46513c5b3d0bded5695e0ff45b736f1cb3120e01aa4734b6b59ebcece7a5b5cc` — reproduced byte-exact across two independent cargo-build-sbf --arch v3 builds at freeze time. Binary contents: floor-15 static collateral + Token-2022 mint metadata + all round-1..4 audit remediations.
+- SUPERSEDED frozen production artifact sha256: `46513c5b3d0bded5695e0ff45b736f1cb3120e01aa4734b6b59ebcece7a5b5cc` (pre-Fourfold-remediation; contained the close-path secret-reuse critical). POST-REMEDIATION candidate artifact sha256: `601d85b63ac908907909aa5b839d129422dc720e3bfc26a11a61f24abce271b9` — reproduced byte-exact across two independent anchor builds on 2026-12-16, verified 19/19 lifecycle + 31/31 host tests. NOT yet frozen: requires the re-freeze tag, targeted re-review of the delta, and devnet redeployment before it becomes the soak baseline.
 - declare_id!/Anchor.toml/IDL/types all carry the vanity id. The LIVE devnet program is still the old 5UmY deployment (floor-12, pre-metadata) — an obsolete plumbing fixture. The gate-0 soak must deploy the frozen bytes to devnet under the vanity id; only then does devnet evidence count. Frontend/solana deployment configs still point at 5UmY deliberately — do NOT sync them to the vanity id until the frozen-bytes devnet deployment exists.
 - Lifecycle evidence: 19/19 on the pre-freeze binary (identical logic; only declare_id/Anchor.toml changed at freeze). Any program-source change from here invalidates the freeze — re-tag and re-record.
 
@@ -253,3 +253,31 @@ The current devnet/deploy keypair `target/deploy/wrapsynth_vault_manager-keypair
 - VPS migration DONE: lp-server/client/scripts/IDL/devnet-config rsynced (state/secrets/env preserved), all four pm2 services restarted. Verified: LP server Monero stack up, peg keeper LIVE on the new pool B8E6Qeo6…, and the VPS LP keypair IS oracle-lp-1.json (the seed vault LP) so no new vault provisioning was needed. KNOWN ISSUE: heavy persistent 429 throttling on the OnFinality public RPC (60-90 retries/min) — scan loops are active but degraded; consider a keyed RPC before judging soak evidence quality.
 - Drill harness exists: scripts/devnet-adversarial-drills.js. VALIDATED LIVE: drill early-confirm PASS on the frozen binary (premature confirmMoneroLock rejected, normal burn flow unaffected — evidence devnet/devnet-drill-evidence.json). burn-spam implemented but not yet run (leaves 50 open requests by design — run when the LP daemon backlog behavior is what you want to observe). late-reveal is covered by devnet-full-rehearsal.js mint-timeout phase. Operational drills 4-6 documented inline in the harness file; drill 6 (zero-inventory keeper external sourcing) is BLOCKED on the nonexistent Raydium venue.
 - Deployer funding state: admin ~0.3 SOL, seed vault thinly margined (8.37 idle + 0.13 deployed vs 8.25 floor-15 debt backing). Top up the seed vault before stressing it; faucet address 7FvX1WSggPmLNVsoQSWkYabEFHGSzetYJGfbz4vwyowU.
+
+## Fourfold audit remediation (2026-12-16, atomic-settlement-integrity pass)
+
+### On-chain: request accounts are permanent nullifiers
+- `close_mint_request`/`close_burn_request` are REMOVED (Critical 1: closed PDAs could be reinitialized with identical seeds, reusing deterministic LP secrets — validated mint-theft chain). Request accounts can never be closed; rent stays locked forever. The requester pays ~0.002 SOL/request, so there is no LP-griefing vector. `SECRET_CLOSE_GRACE_SECONDS` is gone from constants. Regression tests assert the instructions do not exist in the program interface.
+- Freeze impact: this change INVALIDATES the `solana-mainnet-freeze-2026-12-15` freeze. Re-freeze, re-review of the delta, and soak restart are required after verification. The deployed devnet vanity binary still HAS the close paths until redeployment.
+
+### LP daemon (Critical 2)
+- Mint/burn pipeline stores are keyed by full request PDA (`pda.toBase58()`), not `hex(requestId)` — cross-user request-id collisions can no longer reuse secrets. Legacy hex-keyed ledger entries migrate on load (server.js/JsonStore). Collision alerts and terminal-resurrection refusal added. All lp-server tests pass.
+- Startup gate (Medium 5): mainnet LP refuses remote/non-loopback Monero daemon endpoints unless `MONERO_ACCEPT_REMOTE_DAEMON=1` explicitly accepts the trust assumption — deposit verification checks output ownership/amount but not canonical chain inclusion.
+
+### Frontend (H2, M6/M7/M8 + dust/cursor plausibles)
+- Burn secret is persisted to localStorage BEFORE `request_burn` broadcast (inside tryRequest, covering the nonce-retry path) — a confirmation-timeout-but-included transaction can no longer strand a live burn without recovery material.
+- Scanner: `scanBlocksForPayment` exposes `incomplete` (silent block/tx fetch failures) plus separate spendable/locked candidate lists. The burn verifier never advances its persistent cursor over incomplete ranges, evaluates ALL matches (unlocked dust cannot suppress the time-lock warning; locked dust cannot hide a valid payment), prefers amount-sufficient spendable candidates.
+- Time-lock protection is persistent: `timeLockedPayment` survives browser restore, both detection branches persist it, and the manual-confirm button is unconditionally disabled while the flag stands.
+- Manual confirmation is target-unambiguous: with multiple concurrent proposed burns it confirms only when exactly one carries payment evidence, otherwise refuses with explicit request ids. Confirmation logs include request id, shared address, txid, verification state.
+- H1 policy: burn receipt confirmation is already manual-only (no auto-confirm path exists); remote-node quorum evidence is display-only and labeled as non-consensus — this matches the audit's recommended remediation.
+- Recovery export never silently selects: multiple tracked mints/burns export together as a version-2 multi-request bundle.
+- Cache tokens bumped: shared modules v=3.98, solanaApp v=4.1, sdk v=20. `solana/frontend/dist/bundle.js` rebuilt without close instructions.
+
+### Accepted-as-design (documented, not fixed)
+- Multi-daemon failover-not-cross-verification (Low plausible): mitigated by the mainnet loopback-daemon startup gate; true cross-verification of multiple independent daemons is defense-in-depth beyond this remediation scope.
+
+### Verification status (all green on the remediated binary, 2026-12-16)
+- cargo host tests: 31/31 pass (including cascade close-path regression updates)
+- lp-server tests: 10/10 files pass (burn-committed-payout, deterministic-secrets, secret-persistence, secret-recovery, store-encryption, safety-gates et al.)
+- lifecycle suite: 19/19 pass (12m runtime) on the test-lifecycle build of the remediated binary — including the new permanence regression tests asserting close_mint_request/close_burn_request do not exist in the program interface
+- production artifact restored post-test (mandatory step) and reproducibility-verified byte-exact: 601d85b63ac908907909aa5b839d129422dc720e3bfc26a11a61f24abce271b9

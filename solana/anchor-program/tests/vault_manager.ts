@@ -960,30 +960,17 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
       "LP must receive exactly the configured mint fee"
     );
 
-    // F1 regression: closing a completed mint immediately (atomic reveal +
-    // finalize + close) must be rejected so the LP has the grace window to
-    // sweep the Monero deposit from revealed_secret.
-    await expectReject(
-      program.methods
-        .closeMintRequest()
-        .accounts({ initiator: user.publicKey, mintRequest: completedMint.req })
-        .signers([user])
-        .rpc(),
-      "DeadlineNotExpired"
+    // Critical-1 regression (Fourfold audit): terminal mint request accounts
+    // are PERMANENT — close instructions no longer exist, so the request PDA
+    // can never be reinitialized and LP secret reuse is impossible. The
+    // account doubles as persistent Monero recovery evidence for the user.
+    assert.notExists(
+      (program.methods as Record<string, unknown>)["closeMintRequest"],
+      "close_mint_request must not exist in the program interface"
     );
-
-    // Once the secret-close grace window (10s in test-lifecycle, 7d in prod)
-    // elapses, terminal request rent is recoverable by the initiator.
-    const completedReqState = await program.account.mintRequest.fetch(completedMint.req);
-    await waitChainTime(conn, Number(completedReqState.timeout.toString()) + 10);
-    await program.methods
-      .closeMintRequest()
-      .accounts({ initiator: user.publicKey, mintRequest: completedMint.req })
-      .signers([user])
-      .rpc();
-    assert.isNull(
+    assert.isNotNull(
       await conn.getAccountInfo(completedMint.req),
-      "closing a completed mint after the sweep grace window must reclaim the request account"
+      "terminal mint request must persist as a permanent nullifier"
     );
   });
 
@@ -2369,17 +2356,13 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
       "settled burn reward must be credited to the burner's PendingReturns"
     );
 
-    // Completed burn accounts are closeable by their user once the XMR claim
-    // evidence is no longer needed. This is what prevents permanent rent lockup
-    // and unbounded request-account scan growth.
-    await program.methods
-      .closeBurnRequest()
-      .accounts({ user: burner2.publicKey, burnRequest: burnReq })
-      .signers([burner2])
-      .rpc();
-    assert.isNull(
+    // Critical-1 regression (Fourfold audit): completed burn accounts are
+    // permanent. Rent stays locked; in exchange the PDA can never be
+    // reinitialized with a reused LP secret, and the revealed-secret claim
+    // evidence never disappears from chain state.
+    assert.isNotNull(
       await conn.getAccountInfo(burnReq),
-      "closing a completed burn must reclaim the request account"
+      "terminal burn request must persist as a permanent nullifier"
     );
   });
 
@@ -4094,25 +4077,16 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
       "F2: late claim must clear abandoned_burn_debt"
     );
 
-    // F1 burn-side regression: user revealed user_secret, so immediate close must fail.
-    await expectReject(
-      program.methods
-        .closeBurnRequest()
-        .accounts({ user: holderAb.publicKey, burnRequest: bReq })
-        .signers([holderAb])
-        .rpc(),
-      "DeadlineNotExpired"
+    // Critical-1 regression (Fourfold audit): burn close instructions are gone
+    // entirely — a revealed-secret account can never be closed and reinitialized
+    // for LP secret reuse.
+    assert.notExists(
+      (program.methods as Record<string, unknown>)["closeBurnRequest"],
+      "close_burn_request must not exist in the program interface"
     );
-    const bReqClaimed = await program.account.burnRequest.fetch(bReq);
-    await waitChainTime(conn, Number(bReqClaimed.deadline.toString()) + 10);
-    await program.methods
-      .closeBurnRequest()
-      .accounts({ user: holderAb.publicKey, burnRequest: bReq })
-      .signers([holderAb])
-      .rpc();
-    assert.isNull(
+    assert.isNotNull(
       await conn.getAccountInfo(bReq),
-      "F1: burn request must close cleanly once secret-sweep grace expires"
+      "terminal burn request must persist as a permanent nullifier"
     );
   });
 });

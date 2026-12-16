@@ -918,8 +918,4 @@ fn abandoned_burn_debt_preserves_pro_rata_auction_and_backstop_invariants() {
         .saturating_sub(abandoned);
     assert_eq!(available, wsxmr_unit / 2);
 
-    #[cfg(not(feature = "test-lifecycle"))]
-    assert_eq!(SECRET_CLOSE_GRACE_SECONDS, 7 * 86_400);
-    #[cfg(feature = "test-lifecycle")]
-    assert_eq!(SECRET_CLOSE_GRACE_SECONDS, 10);
 }

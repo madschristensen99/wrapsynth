@@ -78,10 +78,6 @@ pub const STATIC_LIQUIDATION_BPS: u64 = 8_000;
 /// the unclaimed wsXMR restoration is closed and the corresponding vault debt is
 /// extinguished, bounding the declined-proposal griefing vector.
 pub const ABANDONED_CLAIM_WINDOW: i64 = 30 * 86_400;
-#[cfg(feature = "test-lifecycle")]
-pub const SECRET_CLOSE_GRACE_SECONDS: i64 = 10;
-#[cfg(not(feature = "test-lifecycle"))]
-pub const SECRET_CLOSE_GRACE_SECONDS: i64 = 7 * 86_400;
 
 // Timeouts (seconds)
 #[cfg(feature = "test-lifecycle")]

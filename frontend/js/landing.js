@@ -11,7 +11,7 @@
 // that card to "--" rather than blanking the page. DexScreener responses
 // are cached in sessionStorage and refreshed every REFRESH_MS.
 
-import { CHAINS, loadDeployment, experimentalChainsEnabled } from './config.js?v=3.94';
+import { CHAINS, loadDeployment, experimentalChainsEnabled } from './config.js?v=3.98';
 import { wireIconFallbacks } from './chainPicker.js?v=3.95';
 
 const escapeHtml = (value) => String(value ?? '').replace(/[&<>'"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[c]));
@@ -257,7 +257,7 @@ async function readChainStats(key, client, hub, wsXMR, parseAbi, formatUnits) {
 // read through the same bundled client the app workspace uses.
 async function readSolanaStats(key) {
     const out = { supply: 0, vaults: 0, tvlUsd: 0, debtUsd: 0, xmrUsd: state.xmrUsd || 0, collUsd: 0 };
-    const sdk = await import('./solana/sdk.js?v=19');
+    const sdk = await import('./solana/sdk.js?v=20');
     const { conn, cfg: scfg, program } = sdk;
     const LAMPORTS = sdk.web3.LAMPORTS_PER_SOL;
 
@@ -299,7 +299,7 @@ async function readSolanaStats(key) {
 // reserves; with a USD-denominated collateral token this is displayable as USD.
 async function readSolanaPoolPair(key) {
     try {
-        const sdk = await import('./solana/sdk.js?v=19');
+        const sdk = await import('./solana/sdk.js?v=20');
         const pool = await sdk.program.account.marketPool.fetch(sdk.cfg.marketPool);
         const collateral = Number(pool.collateralReserve.toString()) / 1e9; // WSOL lamports
         const wsxmr = Number(pool.wsxmrReserve.toString()) / 1e8;

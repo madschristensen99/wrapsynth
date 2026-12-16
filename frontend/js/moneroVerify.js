@@ -394,5 +394,14 @@ export async function scanBlocksForPayment(daemonUrl, fromHeight, toHeight, addr
             }
         }
     }
-    return found.length ? found : lockedFound;
+    // `incomplete` marks ranges where block/transaction fetches failed after
+    // retries: those heights were never actually scanned, so callers must not
+    // advance persistent cursors past them. Locked candidates are always
+    // exposed alongside spendable ones — a time-locked output is a security
+    // signal that must never be hidden by the presence of any other output.
+    const out = found.length ? found : lockedFound;
+    out.incomplete = (blockFailures + batchFailures) > 0;
+    out.lockedCandidates = lockedFound;
+    out.spendableCandidates = found;
+    return out;
 }

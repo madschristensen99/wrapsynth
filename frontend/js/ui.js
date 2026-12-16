@@ -1,9 +1,9 @@
 // UI Controller
 // Manages all DOM interactions and updates
 
-import { DECIMALS, ASSET, explorerAddressUrl, getActiveChain, getActiveChainKey } from './config.js?v=3.94';
-import { getIconSVG } from './icons.js?v=3.94';
-import { launchMintCelebration, launchBurnAnimation } from './animations.js?v=3.94';
+import { DECIMALS, ASSET, explorerAddressUrl, getActiveChain, getActiveChainKey } from './config.js?v=3.98';
+import { getIconSVG } from './icons.js?v=3.98';
+import { launchMintCelebration, launchBurnAnimation } from './animations.js?v=3.98';
 
 const escapeHtml = (s) => String(s ?? '').replace(/[&<>'"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[c]));
 

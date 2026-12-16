@@ -27,5 +27,24 @@ export function mainnetStartupProblems({ cluster, env, cfg }) {
   if (!Number.isFinite(cfg.depositMinConfirmations) || cfg.depositMinConfirmations < 20) {
     fatal.push(`DEPOSIT_MIN_CONFIRMATIONS=${cfg.depositMinConfirmations} — must be at least 20 on mainnet`);
   }
+  // Fourfold M5: deposit verification cryptographically checks output
+  // ownership/amount but not canonical chain inclusion — a malicious or
+  // compromised remote daemon can forge mint deposit evidence. Mainnet must
+  // scan through a local validating monerod unless the operator explicitly
+  // accepts the remote-endpoint trust assumption. Loopback/loopback-hostname
+  // endpoints pass; anything else requires MONERO_ACCEPT_REMOTE_DAEMON=1.
+  const daemonEndpoints = [
+    env.MONERO_DAEMON_ADDRESS,
+    ...(env.MONERO_DAEMON_URLS || '').split(/[\s,]+/),
+    env.MONERO_DAEMON_URL,
+  ].filter(Boolean);
+  const isLoopback = (v) => /^(127\.|localhost|\[?::1\]?)(:|\/|$)/.test(String(v).replace(/^https?:\/\//, ''));
+  const remote = daemonEndpoints.filter((v) => !isLoopback(v));
+  if (remote.length && env.MONERO_ACCEPT_REMOTE_DAEMON !== '1') {
+    fatal.push(
+      `remote Monero daemon endpoint(s) configured (${remote[0]}) — mint deposit evidence is only as honest as the daemon; ` +
+      `run a local validating monerod or set MONERO_ACCEPT_REMOTE_DAEMON=1 to explicitly accept the trust assumption`
+    );
+  }
   return fatal;
 }
