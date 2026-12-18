@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 // devnet-adversarial-drills.js — gate-0 adversarial drill harness for the
-// frozen-bytes devnet soak. Resumable; safe to re-run. Each drill records
+// frozen-bytes devnet soak. Each drill records
 // evidence to devnet/devnet-drill-evidence.json.
 //
 //   node scripts/devnet-adversarial-drills.js burn-spam       # drill 1
 //   node scripts/devnet-adversarial-drills.js early-confirm   # drill 2
 //   node scripts/devnet-adversarial-drills.js late-reveal     # drill 3 (resumable, real-time)
-//   node scripts/devnet-adversarial-drills.js all
+//   node scripts/devnet-adversarial-drills.js burn-spam --resume
+//   node scripts/devnet-adversarial-drills.js check-backlog
 //
 // Drills 4-6 are operational and documented at the bottom of this file:
 // wrong-store-key LP restart, static-mode kick -> redeem_par (extends
@@ -17,6 +18,8 @@
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+const { execFileSync } = require("node:child_process");
+const { sha256, saveDrill, allSubmitted, recoverSubmission } = require("./drill-evidence");
 const {
   PublicKey, SystemProgram, Transaction, ComputeBudgetProgram,
 } = require("@solana/web3.js");
@@ -35,14 +38,28 @@ const conn = L.conn;
 const program = L.loadProgram(admin);
 const BN = anchor.BN;
 const EVIDENCE_FILE = path.join(L.KEY_DIR, "devnet-drill-evidence.json");
-const evidence = fs.existsSync(EVIDENCE_FILE)
-  ? JSON.parse(fs.readFileSync(EVIDENCE_FILE, "utf8"))
-  : { drills: {}, startedAt: new Date().toISOString() };
-function save() { fs.writeFileSync(EVIDENCE_FILE, JSON.stringify(evidence, null, 2)); }
-function record(drill, key, value) {
-  evidence.drills[drill] = evidence.drills[drill] || {};
-  evidence.drills[drill][key] = value;
-  save();
+let candidate;
+function record(name, result) {
+  saveDrill(EVIDENCE_FILE, name, { ...candidate, ...result });
+}
+
+async function verifyDeployment() {
+  if (await conn.getGenesisHash() !== "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG" ||
+      !program.programId.equals(L.PROGRAM_ID) || cfg.programId !== L.PROGRAM_ID.toBase58()) {
+    throw new Error("Expected devnet and matching config, IDL and program ID");
+  }
+  const loader = new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111");
+  const dataKey = PublicKey.findProgramAddressSync([L.PROGRAM_ID.toBuffer()], loader)[0];
+  const data = await conn.getAccountInfo(dataKey, "finalized");
+  const binarySha256 = fs.readFileSync(path.join(L.ROOT, "PRODUCTION_SHA256"), "utf8").trim();
+  // UpgradeableLoader ProgramData has a 45-byte header before the ELF.
+  if (!data?.owner.equals(loader) || data.data.readUInt32LE(0) !== 3 ||
+      sha256(data.data.subarray(45)) !== binarySha256) throw new Error("Devnet binary mismatch");
+  return {
+    programId: cfg.programId, binarySha256, deploymentSlot: data.data.readBigUInt64LE(4).toString(),
+    idlSha256: sha256(fs.readFileSync(path.join(L.ROOT, "target/idl/wrapsynth_vault_manager.json"))),
+    commit: execFileSync("git", ["rev-parse", "HEAD"], { cwd: L.ROOT, encoding: "utf8" }).trim(),
+  };
 }
 
 const globalState = new PublicKey(cfg.globalState);
@@ -87,7 +104,12 @@ async function rpcExpectFail(name, builder, signers) {
     await L.sendAndConfirm(tx, signers);
     return { failed: false };
   } catch (e) {
-    return { failed: true, error: String(e).slice(0, 400) };
+    const code = program.idl.errors.find(item => item.name === "InvalidStatus").code;
+    const expected = e.logs?.some(line => line.includes("Error Code: InvalidStatus.")) ||
+      e.message === `tx failed: {"InstructionError":[2,{"Custom":${code}}]}` ||
+      e.message === `tx failed: {"InstructionError":[1,{"Custom":${code}}]}`;
+    if (!expected) throw e;
+    return { failed: true, error: "InvalidStatus" };
   }
 }
 
@@ -95,15 +117,15 @@ function seedVaultPda(lpPub) { return L.findPda([L.VAULT_SEED, lpPub.toBuffer()]
 
 // The drill user is dedicated: never the smoke-control user or the seed user,
 // so drills cannot corrupt other fixtures' state.
-const drillUser = L.keypairOrNew("drill-user.json");
-const seedLp = L.keypairOrNew("oracle-lp-1.json");
+let drillUser, seedLp;
 
-async function fundDrillUser(wsxmrRaw) {
+async function fundDrillUser(wsxmrRaw, count = 1) {
   // SOL for fees/ATA, then a wsXMR transfer from whoever holds some (seed LP).
   const bal = await conn.getBalance(drillUser.publicKey);
-  if (bal < 0.05 * 1e9) {
+  const required = 50_000_000 + count * (await conn.getMinimumBalanceForRentExemption(512) + 20_000);
+  if (bal < required) {
     await L.sendAndConfirm(new Transaction().add(
-      SystemProgram.transfer({ fromPubkey: admin.publicKey, toPubkey: drillUser.publicKey, lamports: 0.08 * 1e9 })
+      SystemProgram.transfer({ fromPubkey: admin.publicKey, toPubkey: drillUser.publicKey, lamports: required - bal })
     ), [admin]);
   }
   const ata = wsAta(drillUser.publicKey);
@@ -133,52 +155,88 @@ async function fundDrillUser(wsxmrRaw) {
 // spammer gains nothing but fee costs. Verify all N are accepted (or the
 // vault's configured in-flight limit rejects cleanly), no account corruption,
 // and the vault stays operable for a subsequent ordinary request.
-async function drillBurnSpam() {
+async function drillBurnSpam(checkOnly = false) {
   const N = Number(process.env.DRILL_SPAM_COUNT || "50");
+  if (!Number.isInteger(N) || N < 1 || N > 50) throw new Error("DRILL_SPAM_COUNT must be 1-50");
   const vault = seedVaultPda(seedLp.publicKey);
   const amount = 1_000_000n; // 0.01 wsXMR each — small but real
-  console.log(`drill burn-spam: firing ${N} burn requests of 0.01 wsXMR each`);
-  await fundDrillUser(amount * BigInt(N) / 2n); // enough for at least half; spam topping as needed
-  const results = { accepted: 0, rejected: 0, errors: [], txs: [] };
-  const t0 = Date.now();
-  for (let i = 0; i < N; i++) {
+  const previous = fs.existsSync(EVIDENCE_FILE) &&
+    JSON.parse(fs.readFileSync(EVIDENCE_FILE, "utf8")).drills["burn-spam"];
+  const resume = checkOnly || process.argv.includes("--resume");
+  const results = resume ? previous : {
+    target: N, txs: [], requests: [], startedAt: new Date().toISOString(), verdict: "IN_PROGRESS",
+  };
+  if (resume && (!results || results.target !== N ||
+      Object.keys(candidate).some(k => results[k] !== candidate[k]))) throw new Error("No matching run");
+  if (!resume && previous?.target && !["PASS", "SMOKE"].includes(previous.verdict)) {
+    throw new Error("Existing run: use --resume or check-backlog");
+  }
+  if (checkOnly) {
+    if (!allSubmitted(results)) throw new Error("Need 50 confirmed requests");
+    const burns = await program.account.burnRequest.fetchMultiple(results.requests.map(p => new PublicKey(p)), "finalized");
+    if (burns.some(b => !b?.user.equals(drillUser.publicKey) || !b.lpVault.equals(vault) ||
+        b.wsxmrAmount.toString() !== String(amount) || b.status.slashed)) throw new Error("Unexpected burn state");
+    results.cleared = burns.filter(b => b.status.cancelled || b.status.completed).length;
+    if (results.cleared === N) {
+      results.clearedAt ||= new Date().toISOString();
+      results.verdict = "PASS";
+    } else {
+      results.verdict = "PENDING";
+      process.exitCode = 1;
+    }
+    record("burn-spam", results);
+    console.log(`Backlog cleared: ${results.cleared}/${N}`);
+    return;
+  }
+  // Never rebroadcast an uncertain submission. Resolve its permanent PDA first.
+  await recoverSubmission(results, async address => {
+    const key = new PublicKey(address);
+    const burn = await program.account.burnRequest.fetch(key, "finalized");
+    if (!burn.user.equals(drillUser.publicKey) ||
+        !burn.lpVault.equals(vault) || burn.wsxmrAmount.toString() !== String(amount)) {
+      throw new Error("Unresolved submission; inspect before continuing");
+    }
+    return conn.getSignaturesForAddress(key, { limit: 100 }, "finalized");
+  });
+  const remaining = N - results.txs.length;
+  if (!remaining && results.verdict !== "IN_PROGRESS") throw new Error("Already submitted; use check-backlog");
+  record("burn-spam", results);
+  if (remaining > 0) await fundDrillUser(amount * BigInt(remaining), remaining);
+  for (let i = results.txs.length; i < N; i++) {
     const n = await nonce();
     const id = burnRequestId(drillUser.publicKey, vault, amount, n);
     const pda = L.findPda([L.BURN_REQUEST_SEED, drillUser.publicKey.toBuffer(), id]);
     const sec = makeSecret();
-    try {
-      // top up user inventory mid-loop if the first half was consumed
-      const sig = await rpc(
-        `spam_burn_${i}`,
-        program.methods.requestBurn(
-          new BN(amount.toString()), Array.from(sec.commitment), Array.from(sec.pubKey),
-          Array.from(sec.pubKey), Array.from(id), 0
-        ).accounts({
-          user: drillUser.publicKey, vault, globalState, marketPool, burnRequest: pda,
-          userPendingReturns: pendingOf(drillUser.publicKey), wsxmrMint,
-          userWsxmrAta: wsAta(drillUser.publicKey), tokenProgram: TOKEN_2022_PROGRAM_ID,
-          systemProgram: SystemProgram.programId,
-        }),
-        [drillUser]
-      );
-      results.accepted++;
-      results.txs.push(sig);
-    } catch (e) {
-      results.rejected++;
-      if (results.errors.length < 3) results.errors.push(String(e).slice(0, 200));
-    }
+    results.pending = pda.toBase58();
+    record("burn-spam", results);
+    const sig = await rpc(
+      `spam_burn_${i}`,
+      program.methods.requestBurn(
+        new BN(amount.toString()), Array.from(sec.commitment), Array.from(sec.pubKey),
+        Array.from(sec.pubKey), Array.from(id), 0
+      ).accounts({
+        user: drillUser.publicKey, vault, globalState, marketPool, burnRequest: pda,
+        userPendingReturns: pendingOf(drillUser.publicKey), wsxmrMint,
+        userWsxmrAta: wsAta(drillUser.publicKey), tokenProgram: TOKEN_2022_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      }),
+      [drillUser]
+    );
+    results.txs.push(sig);
+    results.requests.push(results.pending);
+    delete results.pending;
+    record("burn-spam", results);
   }
-  const elapsedS = ((Date.now() - t0) / 1000).toFixed(1);
   // Post-condition: vault account still parses and debt index is consistent.
   const v = await program.account.vault.fetch(vault);
   results.vaultDebtAfter = v.normalizedDebt.toString();
-  results.elapsedSeconds = Number(elapsedS);
-  results.verdict = results.accepted > 0 && results.errors.length === 0 ? "PASS" : "REVIEW";
+  results.elapsedSeconds = (Date.now() - Date.parse(results.startedAt)) / 1000;
+  results.verdict = allSubmitted(results) ? "PENDING" : "SMOKE";
   // NOTE: cleanup of the spammed requests happens through the ordinary LP
   // daemon proposal path or natural expiry — the drill intentionally leaves
   // them open so the soak validates LP behavior under request backlog.
   record("burn-spam", results);
-  console.log(`drill burn-spam: ${results.accepted} accepted, ${results.rejected} rejected in ${elapsedS}s — verdict ${results.verdict}`);
+  console.log(`drill burn-spam: ${results.txs.length}/${N} submitted; ${results.verdict}`);
 }
 
 // ── Drill 2: early confirm_monero_lock ─────────────────────────────────────
@@ -187,6 +245,12 @@ async function drillBurnSpam() {
 // must reject it (wrong phase), and the burn must still complete normally
 // afterward, proving the premature call corrupts nothing.
 async function drillEarlyConfirm() {
+  const run = { startedAt: new Date().toISOString(), verdict: "IN_PROGRESS", txs: [] };
+  record("early-confirm", run);
+  async function submit(...args) {
+    run.txs.push(await rpc(...args));
+    record("early-confirm", run);
+  }
   const vault = seedVaultPda(seedLp.publicKey);
   const vaultEscrow = L.findPda([L.VAULT_COLLATERAL_SEED, vault.toBuffer()]);
   const amount = BigInt(process.env.DRILL_BURN_RAW || "1500000"); // default 0.015 wsXMR — sized to available seed inventory
@@ -195,7 +259,7 @@ async function drillEarlyConfirm() {
   const id = burnRequestId(drillUser.publicKey, vault, amount, n);
   const pda = L.findPda([L.BURN_REQUEST_SEED, drillUser.publicKey.toBuffer(), id]);
   const sec = makeSecret();
-  await rpc("drill2_burn_request", program.methods.requestBurn(
+  await submit("drill2_burn_request", program.methods.requestBurn(
     new BN(amount.toString()), Array.from(sec.commitment), Array.from(sec.pubKey),
     Array.from(sec.pubKey), Array.from(id), 0
   ).accounts({
@@ -211,25 +275,27 @@ async function drillEarlyConfirm() {
     }), [drillUser]);
   const lpBurn = makeSecret();
   if (!early.failed) {
-    record("early-confirm", { verdict: "FAIL", note: "confirmMoneroLock accepted before proposeHash — phase gating broken" });
-    console.log("drill early-confirm: FAIL — premature confirmation was ACCEPTED");
-    return;
+    record("early-confirm", { ...run, verdict: "FAIL" });
+    throw new Error("Premature confirmation was accepted");
   }
   // Normal completion: propose -> confirm -> finalize must all still work.
-  await rpc("drill2_propose", program.methods.proposeHash(
+  await submit("drill2_propose", program.methods.proposeHash(
     Array.from(lpBurn.commitment), Array.from(lpBurn.pubKey)
   ).accounts({ lp: seedLp.publicKey, vault, burnRequest: pda, globalState }), [seedLp]);
-  await rpc("drill2_confirm", program.methods.confirmMoneroLock().accounts({
+  await submit("drill2_confirm", program.methods.confirmMoneroLock().accounts({
     user: drillUser.publicKey, burnRequest: pda, globalState,
   }), [drillUser]);
-  await rpc("drill2_finalize", program.methods.finalizeBurn(Array.from(lpBurn.secret)).accounts({
+  await submit("drill2_finalize", program.methods.finalizeBurn(Array.from(lpBurn.secret)).accounts({
     caller: seedLp.publicKey, vaultLp: seedLp.publicKey, vault, globalState, burnRequest: pda,
     userPendingReturns: pendingOf(drillUser.publicKey), collateralMint,
     vaultCollateralEscrow: vaultEscrow, collateralEscrow: programCollateralVault,
     collateralTokenProgram: TOKEN_PROGRAM_ID, tokenProgram: TOKEN_2022_PROGRAM_ID,
     systemProgram: SystemProgram.programId,
   }), [seedLp]);
+  const burn = await program.account.burnRequest.fetch(pda);
+  if (!burn.status.completed) throw new Error("Burn did not complete");
   record("early-confirm", {
+    ...run, completed: true, request: pda.toBase58(),
     verdict: "PASS",
     rejectionEvidence: early.error,
     note: "premature confirm rejected; burn completed normally afterward",
@@ -251,14 +317,23 @@ async function drillLateReveal() {
 }
 
 async function main() {
-  const which = process.argv[2] || "all";
+  const which = process.argv[2];
+  if (!["burn-spam", "check-backlog", "early-confirm", "late-reveal", "all"].includes(which) ||
+      (process.argv.length > 3 && !(which === "burn-spam" && process.argv.slice(3).join(" ") === "--resume"))) {
+    throw new Error("Choose burn-spam [--resume], check-backlog, early-confirm, late-reveal or all");
+  }
+  candidate = await verifyDeployment();
+  seedLp = L.loadKeypair(path.join(L.KEY_DIR, "oracle-lp-1.json"));
+  drillUser = which === "check-backlog" || process.argv.includes("--resume")
+    ? L.loadKeypair(path.join(L.KEY_DIR, "drill-user.json")) : L.keypairOrNew("drill-user.json");
   console.log("adversarial drills against program", cfg.programId);
+  if (which === "check-backlog") await drillBurnSpam(true);
   if (which === "burn-spam" || which === "all") await drillBurnSpam();
   if (which === "early-confirm" || which === "all") await drillEarlyConfirm();
   if (which === "late-reveal" || which === "all") await drillLateReveal();
   console.log("evidence written to", EVIDENCE_FILE);
 }
-main().catch((e) => { console.error("DRILL FAILED:", e.message || e); save(); process.exit(1); });
+main().catch((e) => { console.error("DRILL FAILED:", e.message || e); process.exitCode = 1; });
 
 // ── Operational drills (manual, documented) ────────────────────────────────
 // DRILL 4 — wrong-store-key LP restart: on the VPS, stop solana-lp-devnet,
