@@ -32,8 +32,9 @@ import {
     loadActiveSwaps, addOrUpdateActiveSwap, removeActiveSwap,
 } from '../storage.js?v=3.98';
 import {
-    bytesToBase64, ensureSecretStoreUnlocked, encryptSecretForStorage, normalizeTrackedSecretStorage,
-} from '../secretStore.js?v=1';
+    bytesToBase64, encryptSecretForStorage, normalizeTrackedSecretStorage, mountSecretStoreControls,
+    getSecretStoreSnapshot, storedSecretUsesPassword,
+} from '../secretStore.js?v=2';
 import { combineSpendKeys, reverseHexBytes } from '../burnSweep.js?v=3.98';
 
 const {
@@ -76,7 +77,7 @@ const escapeHtml = (s) => String(s ?? '').replace(/[&<>'"]/g, (c) => ({ '&': '&a
 function trackedStateFromStorageData(data, secretHex) {
     const { pda, celebrated, createdAt, depositAddress, userPublicKeyHex, lpPublicSpendKeyHex, lpPublicViewKeyHex, sharedAddress, moneroTxHash, moneroTxHeight, restoreHeight, scanCursor, timeLockedPayment } = data;
     return {
-        secret: { secret: Buffer.from(secretHex, 'hex') },
+        secret: secretHex ? { secret: Buffer.from(secretHex, 'hex') } : null,
         pda: new PublicKey(pda),
         celebrated: !!celebrated,
         createdAt,
@@ -99,8 +100,29 @@ async function readTrackedState(kind, idHex) {
     const raw = localStorage.getItem(`sol-${kind}-${idHex}`);
     if (!raw) return null;
     const data = JSON.parse(raw);
+    // Restore metadata without decrypting. Password-protected secrets are
+    // hydrated lazily by user/action-specific flows so opening the app never
+    // produces a surprise password prompt.
+    return trackedStateFromStorageData(data, null);
+}
+
+async function hydrateTrackedSecret(kind, idHex, st = null, { interactive = true } = {}) {
+    const stateObj = kind === 'mint' ? mintState : burnState;
+    st = st || stateObj[idHex];
+    if (!st) throw new Error(`${kind} state not found in this browser`);
+    const existing = burnSecretBytes(st);
+    if (existing && existing.length === 32) return existing;
+    const raw = localStorage.getItem(`sol-${kind}-${idHex}`);
+    if (!raw) throw new Error(`missing ${kind} recovery secret in this browser`);
+    const data = JSON.parse(raw);
+    if (!interactive && storedSecretUsesPassword(data) && !getSecretStoreSnapshot().passwordUnlocked) {
+        const err = new Error('password-protected recovery secret is locked');
+        err.code = 'SECRET_STORE_PASSWORD_REQUIRED';
+        throw err;
+    }
     const secretHex = await normalizeTrackedSecretStorage(kind, idHex, data);
-    return trackedStateFromStorageData(data, secretHex);
+    st.secret = { secret: Buffer.from(secretHex, 'hex') };
+    return st.secret.secret;
 }
 
 // ── Mint capacity (mirrors mint_flow.rs initiate_mint checks) ────────────────
@@ -117,7 +139,7 @@ const BPS_DENOMINATOR = 10_000n;
 const RATIO_PRECISION = 100n;
 const ENDOGENOUS_MINT_RATIO = 150n;
 const ENDOGENOUS_LIQUIDATION_RATIO = 120n;
-const MIN_THRESHOLD_COLLATERAL = isWsolCollateral() ? 12_000_000_000n : 630_000_000n;
+const MIN_THRESHOLD_COLLATERAL = isWsolCollateral() ? 15_000_000_000n : 630_000_000n;
 const MIN_POOL_SHARES = 1_000n;
 const ORACLE_MIN_EXTERNAL_CREDIT_BPS = 500n;
 const Q64 = 1n << 64n;
@@ -264,8 +286,9 @@ function mintCapacity(v) {
     while (lo < hi) {
         const mid = (lo + hi + 1n) / 2n;
         const bond = parLockLamports(mid, thr);
-        let bootstrapOk = true;
-        if (marketRiskState && !marketRiskState.active && marketPoolState) {
+        // Debt caps bind in both oracle modes, including pending mints.
+        let bootstrapOk = false;
+        if (globalStateData && marketPoolState) {
             const globalCap = toBig(marketPoolState.bootstrapDebtCap);
             const vaultCap = toBig(marketPoolState.bootstrapVaultDebtCap);
             if (!globalCap || !vaultCap) bootstrapOk = false;
@@ -321,6 +344,7 @@ function ensureSharedUi() {
 
 function secretPublicKeyHex(st) {
     try {
+        if (st?.userPublicKeyHex) return st.userPublicKeyHex;
         if (st?.secret?.pubKey) return Buffer.from(st.secret.pubKey).toString('hex');
         const sec = burnSecretBytes(st);
         if (sec) return Buffer.from(secrets.computePublicKey(Buffer.from(sec))).toString('hex');
@@ -356,8 +380,8 @@ function requestVaultBase58(req) {
     return pk?.toBase58?.() || myVault?.pda?.toBase58?.() || '';
 }
 
-// Hover beta risk disclosure. Mandatory user disclosure per the
-// mainnet-beta runbook: LP failure pays the collateral par floor, not XMR
+// Hover risk disclosure. Mandatory user disclosure per the
+// mainnet runbook: LP failure pays the collateral par floor, not XMR
 // market value, and no pause/kill switch exists on any cluster.
 function renderSolanaRiskBanner() {
     const title = $('risk-banner-title');
@@ -368,10 +392,10 @@ function renderSolanaRiskBanner() {
     const noPause = `There is <b>no pause or kill switch</b>: no operator, admin, or multisig can freeze, halt, or reverse anything — in an incident your only protections are the supply caps, the liquidation auctions, and your own decision to exit.`;
     const close = `<b>Only deposit what you can afford to lose entirely.</b>`;
     if (isMainnet()) {
-        title.textContent = `Solana mainnet beta — real ${sym} collateral and real XMR at stake`;
-        body.innerHTML = `wsXMR is experimental, unaudited software. Supply is hard-capped and backing XMR is custodied by independent liquidity providers, not by the protocol. ${floorRisk} ${noPause} ${close}`;
+        title.textContent = `Solana mainnet — real ${sym} collateral and real XMR at stake`;
+        body.innerHTML = `wsXMR is experimental, unaudited production software. Backing XMR is custodied by independent liquidity providers, not by the protocol. ${floorRisk} ${noPause} ${close}`;
     } else {
-        title.textContent = `Solana ${clusterLabel()} beta — devnet collateral, but real mainnet XMR custody`;
+        title.textContent = `Solana ${clusterLabel()} — devnet collateral, but real mainnet XMR custody`;
         body.innerHTML = `wsXMR is experimental, unaudited software. Devnet ${sym} and wsXMR have no value, but the LP custody arrangement is the production rehearsal: backing XMR is real mainnet XMR custodied by the liquidity provider, not by the protocol. ${floorRisk} ${noPause} ${close}`;
     }
 }
@@ -494,7 +518,7 @@ async function resumeSolanaSwap(swap) {
     } else {
         const status = statusName(st.req?.status);
         if (status === 'completed' || swap.state === 'sweep-failed') {
-            showSolBurnCompletedUi(idHex).catch((e) => log('claim-keys unavailable: ' + e.message));
+            showSolBurnCompletedUi(idHex, { interactive: true }).catch((e) => log('claim-keys unavailable: ' + e.message));
         } else {
             log(`burn ${idHex.slice(0, 8)} restored — continue from the burn panel`);
         }
@@ -606,6 +630,8 @@ function buildWorkspace() {
           <button class="tab" data-sol-tab="colp">Co-LP</button>
           <button class="tab" data-sol-tab="lp">Vaults</button>
         </div>
+
+        <div id="sol-recovery-security"></div>
 
         <!-- MINT PANEL -->
         <div class="body panel" id="sol-panel-mint" data-sol-panel="mint">
@@ -942,7 +968,7 @@ async function generateQr(canvas, data) {
 
 async function loadManifestVaults() {
     // Vault discovery without getProgramAccounts or any LP HTTP service:
-    // deployment manifests declare the beta vault PDAs explicitly.
+    // deployment manifests declare the initial vault PDAs explicitly.
     try {
         const d = await loadDeployment('solana');
         manifestVaults = (d?.vaults || []).filter(Boolean);
@@ -968,7 +994,7 @@ async function checkCluster() {
 // ── Vault + balances ────────────────────────────────────────────────────────
 // getProgramAccounts (listVaults) is heavily rate-limited on the public
 // devnet RPC — prefer single-account fetches of known vault PDAs and only
-// fall back to a full scan when we don't know any vault PDA.
+// scan when the on-chain count shows additional vaults beyond the manifest.
 async function fetchVaultByPda(pdaStr) {
     try {
         const pda = new PublicKey(pdaStr);
@@ -1004,12 +1030,13 @@ async function discoverVaults() {
         // Batch decode failure — fall back to individual fetches.
         out = (await Promise.all(uniq.map(fetchVaultByPda))).filter(Boolean);
     }
-    if (!out.length) {
+    if (!out.length || !globalStateData || out.length < Number(globalStateData.vaultCount)) {
         try {
-            return await listVaults();
+            const found = new Map(out.map(row => [row.publicKey.toBase58(), row]));
+            for (const row of await listVaults()) found.set(row.publicKey.toBase58(), row);
+            return [...found.values()];
         } catch (e) {
             log('vault discovery failed (RPC rate limit?): ' + e.message);
-            return [];
         }
     }
     return out;
@@ -1355,13 +1382,6 @@ async function doMint() {
     }
     const vpda = myVault.pda;
 
-    try {
-        await ensureSecretStoreUnlocked({ create: true });
-    } catch (e) {
-        log('mint cancelled: ' + e.message);
-        return;
-    }
-
     const secret = secrets.makeSecret();
     const id = pdas.mintRequestId(wallet.publicKey, vpda, xmrAmt, secret.commitment, await nextNonce());
     const pda = pdas.mintRequestPda(id, wallet.publicKey, program.programId);
@@ -1381,9 +1401,17 @@ async function doMint() {
     // Persist recovery material before broadcast. If the transaction lands but
     // confirmation times out, the mint can still be resumed safely after reload.
     mintState[idHex] = { secret, pda, id, createdAt: Date.now() };
+    let mintSecretStorage;
+    try {
+        mintSecretStorage = await encryptSecretForStorage(Buffer.from(secret.secret).toString('hex'));
+    } catch (e) {
+        delete mintState[idHex];
+        log('mint cancelled before broadcast — recovery secret could not be stored: ' + e.message);
+        return;
+    }
     localStorage.setItem('sol-mint-' + idHex, JSON.stringify({
-        secretEncrypted: await encryptSecretForStorage(Buffer.from(secret.secret).toString('hex')),
-        secretStorage: 'pbkdf2-sha256+aes-256-gcm-v1',
+        secretEncrypted: mintSecretStorage,
+        secretStorage: mintSecretStorage.scheme,
         pda: pda.toBase58(), createdAt: Date.now(),
     }));
     syncSolanaSwap('mint', idHex, mintState[idHex], {
@@ -1435,10 +1463,30 @@ function promptRecoveryBackup(kind, idHex) {
         const flag = 'sol-backup-prompted-' + idHex;
         if (localStorage.getItem(flag)) return;
         localStorage.setItem(flag, '1');
-        log(`${kind} secret is encrypted in this browser — save the password-encrypted recovery export now too`);
+        log(`${kind} secret is encrypted in this browser — save an emergency recovery export too`);
         setTimeout(() => {
-            if (document.getElementById('sol-recovery-overlay')) return;
-            if (kind === 'mint') exportMintRecovery(); else exportBurnRecovery();
+            if (document.getElementById('sol-recovery-inline') || document.getElementById('sol-backup-nudge')) return;
+            const host = $(kind === 'mint' ? 'sol-panel-mint' : 'sol-panel-burn') || $('solana-panel');
+            if (!host) return;
+            const nudge = document.createElement('div');
+            nudge.id = 'sol-backup-nudge';
+            nudge.className = 'recovery-export-inline';
+            nudge.innerHTML = `
+              <div class="label-row"><span>Emergency recovery backup</span><button type="button" class="mini" id="sol-backup-later">×</button></div>
+              <div class="recovery-export-copy">This browser has the recovery secret encrypted locally, but browser storage can be cleared. Export an offline backup now or later from this panel.</div>
+              <div class="recovery-export-actions">
+                <button type="button" class="cta ghost" id="sol-backup-now">Back up recovery data</button>
+                <button type="button" class="cta ghost" id="sol-backup-dismiss">Later</button>
+              </div>`;
+            host.appendChild(nudge);
+            const dismiss = () => nudge.remove();
+            nudge.querySelector('#sol-backup-later')?.addEventListener('click', dismiss);
+            nudge.querySelector('#sol-backup-dismiss')?.addEventListener('click', dismiss);
+            nudge.querySelector('#sol-backup-now')?.addEventListener('click', () => {
+                nudge.remove();
+                const exporter = kind === 'mint' ? exportMintRecovery : exportBurnRecovery;
+                exporter().catch((e) => log(`${kind} recovery export unavailable: ${e.message}`));
+            });
         }, 1200);
     } catch {}
 }
@@ -1703,6 +1751,7 @@ $('sol-mint-claim')?.addEventListener('click', async () => {
     st.claiming = true;
     if (btn) { btn.disabled = true; setSolClaimLabel('Working…'); }
     try {
+        await hydrateTrackedSecret('mint', idHex, st);
         // Fresh status — reveal may already be on-chain from a prior attempt.
         let cur = await program.account.mintRequest.fetch(st.pda).catch(() => st.req);
         let curStatus = statusName(cur.status);
@@ -1984,9 +2033,10 @@ function showSolBurnComplete(amount) {
 // user secret is byte-reversed; lpSecretIsLe=true tells the shared helper that
 // the LP secret is already little-endian. The burn view key is the user secret
 // because requestBurn currently uses the same user public key as spend+view pub.
-async function showSolBurnClaimKeys(idHex) {
+async function showSolBurnClaimKeys(idHex, { interactive = false } = {}) {
     const st = burnState[idHex];
     if (!st) throw new Error('burn state not found in this browser');
+    await hydrateTrackedSecret('burn', idHex, st, { interactive });
     const req = st.req || await program.account.burnRequest.fetch(st.pda);
     if (!req || isZero32(req.revealedSecret)) {
         throw new Error('LP has not revealed the burn secret yet');
@@ -2134,6 +2184,7 @@ async function maybeShowSolMintRecovery(idHex, req) {
     if (st.mintRecoveryNextRetryAt && st.mintRecoveryNextRetryAt > Date.now()) return;
     st.mintRecoveryRunning = true;
     try {
+        await hydrateTrackedSecret('mint', idHex, st, { interactive: false });
         const userSec = burnSecretBytes(st);
         if (!userSec || userSec.length !== 32) {
             log(`mint ${idHex.slice(0, 8)} XMR recovery needs the user secret from this browser or a recovery export`);
@@ -2184,19 +2235,23 @@ async function maybeShowSolMintRecovery(idHex, req) {
         log(`mint ${idHex.slice(0, 8)} XMR recovery keys ready — import them into a Monero wallet`);
     } catch (e) {
         st.mintRecoveryNextRetryAt = Date.now() + 30000;
-        log(`mint ${idHex.slice(0, 8)} recovery scan failed: ${e.message}`);
+        if (e?.code === 'SECRET_STORE_PASSWORD_REQUIRED') {
+            log(`mint ${idHex.slice(0, 8)} XMR recovery is ready for inspection — unlock the password-protected recovery secret in Browser recovery security`);
+        } else {
+            log(`mint ${idHex.slice(0, 8)} recovery scan failed: ${e.message}`);
+        }
     } finally {
         st.mintRecoveryRunning = false;
     }
 }
 
-function showSolBurnCompletedUi(idHex) {
+function showSolBurnCompletedUi(idHex, { interactive = false } = {}) {
     setStep('sol-burn', 4, 'Completed — import the XMR claim keys below; collateral reward is in pending returns.');
     setSolBurnLoading(null);
     $('sol-burn-verify')?.classList.add('hidden');
     $('sol-burn-deadline')?.classList.add('hidden');
     setStatus('completed — claim XMR keys');
-    return showSolBurnClaimKeys(idHex);
+    return showSolBurnClaimKeys(idHex, { interactive });
 }
 
 // ── Recovery export ─────────────────────────────────────────────────────────
@@ -2245,57 +2300,110 @@ async function encryptRecoveryBundle(bundle, password) {
     };
 }
 
-async function prepareRecoveryPayload(bundle) {
-    const password = window.prompt(
-        'Password to encrypt this recovery export. Use a strong unique password. Leave empty only if you intentionally want a plaintext emergency export.'
-    );
-    if (password === null) return null;
-    if (!password) {
-        if (!window.confirm('Export SECRET recovery material in plaintext? Anyone with this file may be able to recover or steal funds.')) return null;
-        return { ...bundle, encrypted: false, warning: 'plaintext emergency export — protect this file' };
-    }
-    return encryptRecoveryBundle(bundle, password);
+function recoveryExportHost(bundle) {
+    const kind = String(bundle?.type || '').startsWith('burn') ? 'burn' : 'mint';
+    return $(`sol-panel-${kind}`) || $('solana-panel') || document.body;
 }
 
-async function showRecoveryExport(title, bundle) {
-    const payload = await prepareRecoveryPayload(bundle);
-    if (!payload) return;
-    document.getElementById('sol-recovery-overlay')?.remove();
-    const overlay = document.createElement('div');
-    overlay.id = 'sol-recovery-overlay';
-    overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.72);z-index:9999;display:flex;align-items:center;justify-content:center;padding:20px';
+function renderRecoveryPayloadPanel(panel, title, bundle, payload) {
     const text = JSON.stringify(payload, null, 2);
-    overlay.innerHTML = `
-      <div style="max-width:720px;width:100%;background:var(--bg,#111);border:1px solid var(--line-2);border-radius:12px;padding:18px;box-shadow:0 20px 60px rgba(0,0,0,.5)">
-        <div class="label-row"><span>${title}</span><button class="mini" id="sol-recovery-close">×</button></div>
-        <div style="color:var(--warning,#f5a623);font-size:12.5px;line-height:1.5;margin:8px 0">
-          This export is encrypted when a password is supplied. It still protects secret Monero key material — store it offline and do not share it.
-          The user secret alone is not always sufficient — recovery also uses the public LP key
-          and any secret revealed on-chain, as described in the bundle.
-        </div>
-        <textarea readonly style="width:100%;height:300px;background:var(--input);color:var(--fg);border:1px solid var(--line);border-radius:8px;font:11px/1.45 monospace;padding:10px">${text.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]))}</textarea>
-        <div style="display:flex;gap:8px;margin-top:10px">
-          <button class="cta ghost" id="sol-recovery-copy" style="flex:1">Copy JSON</button>
-          <button class="cta ghost" id="sol-recovery-download" style="flex:1">Download file</button>
-        </div>
+    panel.innerHTML = `
+      <div class="label-row"><span>${escapeHtml(title)}</span><button type="button" class="mini" id="sol-recovery-close">×</button></div>
+      <div class="recovery-export-warning">
+        ${payload.encrypted
+            ? 'This export is encrypted with the export password you just entered.'
+            : 'This is a plaintext emergency export. Anyone with this file may be able to recover or steal funds.'}
+        It contains secret Monero key material — store it offline and do not share it. The user secret alone is not always sufficient;
+        recovery also uses the public LP key and any secret revealed on-chain, as described in the bundle.
+      </div>
+      <textarea readonly>${escapeHtml(text)}</textarea>
+      <div class="recovery-export-actions">
+        <button type="button" class="cta ghost" id="sol-recovery-copy">Copy JSON</button>
+        <button type="button" class="cta ghost" id="sol-recovery-download">Download file</button>
       </div>`;
-    document.body.appendChild(overlay);
-    overlay.querySelector('#sol-recovery-close')?.addEventListener('click', () => overlay.remove());
-    overlay.addEventListener('click', (e) => { if (e.target === overlay) overlay.remove(); });
-    overlay.querySelector('#sol-recovery-copy')?.addEventListener('click', () => {
+    panel.querySelector('#sol-recovery-close')?.addEventListener('click', () => panel.remove());
+    panel.querySelector('#sol-recovery-copy')?.addEventListener('click', () => {
         navigator.clipboard.writeText(text).then(() => log('recovery JSON copied')).catch(() => log('copy failed — select the text manually'));
     });
-    overlay.querySelector('#sol-recovery-download')?.addEventListener('click', () => {
+    panel.querySelector('#sol-recovery-download')?.addEventListener('click', () => {
         const blob = new Blob([text], { type: 'application/json' });
         const a = document.createElement('a');
+        const requestPart = (bundle.requestId || bundle.requests?.[0]?.requestId || 'multi').slice(0, 12);
         a.href = URL.createObjectURL(blob);
-        a.download = `wrapsynth-solana-${bundle.type}-${bundle.requestId.slice(0, 12)}-recovery.json`;
+        a.download = `wrapsynth-solana-${bundle.type}-${requestPart}-recovery.json`;
         a.click();
         setTimeout(() => URL.revokeObjectURL(a.href), 5000);
     });
 }
 
+function showRecoveryExport(title, bundle) {
+    document.getElementById('sol-recovery-inline')?.remove();
+    const host = recoveryExportHost(bundle);
+    const panel = document.createElement('div');
+    panel.id = 'sol-recovery-inline';
+    panel.className = 'recovery-export-inline';
+    panel.innerHTML = `
+      <div class="label-row"><span>${escapeHtml(title)}</span><button type="button" class="mini" id="sol-recovery-cancel">×</button></div>
+      <div class="recovery-export-copy">
+        Choose how to protect this emergency recovery export. Password encryption is recommended; this password protects only the exported file and is independent from browser recovery security. Plaintext export is available only after explicit acknowledgement.
+      </div>
+      <input id="sol-recovery-export-password" type="password" autocomplete="new-password" placeholder="Password for this export file (minimum 8 characters)"
+        style="width:100%;box-sizing:border-box;background:var(--input);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:9px 10px;font-size:13px" />
+      <label style="display:flex;gap:8px;align-items:flex-start;font-size:12px;color:var(--muted);line-height:1.45;margin-top:9px">
+        <input id="sol-recovery-plain-ack" type="checkbox" style="margin-top:2px" />
+        <span>I understand a plaintext export exposes secret recovery material to anyone who obtains the file.</span>
+      </label>
+      <div id="sol-recovery-export-error" class="secret-store-error" style="display:none"></div>
+      <div class="recovery-export-actions">
+        <button type="button" class="cta ghost" id="sol-recovery-encrypted">Create encrypted export</button>
+        <button type="button" class="cta ghost" id="sol-recovery-plaintext" disabled>Plaintext export</button>
+      </div>`;
+    host.appendChild(panel);
+    panel.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+
+    const passwordInput = panel.querySelector('#sol-recovery-export-password');
+    const plaintextAck = panel.querySelector('#sol-recovery-plain-ack');
+    const plaintextBtn = panel.querySelector('#sol-recovery-plaintext');
+    const encryptedBtn = panel.querySelector('#sol-recovery-encrypted');
+    const error = panel.querySelector('#sol-recovery-export-error');
+    const showError = (text) => {
+        error.textContent = text;
+        error.style.display = text ? 'block' : 'none';
+    };
+    panel.querySelector('#sol-recovery-cancel')?.addEventListener('click', () => panel.remove());
+    plaintextAck.addEventListener('change', () => { plaintextBtn.disabled = !plaintextAck.checked; });
+
+    encryptedBtn.addEventListener('click', async () => {
+        const password = passwordInput.value;
+        if (password.length < 8) {
+            showError('Use at least 8 characters, or explicitly choose plaintext export below.');
+            return;
+        }
+        showError('');
+        encryptedBtn.disabled = true;
+        encryptedBtn.textContent = 'Encrypting…';
+        try {
+            const payload = await encryptRecoveryBundle(bundle, password);
+            renderRecoveryPayloadPanel(panel, title, bundle, payload);
+        } catch (e) {
+            encryptedBtn.disabled = false;
+            encryptedBtn.textContent = 'Create encrypted export';
+            showError('Could not encrypt the export: ' + e.message);
+        }
+    });
+
+    plaintextBtn.addEventListener('click', () => {
+        if (!plaintextAck.checked) return;
+        renderRecoveryPayloadPanel(panel, title, bundle, {
+            ...bundle,
+            encrypted: false,
+            warning: 'plaintext emergency export — protect this file',
+        });
+    });
+}
+
 async function buildMintRecoveryBundle(idHex, st) {
+    await hydrateTrackedSecret('mint', idHex, st);
     const req = st.req || await program.account.mintRequest.fetch(st.pda).catch(() => null);
     let depositAddress = null;
     if (req && !isZero32(req.lpPublicSpendKey)) {
@@ -2350,6 +2458,7 @@ async function exportMintRecovery() {
 }
 
 async function buildBurnRecoveryBundle(idHex, st) {
+    await hydrateTrackedSecret('burn', idHex, st);
     const req = st.req || await program.account.burnRequest.fetch(st.pda).catch(() => null);
     let sharedAddress = st.sharedAddress || null;
     if (!sharedAddress && req && !isZero32(req.lpPublicSpendKey)) {
@@ -2403,10 +2512,10 @@ async function exportBurnRecovery() {
 }
 
 $('sol-export-mint')?.addEventListener('click', () => {
-    if (window.confirm('Export secret recovery material for this mint? Keep the file offline and private.')) exportMintRecovery();
+    exportMintRecovery().catch((e) => log('mint recovery export unavailable: ' + e.message));
 });
 $('sol-export-burn')?.addEventListener('click', () => {
-    if (window.confirm('Export secret recovery material for this burn? Keep the file offline and private.')) exportBurnRecovery();
+    exportBurnRecovery().catch((e) => log('burn recovery export unavailable: ' + e.message));
 });
 
 // ── Burn flow ───────────────────────────────────────────────────────────────
@@ -2481,13 +2590,6 @@ async function doBurnInner() {
         return;
     }
 
-    try {
-        await ensureSecretStoreUnlocked({ create: true });
-    } catch (e) {
-        log('burn cancelled: ' + e.message);
-        return;
-    }
-
     const secret = secrets.makeSecret();
     const tryRequest = async (nonce) => {
         const id = pdas.burnRequestId(wallet.publicKey, vpda, wsxmrAmt, nonce);
@@ -2501,9 +2603,10 @@ async function doBurnInner() {
         // the first broadcast actually landed, its entry exists too.
         const earlyHex = Buffer.from(id).toString('hex');
         if (!localStorage.getItem('sol-burn-' + earlyHex)) {
+            const earlySecretStorage = await encryptSecretForStorage(Buffer.from(secret.secret).toString('hex'));
             localStorage.setItem('sol-burn-' + earlyHex, JSON.stringify({
-                secretEncrypted: await encryptSecretForStorage(Buffer.from(secret.secret).toString('hex')),
-                secretStorage: 'pbkdf2-sha256+aes-256-gcm-v1',
+                secretEncrypted: earlySecretStorage,
+                secretStorage: earlySecretStorage.scheme,
                 pda: pda.toBase58(),
                 createdAt: Date.now(),
             }));
@@ -2540,9 +2643,19 @@ async function doBurnInner() {
 
     const idHex = idHexOf(req.id);
     burnState[idHex] = { secret, pda: req.pda, id: req.id, createdAt: Date.now() };
+    // tryRequest already persisted this exact secret before broadcast. Reuse
+    // that ciphertext rather than encrypting again after the transaction lands.
+    let burnSecretRecord = null;
+    try { burnSecretRecord = JSON.parse(localStorage.getItem('sol-burn-' + idHex) || 'null'); } catch {}
+    if (!burnSecretRecord?.secretEncrypted) {
+        const burnSecretStorage = await encryptSecretForStorage(Buffer.from(secret.secret).toString('hex'));
+        burnSecretRecord = {
+            secretEncrypted: burnSecretStorage,
+            secretStorage: burnSecretStorage.scheme,
+        };
+    }
     localStorage.setItem('sol-burn-' + idHex, JSON.stringify({
-        secretEncrypted: await encryptSecretForStorage(Buffer.from(secret.secret).toString('hex')),
-        secretStorage: 'pbkdf2-sha256+aes-256-gcm-v1',
+        ...burnSecretRecord,
         pda: req.pda.toBase58(),
     }));
     syncSolanaSwap('burn', idHex, burnState[idHex], {
@@ -2673,6 +2786,7 @@ async function startBurnVerifier(idHex) {
         ]);
         const moneroRpc = getMoneroRpc();
         const daemonUrl = await moneroRpc.getConnectedUrl();
+        await hydrateTrackedSecret('burn', idHex, st, { interactive: false });
         const secretBytes = burnSecretBytes(st);
         if (!secretBytes || secretBytes.length !== 32) throw new Error('missing burn secret for verification');
         const viewKeyLe = Array.from(secretBytes, (b) => b.toString(16).padStart(2, '0')).join('');
@@ -2792,7 +2906,11 @@ async function startBurnVerifier(idHex) {
         }
     } catch (e) {
         console.warn('[sol-burn] verifier error:', e);
-        setBurnScanStatus('remote-node assisted Monero verification unavailable — use your own Monero wallet/node and confirm manually only after verifying payment');
+        if (e?.code === 'SECRET_STORE_PASSWORD_REQUIRED') {
+            setBurnScanStatus('password-protected burn secret locked — unlock it in Browser recovery security to use remote-node assisted scanning; manual verification in your own wallet remains available');
+        } else {
+            setBurnScanStatus('remote-node assisted Monero verification unavailable — use your own Monero wallet/node and confirm manually only after verifying payment');
+        }
         st.verifyNextRetryAt = Date.now() + 30000;
     } finally {
         st.verifyRunning = false;
@@ -2868,6 +2986,7 @@ async function runBurnRecovery(idHex, st, kind) {
     st.req = req;
     const vault = req.lpVault;
     try {
+        if (kind !== 'force') await hydrateTrackedSecret('burn', idHex, st);
         if (kind === 'force') {
             await walletTx(program.methods.forceSettleBurn().accounts({
                 caller: wallet.publicKey,
@@ -3158,6 +3277,7 @@ $('sol-abort-burn')?.addEventListener('click', async () => {
                 .then(() => log(`burn ${idHex.slice(0, 8)} aborted`))
                 .catch((e) => log('abort failed: ' + e.message));
         } else {
+            await hydrateTrackedSecret('burn', idHex, st);
             const secret = burnSecretBytes(st);
             if (!secret || secret.length !== 32) throw new Error('missing burn secret in this browser — export/recover first');
             await walletTx(program.methods.resolveDeclinedProposal(Array.from(secret)).accounts(accounts), wallet, {
@@ -3856,11 +3976,15 @@ async function resumeTracked() {
         if (!storageKind) continue;
         const storageId = k.slice(9);
         try {
-            // Migrate even terminal pre-hardening rows: terminal secrets can still
-            // be needed for XMR recovery/claim-key reconstruction, so they cannot
-            // simply be deleted, but they also must not remain plaintext at rest.
+            // Legacy plaintext rows migrate silently when the active mode can
+            // do so without user interaction. Password-mode rows wait for lazy
+            // migration so page load never invokes a password prompt.
             if (typeof data.secret === 'string') {
-                await normalizeTrackedSecretStorage(storageKind, storageId, data);
+                const snapshot = getSecretStoreSnapshot();
+                if (snapshot.mode === 'device' || snapshot.passwordUnlocked) {
+                    try { await normalizeTrackedSecretStorage(storageKind, storageId, data); }
+                    catch (e) { console.warn('[solana] legacy secret migration deferred:', e); }
+                }
             }
             if (storageKind === 'mint') {
                 const { celebrated, terminalStatus } = data;
@@ -3889,7 +4013,7 @@ async function resumeTracked() {
             }
         } catch (e) {
             console.warn('[solana] stored request restore stopped:', e);
-            log('encrypted recovery storage is locked — enter the recovery-storage password to resume browser-local mint/burn tracking');
+            log('could not restore browser-local mint/burn tracking; use the recovery-security panel if a password-protected secret needs unlocking');
             return;
         }
     }
@@ -3954,6 +4078,7 @@ export async function initSolanaWorkspace() {
 
     wireTabs();
     wireWorkspace();
+    mountSecretStoreControls('sol-recovery-security');
     ensureSharedUi();
     renderSolanaRiskBanner();
     renderSolanaResumeBanner();

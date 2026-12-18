@@ -1,7 +1,7 @@
 // Account page: balances + on-chain history
 import { explorerTxUrl, getActiveChain } from './config.js?v=3.98';
 import { bootChain, initChainPicker } from './chainPicker.js?v=3.95';
-import { decryptSecretFromStorage, normalizeTrackedSecretStorage } from './secretStore.js?v=1';
+import { decryptSecretFromStorage, normalizeTrackedSecretStorage, mountSecretStoreControls } from './secretStore.js?v=2';
 
 
 let allHistory = [];
@@ -189,6 +189,7 @@ function solanaExplorerUrl(kind, addr, sdk) {
 }
 
 async function initSolanaAccount() {
+  mountSecretStoreControls('recovery-security-mount');
   const prompt = document.getElementById('connect-prompt');
   if (prompt) {
     prompt.innerHTML = `

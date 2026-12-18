@@ -896,3 +896,27 @@ body:not(.js-loaded) .panel{display:none!important}
 .claim-icon svg{width:22px;height:22px;stroke-width:2.5}
 @keyframes claimPulse{0%,100%{box-shadow:0 0 20px rgba(255,107,0,.3)}50%{box-shadow:0 0 45px rgba(255,107,0,.55)}}
 @keyframes glowRotate{0%{background-position:0% 50%}50%{background-position:100% 50%}100%{background-position:0% 50%}}
+
+/* Inline recovery-security controls (non-modal) */
+.secret-store-controls{margin:10px 4px 0;padding:12px 14px;border:1px solid var(--line-2);border-radius:12px;background:rgba(255,255,255,.025)}
+.secret-store-row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.secret-store-heading{font-size:12.5px;font-weight:700;color:var(--fg)}
+.secret-store-status{font-size:11.5px;color:var(--muted);margin-top:3px}
+.secret-store-explainer{font-size:11.5px;line-height:1.55;color:var(--faint);margin-top:9px}
+.secret-store-inline{margin:10px 4px;padding:12px 14px;border:1px solid rgba(255,217,94,.38);border-radius:12px;background:rgba(255,217,94,.06)}
+.secret-store-inline-form{display:flex;flex-direction:column;gap:9px}
+.secret-store-title{font-size:13px;font-weight:700;color:var(--fg)}
+.secret-store-copy{font-size:12px;line-height:1.55;color:var(--muted)}
+.secret-store-inline input{width:100%;box-sizing:border-box;background:var(--input);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:9px 10px;font-size:13px;outline:none}
+.secret-store-inline input:focus{border-color:rgba(62,252,224,.5);box-shadow:0 0 0 3px rgba(62,252,224,.1)}
+.secret-store-error{color:var(--error,#ff5f5f);font-size:12px}
+.secret-store-actions{display:flex;gap:8px;justify-content:flex-end}
+.secret-store-actions button{padding:8px 12px;border-radius:8px;border:1px solid var(--teal);background:transparent;color:var(--teal);font-weight:650;cursor:pointer}
+.secret-store-actions .secret-store-cancel{border-color:var(--line);color:var(--muted)}
+.recovery-export-inline{margin:12px 4px 0;padding:14px;border:1px solid rgba(255,217,94,.38);border-radius:12px;background:rgba(255,217,94,.06)}
+.recovery-export-inline textarea{width:100%;height:280px;box-sizing:border-box;background:var(--input);color:var(--fg);border:1px solid var(--line);border-radius:8px;font:11px/1.45 monospace;padding:10px}
+.recovery-export-copy{font-size:12.5px;line-height:1.55;color:var(--muted);margin:8px 0}
+.recovery-export-warning{font-size:12.5px;line-height:1.55;color:var(--warning,#f5a623);margin:8px 0}
+.recovery-export-actions{display:flex;gap:8px;margin-top:10px}
+.recovery-export-actions button{flex:1}
+.secret-store-buttons{display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end}

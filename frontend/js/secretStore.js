@@ -1,15 +1,27 @@
 // Encrypted browser storage for Solana mint/burn request secrets.
-// Monero key halves must never rest in plaintext localStorage. The browser keeps
-// only AES-GCM ciphertexts; the PBKDF2 key is cached in memory for the active
-// session and never persisted. This cannot protect an already-compromised live
-// origin, but it prevents passive localStorage/profile disclosure from exposing
-// long-lived key shares.
+//
+// Default mode uses a non-extractable AES-GCM device key held in IndexedDB so
+// recovery secrets are not plaintext in localStorage and users are not forced
+// through a password flow. Password mode remains available as an explicit
+// opt-in for stronger protection against browser-profile disclosure. Password
+// entry is inline and lazy: it is requested only when a password-protected
+// secret must be decrypted or when the user enables password mode.
 
 const SECRET_STORE_META_KEY = 'solana-secret-store-v1';
+const SECRET_STORE_SETTINGS_KEY = 'solana-secret-store-settings-v1';
 const SECRET_STORE_VERIFIER = 'wrapsynth-solana-secret-store-v1';
 const SECRET_STORE_ITERATIONS = 250000;
+const PASSWORD_SCHEME = 'pbkdf2-sha256+aes-256-gcm-v1';
+const DEVICE_SCHEME = 'device-aes-256-gcm-v1';
+const DEVICE_DB_NAME = 'wrapsynth-solana-secret-store';
+const DEVICE_DB_STORE = 'keys';
+const DEVICE_KEY_ID = 'device-aes-gcm-v1';
+
 let secretStoreKey = null;
 let secretStoreUnlockPromise = null;
+let deviceStoreKey = null;
+let deviceStoreKeyPromise = null;
+let deviceDbPromise = null;
 
 export function bytesToBase64(bytes) {
     let out = '';
@@ -26,34 +38,78 @@ export function base64ToBytes(b64) {
     return out;
 }
 
+function notifySecretStoreChanged() {
+    try {
+        if (typeof window?.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+            window.dispatchEvent(new CustomEvent('wrapsynth:secretStoreChanged'));
+        }
+    } catch {}
+}
 
-function promptSecretStorePassword(message, { confirmCreate = false } = {}) {
+function readSecretStoreSettings() {
+    try {
+        return JSON.parse(localStorage.getItem(SECRET_STORE_SETTINGS_KEY) || 'null') || {};
+    } catch {
+        return {};
+    }
+}
+
+function writeSecretStoreSettings(patch) {
+    const next = { version: 1, ...readSecretStoreSettings(), ...patch };
+    localStorage.setItem(SECRET_STORE_SETTINGS_KEY, JSON.stringify(next));
+    notifySecretStoreChanged();
+    return next;
+}
+
+function preferredSecretStoreMode() {
+    return readSecretStoreSettings().mode === 'password' ? 'password' : 'device';
+}
+
+export function getSecretStoreSnapshot() {
+    return {
+        mode: preferredSecretStoreMode(),
+        passwordConfigured: !!localStorage.getItem(SECRET_STORE_META_KEY),
+        passwordUnlocked: !!secretStoreKey,
+        deviceAvailable: !!(crypto?.subtle && globalThis.indexedDB),
+    };
+}
+
+function secretStoreUiHost() {
+    return document.getElementById('sol-recovery-security')
+        || document.getElementById('recovery-security-mount')
+        || document.querySelector('.account-page')
+        || document.querySelector('.stage')
+        || document.body;
+}
+
+function promptSecretStorePassword(message, { confirmCreate = false, errorText = '' } = {}) {
     return new Promise((resolve) => {
-        const overlay = document.createElement('div');
-        overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.72);z-index:10000;display:flex;align-items:center;justify-content:center;padding:20px';
-        overlay.innerHTML = `
-          <form style="max-width:460px;width:100%;background:var(--bg,#111);border:1px solid var(--line-2,#333);border-radius:12px;padding:18px;box-shadow:0 20px 60px rgba(0,0,0,.5)">
-            <div style="color:var(--fg,#eee);font-weight:650;margin-bottom:8px">Encrypted recovery storage</div>
-            <div style="color:var(--muted,#aaa);font-size:12.5px;line-height:1.5;margin-bottom:12px"></div>
-            <input class="secret-store-password" type="password" autocomplete="current-password" placeholder="Recovery-storage password" style="width:100%;box-sizing:border-box;background:var(--input,#181818);color:var(--fg,#eee);border:1px solid var(--line,#444);border-radius:8px;padding:9px 10px;margin-bottom:10px" />
-            ${confirmCreate ? '<input class="secret-store-password-confirm" type="password" autocomplete="new-password" placeholder="Repeat password" style="width:100%;box-sizing:border-box;background:var(--input,#181818);color:var(--fg,#eee);border:1px solid var(--line,#444);border-radius:8px;padding:9px 10px;margin-bottom:10px" />' : ''}
-            <div class="secret-store-error" style="display:none;color:var(--error,#ff5f5f);font-size:12px;margin-bottom:8px"></div>
-            <div style="display:flex;gap:8px;justify-content:flex-end">
-              <button type="button" class="secret-store-cancel" style="padding:8px 12px;border-radius:8px;border:1px solid var(--line,#444);background:transparent;color:var(--muted,#aaa)">Cancel</button>
-              <button type="submit" style="padding:8px 12px;border-radius:8px;border:1px solid var(--teal,#2fe6c4);background:transparent;color:var(--teal,#2fe6c4);font-weight:650">Unlock</button>
+        document.getElementById('secret-store-inline-unlock')?.remove();
+        const panel = document.createElement('div');
+        panel.id = 'secret-store-inline-unlock';
+        panel.className = 'secret-store-inline';
+        panel.innerHTML = `
+          <form class="secret-store-inline-form">
+            <div class="secret-store-title">${confirmCreate ? 'Enable password protection' : 'Recovery password needed'}</div>
+            <div class="secret-store-copy"></div>
+            <input class="secret-store-password" type="password" autocomplete="${confirmCreate ? 'new-password' : 'current-password'}" placeholder="Recovery-storage password" />
+            ${confirmCreate ? '<input class="secret-store-password-confirm" type="password" autocomplete="new-password" placeholder="Repeat password" />' : ''}
+            <div class="secret-store-error" style="display:${errorText ? 'block' : 'none'}">${errorText}</div>
+            <div class="secret-store-actions">
+              <button type="button" class="secret-store-cancel">Cancel</button>
+              <button type="submit">${confirmCreate ? 'Enable' : 'Unlock'}</button>
             </div>
           </form>`;
-        overlay.querySelector('div[style*="line-height"]').textContent = message;
-        const form = overlay.querySelector('form');
-        const input = overlay.querySelector('.secret-store-password');
-        const confirmInput = overlay.querySelector('.secret-store-password-confirm');
-        const error = overlay.querySelector('.secret-store-error');
+        panel.querySelector('.secret-store-copy').textContent = message;
+        const form = panel.querySelector('form');
+        const input = panel.querySelector('.secret-store-password');
+        const confirmInput = panel.querySelector('.secret-store-password-confirm');
+        const error = panel.querySelector('.secret-store-error');
         const finish = (value) => {
-            overlay.remove();
+            panel.remove();
             resolve(value);
         };
-        overlay.querySelector('.secret-store-cancel').addEventListener('click', () => finish(null));
-        overlay.addEventListener('click', (e) => { if (e.target === overlay) finish(null); });
+        panel.querySelector('.secret-store-cancel').addEventListener('click', () => finish(null));
         form.addEventListener('submit', (e) => {
             e.preventDefault();
             const password = input.value;
@@ -64,9 +120,63 @@ function promptSecretStorePassword(message, { confirmCreate = false } = {}) {
             }
             finish(password);
         });
-        document.body.appendChild(overlay);
+        secretStoreUiHost()?.prepend(panel);
+        panel.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
         setTimeout(() => input.focus(), 0);
     });
+}
+
+function openDeviceDb() {
+    if (!globalThis.indexedDB) throw new Error('IndexedDB unavailable — browser device protection cannot be initialized');
+    if (deviceDbPromise) return deviceDbPromise;
+    deviceDbPromise = new Promise((resolve, reject) => {
+        const req = indexedDB.open(DEVICE_DB_NAME, 1);
+        req.onupgradeneeded = () => {
+            const db = req.result;
+            if (!db.objectStoreNames.contains(DEVICE_DB_STORE)) db.createObjectStore(DEVICE_DB_STORE);
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error || new Error('could not open recovery-key database'));
+    });
+    return deviceDbPromise;
+}
+
+function idbGet(db, key) {
+    return new Promise((resolve, reject) => {
+        const req = db.transaction(DEVICE_DB_STORE, 'readonly').objectStore(DEVICE_DB_STORE).get(key);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => reject(req.error || new Error('could not read device recovery key'));
+    });
+}
+
+function idbPut(db, key, value) {
+    return new Promise((resolve, reject) => {
+        const tx = db.transaction(DEVICE_DB_STORE, 'readwrite');
+        tx.objectStore(DEVICE_DB_STORE).put(value, key);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error || new Error('could not store device recovery key'));
+    });
+}
+
+async function getDeviceStoreKey() {
+    if (deviceStoreKey) return deviceStoreKey;
+    if (deviceStoreKeyPromise) return deviceStoreKeyPromise;
+    deviceStoreKeyPromise = (async () => {
+        if (!crypto?.subtle) throw new Error('WebCrypto unavailable — use a secure localhost or HTTPS origin');
+        const db = await openDeviceDb();
+        let key = await idbGet(db, DEVICE_KEY_ID);
+        if (!key) {
+            key = await crypto.subtle.generateKey(
+                { name: 'AES-GCM', length: 256 },
+                false,
+                ['encrypt', 'decrypt']
+            );
+            await idbPut(db, DEVICE_KEY_ID, key);
+        }
+        deviceStoreKey = key;
+        return deviceStoreKey;
+    })().finally(() => { deviceStoreKeyPromise = null; });
+    return deviceStoreKeyPromise;
 }
 
 async function deriveSecretStoreKey(password, salt, iterations = SECRET_STORE_ITERATIONS) {
@@ -127,21 +237,26 @@ export async function ensureSecretStoreUnlocked({ create = false } = {}) {
     secretStoreUnlockPromise = (async () => {
         const exists = !!localStorage.getItem(SECRET_STORE_META_KEY);
         if (!exists && !create) throw new Error('encrypted recovery storage is locked');
+        let errorText = '';
         for (let attempt = 0; attempt < 3; attempt++) {
             const password = await promptSecretStorePassword(exists
-                ? 'Enter the password for this browser’s encrypted mint/burn recovery storage.'
-                : 'Create a password for encrypted mint/burn recovery storage (minimum 8 characters). This protects Monero key halves saved in this browser.', { confirmCreate: !exists });
-            if (password === null) throw new Error('encrypted recovery storage password is required');
+                ? 'Enter the password for password-protected mint/burn recovery secrets saved in this browser.'
+                : 'Create a password (minimum 8 characters) for mint/burn recovery secrets saved in this browser. This is optional stronger protection; device protection does not require a password.', {
+                confirmCreate: !exists,
+                errorText,
+            });
+            if (password === null) throw new Error('recovery password entry was cancelled');
             if (password.length < 8) {
-                window.alert('Use at least 8 characters for the recovery-storage password.');
+                errorText = 'Use at least 8 characters for the recovery-storage password.';
                 continue;
             }
             try {
                 secretStoreKey = await unlockSecretStoreWithPassword(password, create);
+                notifySecretStoreChanged();
                 return secretStoreKey;
             } catch (e) {
                 if (attempt === 2) throw e;
-                window.alert('Could not unlock recovery storage — check the password and try again.');
+                errorText = 'Could not unlock recovery storage — check the password and try again.';
             }
         }
         throw new Error('encrypted recovery storage could not be unlocked');
@@ -149,14 +264,41 @@ export async function ensureSecretStoreUnlocked({ create = false } = {}) {
     return secretStoreUnlockPromise;
 }
 
+export async function enableSecretStorePassword() {
+    await ensureSecretStoreUnlocked({ create: true });
+    writeSecretStoreSettings({ mode: 'password' });
+}
+
+export function useDeviceSecretStore() {
+    writeSecretStoreSettings({ mode: 'device' });
+}
+
+function secretStorageScheme(data) {
+    return data?.secretEncrypted?.scheme || data?.secretStorage || PASSWORD_SCHEME;
+}
+
+export function storedSecretUsesPassword(data) {
+    if (!data?.secretEncrypted) return false;
+    return secretStorageScheme(data) !== DEVICE_SCHEME;
+}
+
 export async function encryptSecretForStorage(secretHex) {
-    const key = await ensureSecretStoreUnlocked({ create: true });
-    return encryptWithSecretStoreKey(key, secretHex);
+    if (!/^[0-9a-f]{64}$/i.test(secretHex || '')) throw new Error('request secret is malformed');
+    const mode = preferredSecretStoreMode();
+    if (mode === 'password') {
+        const key = await ensureSecretStoreUnlocked({ create: true });
+        return { ...(await encryptWithSecretStoreKey(key, secretHex.toLowerCase())), scheme: PASSWORD_SCHEME };
+    }
+    const key = await getDeviceStoreKey();
+    return { ...(await encryptWithSecretStoreKey(key, secretHex.toLowerCase())), scheme: DEVICE_SCHEME };
 }
 
 export async function decryptSecretFromStorage(data) {
     if (!data?.secretEncrypted) throw new Error('stored request secret is missing or uses an unsupported legacy format');
-    const key = await ensureSecretStoreUnlocked({ create: false });
+    const scheme = secretStorageScheme(data);
+    const key = scheme === DEVICE_SCHEME
+        ? await getDeviceStoreKey()
+        : await ensureSecretStoreUnlocked({ create: false });
     const hex = await decryptWithSecretStoreKey(key, data.secretEncrypted);
     if (!/^[0-9a-f]{64}$/i.test(hex)) throw new Error('decrypted request secret is malformed');
     return hex.toLowerCase();
@@ -164,14 +306,67 @@ export async function decryptSecretFromStorage(data) {
 
 export async function normalizeTrackedSecretStorage(kind, idHex, data) {
     if (typeof data?.secret === 'string' && /^[0-9a-f]{64}$/i.test(data.secret)) {
-        // One-way migration for pre-hardening rows: decryptability is unchanged,
-        // but the plaintext localStorage copy is removed immediately.
+        // One-way migration for pre-hardening rows. Device mode performs this
+        // silently; password rows remain decryptable and are never downgraded
+        // merely because a newer row uses device protection.
         const legacyHex = data.secret.toLowerCase();
-        data.secretEncrypted = await encryptSecretForStorage(legacyHex);
+        const encrypted = await encryptSecretForStorage(legacyHex);
+        data.secretEncrypted = encrypted;
         delete data.secret;
-        data.secretStorage = 'pbkdf2-sha256+aes-256-gcm-v1';
+        data.secretStorage = encrypted.scheme;
         localStorage.setItem(`sol-${kind}-${idHex}`, JSON.stringify(data));
         return legacyHex;
     }
     return decryptSecretFromStorage(data);
+}
+
+export function mountSecretStoreControls(container) {
+    const el = typeof container === 'string' ? document.getElementById(container) : container;
+    if (!el) return;
+
+    const render = () => {
+        if (document.getElementById('secret-store-inline-unlock')) return;
+        const snapshot = getSecretStoreSnapshot();
+        const passwordOn = snapshot.mode === 'password';
+        el.innerHTML = `
+          <div class="secret-store-controls">
+            <div class="secret-store-row">
+              <div>
+                <div class="secret-store-heading">Browser recovery security</div>
+                <div class="secret-store-status">${passwordOn
+                    ? `Password protection on${snapshot.passwordUnlocked ? ' · unlocked' : ' · locked'}`
+                    : 'Device protection on · no password required'}</div>
+              </div>
+              <div class="secret-store-buttons">
+                ${snapshot.passwordConfigured && !snapshot.passwordUnlocked ? '<button type="button" class="mini secret-store-unlock">Unlock saved secrets</button>' : ''}
+                <button type="button" class="mini secret-store-toggle">${passwordOn ? 'Use device protection' : 'Enable password'}</button>
+              </div>
+            </div>
+            <div class="secret-store-explainer">
+              Device protection encrypts recovery secrets instead of storing them plaintext, but a copied browser profile may include the device key.
+              Password protection is stronger, optional, and only asks for the password when a protected secret is needed. Entries keep the protection scheme they were written with.
+              ${snapshot.passwordConfigured && !passwordOn ? 'Older password-protected entries remain encrypted and can be unlocked when needed.' : ''}
+            </div>
+          </div>`;
+        el.querySelector('.secret-store-toggle')?.addEventListener('click', async () => {
+            try {
+                if (getSecretStoreSnapshot().mode === 'password') {
+                    useDeviceSecretStore();
+                } else {
+                    await enableSecretStorePassword();
+                }
+            } catch {}
+            render();
+        });
+        el.querySelector('.secret-store-unlock')?.addEventListener('click', async () => {
+            try { await ensureSecretStoreUnlocked({ create: false }); } catch {}
+            render();
+        });
+    };
+
+    render();
+    if (!el.dataset.secretStoreMounted) {
+        el.dataset.secretStoreMounted = '1';
+        window.addEventListener('wrapsynth:secretStoreChanged', render);
+    }
 }
