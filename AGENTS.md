@@ -288,3 +288,18 @@ The current devnet/deploy keypair `target/deploy/wrapsynth_vault_manager-keypair
 - lp-server tests: 10/10 files pass (burn-committed-payout, deterministic-secrets, secret-persistence, secret-recovery, store-encryption, safety-gates et al.)
 - lifecycle suite: 19/19 pass (12m runtime) on the test-lifecycle build of the remediated binary — including the new permanence regression tests asserting close_mint_request/close_burn_request do not exist in the program interface
 - production artifact restored post-test (mandatory step) and reproducibility-verified byte-exact: 601d85b63ac908907909aa5b839d129422dc720e3bfc26a11a61f24abce271b9
+
+## Adversarial drill state (2026-12-18)
+- Drill funding: admin `7FvX1WSggPmLNVsoQSWkYabEFHGSzetYJGfbz4vwyowU` received ~10 devnet SOL from user faucet. `solana/anchor-program/scripts/devnet-drill-inventory.js [amt]` deposits WSOL collateral + self-mints wsXMR inventory to seed LP (oracle-lp-1). Cost: ~150 lamports backing per raw wsXMR unit (15 SOL/wsXMR floor) plus 10%+ margin — exact-deficit deposits FAIL because debt-index accrual + bond+backing both draw at threshold (mint_flow.rs:162).
+- burn-spam FIRED 50/50 at ~20:45 UTC against frozen binary, verdict PENDING until backlog clears. Burns use invalid payout keys; daemon cannot service them, so they clear by natural expiry — burn_timeout is 24h on devnet. Run `node scripts/devnet-adversarial-drills.js check-backlog` after 2026-12-19 ~21:00 UTC; PASS requires all 50 cancelled/completed.
+- While spam is in flight the vault hits MaxBurnRequestsReached (cap 50) — early-confirm and any new burns on the seed vault are BLOCKED until expiry. Do not treat this as a drill failure; it is the intended saturation.
+- early-confirm needs inventory: drill user funded with 0.02 wsXMR borrowed from smoke-user.json (restore after spam refunds land). DRILL_BURN_RAW default 0.015.
+- late-reveal is covered by devnet-full-rehearsal.js mint-timeout abandonment phase — do not run it from the adversarial harness.
+- Raydium CPMM + AmmV4 program IDs exist on devnet only as NON-EXECUTABLE placeholder accounts — confirmed 2026-12-18. Zero-inventory auction rehearsal remains blocked; needs either a self-deployed CPMM build or an alternative venue decision.
+
+## Stagenet infrastructure on VPS (2026-12-18)
+- VPS root@76.13.98.87: monero CLI v0.18.5.5 at /root/monero-x86_64-linux-gnu-v0.18.5.5/ (sha256 verified against getmonero.org hashes.txt).
+- monerod --stagenet running: data /root/stagenet-data (pruned), RPC 127.0.0.1:38081, log /root/stagenet-monerod.log. Started from genesis ~20:44 UTC; sync takes hours.
+- User-side stagenet wallet-rpc on 127.0.0.1:38083 (wallet-dir /root/stagenet-wallets, log /root/stagenet-wallet-rpc.log), `rehearsal` wallet created (empty password — stagenet only).
+- All pre-existing VPS monero wallet-rpc instances point at MAINNET cakewallet daemon — including the devnet Solana LP deposit scanner on 18087. Stagenet rehearsal must wire the rehearsal LP to 38081/38083 instead.
+- Stagenet XMR must be mined (low difficulty) or fauceted after sync — no funds exist yet.
