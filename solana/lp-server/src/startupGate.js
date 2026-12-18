@@ -46,5 +46,15 @@ export function mainnetStartupProblems({ cluster, env, cfg }) {
       `run a local validating monerod or set MONERO_ACCEPT_REMOTE_DAEMON=1 to explicitly accept the trust assumption`
     );
   }
+  // Mint-serving policy must be an explicit operator decision on mainnet.
+  // The whitelist-only default fails safe (serves nobody) but a silent
+  // no-service launch is an operational incident; conversely public serving
+  // must never happen by accident. Require one of the two to be explicit:
+  //   LP_KEY_UNWHITELISTED_MINTS=1  — public minting (the launch model), or
+  //   LP_MINTER_ALLOWLIST / vault whitelist — curated serving.
+  // LP_KEY_UNWHITELISTED_MINTS=0 is accepted as an explicit curated decision.
+  if (env.LP_KEY_UNWHITELISTED_MINTS == null) {
+    fatal.push('LP_KEY_UNWHITELISTED_MINTS unset — explicitly choose public minting (1) or curated serving (0) on mainnet');
+  }
   return fatal;
 }

@@ -81,7 +81,7 @@ let preservedRpc = null;
 let preservedGpaRpc = null;
 try {
   const prev = JSON.parse(fs.readFileSync(embeddedPath, "utf8"));
-  if (prev.programId === cfg.programId) {
+  if (prev.programId === cfg.programId && prev.cluster === cfg.cluster) {
     preservedRpc = prev.rpc || null;
     preservedGpaRpc = prev.gpaRpc || null;
   }
@@ -117,11 +117,12 @@ const manifest = {
   wsxmrTokenProgram: "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
 };
 // Preserve deployment-evidence fields from a prior manifest of the same
-// program when present (binary hash, deploy signatures, LP address).
+// program AND cluster. The frozen deployment intentionally shares its ID
+// between devnet and mainnet, but not its LPs or transaction history.
 const manifestPath = path.join(REPO_ROOT, "frontend", "deployment.solana.json");
 try {
   const prev = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-  if (prev.programId === cfg.programId) {
+  if (prev.programId === cfg.programId && prev.cluster === cfg.cluster) {
     for (const k of ["lpAddress", "programDeploymentSignature", "programBinarySha256", "lastProgramDataLength", "programUpgradeSignature", "oracleBootstrap", "vaults"]) {
       if (prev[k] && manifest[k] === undefined) manifest[k] = prev[k];
     }

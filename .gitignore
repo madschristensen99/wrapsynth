@@ -344,3 +344,5 @@ solana/lp-server/kill-switch-devnet-keypair.json
 # Economic stress-test bulk artifacts — reproducible evidence, kept local
 # (multi-GB per run; regenerate with the commands in docs/ECONOMIC_STRESS_RESULTS.md)
 solana/economic-stress/results/
+solana/lp-server/stagenet-rehearsal-evidence.json
+solana/lp-server/wrong-key-drill-evidence.json

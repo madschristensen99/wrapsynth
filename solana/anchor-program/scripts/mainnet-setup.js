@@ -76,7 +76,7 @@ const LONG_WINDOW = Number(process.env.LONG_WINDOW || 24 * 60 * 60);
 if (!process.env.MIN_LIQUIDITY_SHARES || !process.env.MIN_DEPTH_COLLATERAL_RAW) {
   console.error(
     "MIN_LIQUIDITY_SHARES and MIN_DEPTH_COLLATERAL_RAW env required.\n" +
-    "Size them to the capped-beta seeding plan: the oracle activates only\n" +
+    "Size them for the future independent liquidity plan: the oracle activates only\n" +
     "above these floors, so they must be reachable by the intended initial\n" +
     "liquidity yet large enough that manipulation cost is meaningful."
   );
@@ -85,14 +85,11 @@ if (!process.env.MIN_LIQUIDITY_SHARES || !process.env.MIN_DEPTH_COLLATERAL_RAW) 
 const MIN_LIQUIDITY = new anchor.BN(process.env.MIN_LIQUIDITY_SHARES);
 const MIN_DEPTH_VALUE = new anchor.BN(process.env.MIN_DEPTH_COLLATERAL_RAW);
 
-// Bootstrap debt caps (raw 8-decimal wsXMR units). Beta cap: low four figures
-// USD of total wsXMR supply — e.g. at $400/XMR a $4000 cap is 10 wsXMR =
-// 1000000000 raw. These are consulted ONLY while the endogenous oracle is
-// inactive; they are the beta exposure limit, not a oracle price.
+// Debt caps bind in both oracle modes. Subsequent increases are timelocked.
 if (!process.env.BOOTSTRAP_GLOBAL_CAP_RAW || !process.env.BOOTSTRAP_VAULT_CAP_RAW) {
   console.error(
     "BOOTSTRAP_GLOBAL_CAP_RAW and BOOTSTRAP_VAULT_CAP_RAW env required\n" +
-    "(raw 8-decimal wsXMR units — the capped-beta exposure limit)."
+    "(raw 8-decimal wsXMR units, including pending mints)."
   );
   process.exit(1);
 }
@@ -160,6 +157,9 @@ function elfPayload(programDataBytes, artifactLen = null) {
 }
 
 async function main() {
+  if (await conn.getGenesisHash() !== "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d") {
+    throw new Error("Expected Solana mainnet-beta genesis");
+  }
   const admin = loadKeypair(
     process.env.ADMIN_KEY || `${process.env.HOME}/.config/solana/id.json`
   );
@@ -314,7 +314,7 @@ async function main() {
     console.log("market already initialized:", marketPool.toBase58());
   }
 
-  // ── 4. Bootstrap debt caps (the capped-beta exposure limit) ─────────────
+  // ── 4. Bootstrap debt caps ─────────────────────────────────────────────
   let bootstrapCapsTx = null;
   const poolNow = await program.account.marketPool.fetch(marketPool);
   if (
@@ -325,15 +325,16 @@ async function main() {
       .setBootstrapDebtCaps(BOOTSTRAP_GLOBAL_CAP, BOOTSTRAP_VAULT_CAP)
       .accounts({ authority: admin.publicKey, globalState, marketPool });
     bootstrapCapsTx = await sendAndConfirm(await builder.transaction(), [admin]);
+    const applied = await program.account.marketPool.fetch(marketPool);
+    if (!applied.bootstrapDebtCap.eq(BOOTSTRAP_GLOBAL_CAP) || !applied.bootstrapVaultDebtCap.eq(BOOTSTRAP_VAULT_CAP)) {
+      throw new Error(`Requested caps are not active; check the timelock before continuing. Transaction: ${bootstrapCapsTx}`);
+    }
     console.log("configured bootstrap debt caps:", bootstrapCapsTx);
   } else {
     console.log("bootstrap debt caps already configured");
   }
 
-  // ── 5. Beta vault creator allowlist ─────────────────────────────────────
-  // BETA_VAULT_LPS is a comma-separated list of LP pubkeys permitted to create
-  // the capped-beta vault set. There is intentionally no pause/kill-switch role:
-  // the protocol has no emergency-stop surface at all.
+  // BETA_VAULT_LPS is the legacy name for initial vault creator admission.
   const governanceTxs = {};
   governanceTxs.vaultAllowlist = {};
   for (const raw of (process.env.BETA_VAULT_LPS || "").split(",").map((x) => x.trim()).filter(Boolean)) {

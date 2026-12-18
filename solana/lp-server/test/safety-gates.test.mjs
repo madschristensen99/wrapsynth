@@ -24,6 +24,7 @@ function safeEnv() {
     MONERO_NETWORK: 'mainnet',
     LP_STORE_KEY: 'a'.repeat(64),
     LP_SECRET_SEED: 'b'.repeat(64),
+    LP_KEY_UNWHITELISTED_MINTS: '1',
   };
 }
 
@@ -50,4 +51,20 @@ test('mainnet startup gate refuses bypasses, missing keys/seed, and shallow conf
 
 test('mainnet startup gate is inert for non-mainnet clusters', () => {
   assert.deepEqual(mainnetStartupProblems({ cluster: 'devnet', env: {}, cfg: {} }), []);
+});
+
+test('mainnet startup gate requires an explicit mint-serving policy', () => {
+  const env = safeEnv();
+  delete env.LP_KEY_UNWHITELISTED_MINTS;
+  const problems = mainnetStartupProblems({
+    cluster: 'mainnet-beta', env,
+    cfg: { lpMoneroAddress: '4'.repeat(95), depositMinConfirmations: 20 },
+  });
+  assert.ok(problems.some((p) => p.includes('LP_KEY_UNWHITELISTED_MINTS')));
+  for (const explicit of ['0', '1']) {
+    assert.deepEqual(mainnetStartupProblems({
+      cluster: 'mainnet-beta', env: { ...safeEnv(), LP_KEY_UNWHITELISTED_MINTS: explicit },
+      cfg: { lpMoneroAddress: '4'.repeat(95), depositMinConfirmations: 20 },
+    }), [], `explicit ${explicit} must pass`);
+  }
 });

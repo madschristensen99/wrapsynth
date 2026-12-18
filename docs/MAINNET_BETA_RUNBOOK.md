@@ -1,9 +1,44 @@
-# wsXMR Solana mainnet beta — deployment + operations runbook
+# wsXMR Solana mainnet launch — deployment + operations runbook
 
 Status: DRAFT — gates below must be checked off before execution.
-Owner decision record: capped-beta risk envelope accepted; final launch still requires one independent review of the frozen commit. Product intent and external-liquidity requirements are defined in `docs/PRODUCT_REQUIREMENTS.md` and are mandatory launch-gate inputs. Caps + arb defense are not a substitute for that review.
+Owner decision record (revised 2026-12-18): **permanent production deployment,
+deployed once**. No capped-beta-then-relaunch sequence and no migration. The
+owner operates the first LP vault; additional independent LPs are admitted
+through the governance allowlist and the protocol grows organically. Users are
+public from day one. Conservative initial debt caps and the oracle-inactive
+bootstrap phase are launch-stage safety controls, not a separate beta product —
+caps can be raised through the timelocked governance path as capital and
+participation grow. Final launch still requires one independent review of the
+frozen commit. Product intent and external-liquidity requirements are defined
+in `docs/PRODUCT_REQUIREMENTS.md` and are mandatory launch-gate inputs. Caps +
+arb defense are not a substitute for that review.
 
 ## 0. Launch gates (all required)
+
+Run `npm --prefix solana run mainnet:readiness` from the repository root.
+For a JSON snapshot of the commit, LP tree, binary, IDL, frontend hashes and
+gate results use `npm --prefix solana run --silent mainnet:readiness -- --json`.
+This is an offline preflight, not authorization to launch. NO-GO exits 1.
+External gates remain UNVERIFIED until dedicated evidence checks exist; the
+command does not contact the cluster, validate signatures or infer approval.
+The tracked drill evidence file alone is excluded from the freeze dirty check.
+
+For an approved devnet rehearsal use the explicit modes of
+`solana/anchor-program/scripts/devnet-adversarial-drills.js` in this order:
+
+1. `burn-spam` submits 50 requests (0.5 wsXMR total plus SOL fees and rent).
+   A smaller `DRILL_SPAM_COUNT` is a smoke test only. Run one writer at a time.
+   `burn-spam --resume` uses the same count and candidate. If an uncertain
+   request cannot be resolved from its finalized PDA, stop and reconcile it
+   manually; do not retry with a fresh request ID.
+2. `check-backlog` reads finalized accounts and updates local evidence only.
+   Repeat after settlement/expiry until all 50 are cancelled or completed.
+3. `early-confirm` submits a separate burn after clearance. Only InvalidStatus
+   followed by a completed normal burn qualifies. This is not a real XMR test.
+   The `all` shortcut does not wait for clearance or prove post-backlog recovery.
+
+Archive evidence before a new run. The script replaces the latest result for
+each drill, not the entire evidence file. Only burn-spam supports resume.
 
 - [ ] Fresh one-week devnet soak and rehearsal complete on the **same frozen
       mainnet-ID binary bytes** that will be deployed to mainnet. Because the
@@ -35,7 +70,7 @@ Owner decision record: capped-beta risk envelope accepted; final launch still re
 - [ ] `LP_SECRET_SEED` generated with 32+ bytes of entropy, backed up offline in
       two independent locations, and a restore drill completed with
       `solana/lp-server/scripts/rederive-secrets.js`
-- [ ] Frontend pointed at mainnet manifest with beta-warning copy
+- [ ] Frontend pointed at mainnet manifest with the risk-disclosure copy of §7
 - [ ] Incident-response criteria written down and agreed (see §6)
 - [ ] H1/H2 remediation regression-tested on the frozen commit
 - [ ] Independent review of the exact frozen commit completed
@@ -53,7 +88,7 @@ Owner decision record: capped-beta risk envelope accepted; final launch still re
 | ENDOGENOUS ratios | 150% mint / 120% liquidation | unchanged |
 | Vault caps | per-vault max_mint + authority-configured global/per-vault bootstrap debt caps | THE security bound while oracle inactive |
 | Interactive timeouts | mint/burn `86400` seconds | LP downtime must not become a same-day par-slash exploit |
-| Burn minimum | `0.1` wsXMR for beta vaults | raises the cost of occupying all 50 interactive burn slots |
+| Burn minimum | `0.1` wsXMR for initial vaults | raises the cost of occupying all 50 interactive burn slots |
 
 **Static floor decision (R4) — DECIDED 2026-12-15**: compile-time floor is
 **15 SOL/wsXMR** (MIN_THRESHOLD_COLLATERAL = 15_000_000_000 lamports per 1e8
@@ -66,17 +101,28 @@ to 0.958 at floor 12 versus 1.164 (fully covered) at floor 15
 (docs/ECONOMIC_STRESS_RESULTS.md §5). The owner chose the conservative 15 SOL
 (~2.04× the 30d high) at a cost of ~3 SOL additional idle capital per wsXMR
 of supply capacity. Recheck the ratio at deploy time: if the 30d-high exceeds
-10, recompile higher and re-freeze. Additionally consider requiring
+10, recompile higher and re-freeze. The December 18 capital review measured a
+rolling 30-day high of 7.680 (rule minimum 11.52) — floor 15 still passes with
+~1.95× slack (docs/ECONOMIC_STRESS_RESULTS.md). Additionally consider requiring
 endogenous-active for minting on mainnet (small program change — evaluate
 after rehearsal).
 
-## 2. Beta caps (the actual security model)
+## 2. Initial debt caps (the launch-stage security model)
+
+**2026-12-18 feasibility hold:** do not adopt the simulator's 5/1 wsXMR caps
+as deployment settings. Under the current execution limits, circulating supply
+cannot support sourcing a full 1 wsXMR bid from zero inventory. See the
+[capital review](ECONOMIC_STRESS_RESULTS.md#december-18-capital-review).
+Approval requires a funded allocation across actual issuing vaults, internal
+and external liquidity, peg inventories, bidder inventory and user float.
 
 From manipulation-cost analysis: attack profit ≈ 35–80% of vault debt value;
 defense = arb-imposed hold cost ≈ 5–20× pool depth at 2–10min arb latency.
 
-- Total wsXMR supply cap for beta: **low four figures USD equivalent**
+- Total wsXMR supply cap at launch: **low four figures USD equivalent**
   (whatever the owner can cover personally — this is the write-off budget).
+  Raise it only through the timelocked governance path as collateral and
+  independent participation justify it.
 - Per-vault `max_mint_wsxmr`: ≤ 20% of supply cap.
 - Internal pool depth target: ≥ 2× largest vault backing. Deeper is safer but
   ties up LP capital; the arb latency matters more than raw depth.
@@ -86,7 +132,96 @@ defense = arb-imposed hold cost ≈ 5–20× pool depth at 2–10min arb latency
   peg inventory.
 - Peg/arbitrage inventory: ≥ 50% of internal pool depth in each token, plus a
   documented per-external-venue inventory budget, replenished.
-- One LP only at beta (the owner); curated users only.
+- The owner is the first and initially only LP. Users are public. Additional
+  independent LPs are admitted one at a time through the governance allowlist;
+  disabling the allowlist entirely for permissionless vault creation is a
+  separate timelocked governance decision that requires the P1 operator/owner
+  key split (§7 item 8) or an equivalent reviewed control first.
+
+### Raydium keeper rehearsal
+
+The external keeper modes are separate processes, not replacements for the
+internal peg keeper or ordinary kick/open/resolve worker. Use a dedicated
+wallet and journal for each. Pre-create both associated token accounts:
+canonical WSOL (funded, already wrapped) and Token-2022 wsXMR (may have zero
+balance for an auction). Reserve native SOL separately for fees. No concurrent
+wallet users, unwraps or deposits during execution: the bid's ending-balance
+guard assumes the starting WSOL balance observed at quote time.
+
+The cluster config selected by `DEVNET_CONFIG` must set `cluster` to `devnet`
+or `mainnet-beta` and have a primary `raydium-cpmm` entry in `externalPools`
+with `programId`, `poolId` and `ammConfig`. Optional A/B fields follow
+Raydium's token 0/1 order. Only metadata-only wsXMR and pools with creator
+fees disabled are supported. The client checks the genesis hash, cluster
+program, mint authorities, vaults, pool status and fee-adjusted balances.
+Raydium is never a protocol oracle input.
+
+Simulation examples from `solana/` (set `BID_KEYPAIR` and `PEG_BOT_KEYPAIR`
+to the respective wallet paths first):
+
+```bash
+BID_RAYDIUM=simulate npm run liquidate
+PEG_VENUE=raydium-cpmm PEG_DRY_RUN=1 npm run peg
+```
+
+The sourcing worker only evaluates already-open active auctions with an
+inventory shortfall. The ordinary liquidator still handles inventory-funded
+bids. Omitting `BID_RAYDIUM` selects the ordinary **acting** liquidator, not
+simulation. Inspect logs for `SIMULATED`; an idle scan is not a successful
+rehearsal. The sourcing transaction combines exact-output acquisition, bid
+and a classic SPL Token checked transfer to self that checks available WSOL
+before the no-op. Verify this guard with both passing and failing simulations
+on the target cluster before live use. There is no separate purchase fallback.
+
+Live sourcing requires `BID_RAYDIUM=live`; external peg trading requires
+`PEG_VENUE=raydium-cpmm` and `PEG_DRY_RUN=0`. Do not enable either before
+operator approval. Both require positive `RAYDIUM_MAX_TRADE_LAMPORTS`,
+`RAYDIUM_DAILY_LAMPORTS` (rolling 24-hour gross input notional in lamports,
+not realized P&L) and `RAYDIUM_JOURNAL` (absolute path to a private,
+pre-existing append-only JSONL file, initially empty). Simulation defaults
+to 0.1 SOL per trade. Defaults: `RAYDIUM_SLIPPAGE_BPS=25`,
+`RAYDIUM_MAX_IMPACT_BPS=150` including fees and slippage,
+`RAYDIUM_FEE_LAMPORTS=20000`, `RAYDIUM_MARGIN_BPS=10` for peg trades and
+`BID_MIN_PROFIT_BPS=100` for auctions. No fixed references or loss overrides
+in live external modes. Quotes expire after 10 seconds; cooldown is 60 seconds.
+
+The journal reserves each signed transaction before broadcast. Unknown or
+failed prior signatures, or a crash leaving a `.lock`, require reconciliation:
+stop the worker, verify finalized transaction history, wallet deltas and
+auction state independently, and preserve the journal and original budget.
+Never clear the journal or retry a purchase to resolve uncertainty. Record
+the winning signature, starting inventory, swap cost, payout, fees and
+remaining debt as independent launch evidence. Local tests do not qualify.
+
+## 2b. Bootstrap validation record (2026-12-18, Phase 3B)
+
+Verified against the frozen-candidate source before launch — these are facts
+about the existing program, not new requirements:
+
+1. **Later LP admission needs no redeployment.** `create_vault` is open to any
+   key while the governance allowlist is disabled; while it remains enabled,
+   admitting an additional independent LP is a single `set_vault_allowlist`
+   governance transaction. The owner operating one vault at launch does not
+   constrain the protocol's growth.
+2. **Oracle activation is impossible with a truly single vault by design**
+   (COLP_VAULT_SHARE_CAP_BPS caps one vault at 90% of min_liquidity shares, and
+   LP self-opened positions earn zero external credit). This is intentional:
+   static mode is the correct launch mode, and activation happens only once
+   genuine independent participation exists. It is not a launch gate.
+3. **Full interactive exit is the real backing constraint, not minting.**
+   `request_burn` locks 1.3× par plus the reward in idle collateral per burn.
+   At a 0.5% burn reward, servicing a simultaneous full burn of 1 wsXMR needs
+   ~19.575 idle SOL — an 18 SOL/wsXMR vault cannot service it. Size vault idle
+   collateral for the burn lock, or accept queued redemptions (§7 item 4b).
+   `economic-health` now reports `burn.maxInteractive` per vault and alerts
+   `full_interactive_exit_unavailable`.
+4. **Public minting is an explicit operator decision.** The LP daemon serves
+   only whitelisted minters by default; mainnet startup now refuses to run
+   without `LP_KEY_UNWHITELISTED_MINTS` explicitly set, so the launch cannot
+   accidentally serve nobody — or everybody.
+5. **Frontend vault discovery now follows `vaultCount`.** A manifest that
+   lists only the first vault previously hid later vaults from users; the
+   frontend cross-checks the on-chain count and scans when it grows.
 
 ## 3. Deployment sequence (single session, ~2h)
 
@@ -143,14 +278,14 @@ defense = arb-imposed hold cost ≈ 5–20× pool depth at 2–10min arb latency
    deployment can never activate the endogenous oracle — but a second
    independent vault only needs to supply the remaining ~10% of shares, and
    user-requested positions count 50% risk-weighted external credit toward the
-   separate 5%-of-shares external-credit requirement. The beta
+   separate 5%-of-shares external-credit requirement. The deployment
    therefore runs ORACLE-INACTIVE BY DESIGN until genuine external co-LP
    liquidity exists AND the authority explicitly calls `set_oracle_enabled(true)`:
-   minting is bounded by the bootstrap debt caps in both oracle modes and declared
+   minting is bounded by the debt caps in both oracle modes and declared
    vault thresholds only, static-mode kicks value deployed co-LP collateral at a
    fixed conservative 70% face haircut rather than a manipulable market print, and step 7's
-   "hold above floors" goal applies to the post-beta multi-vault phase. Do not
-   treat oracle activation as a beta launch gate. Seed enough
+   "hold above floors" goal applies once independent participation exists. Do not
+   treat oracle activation as a launch gate — public minting in static mode is intentional. Seed enough
    user-requested/external co-LP liquidity that risk-weighted external credit is
    at least 5% of shares (in practice user-requested positions must represent at
    least 10% of current shares), then keep the pool continuously above the
@@ -176,7 +311,7 @@ defense = arb-imposed hold cost ≈ 5–20× pool depth at 2–10min arb latency
    host, run `node lp-server/scripts/rederive-secrets.js` from `solana/` to diff
    rederived secrets against the ledgers before serving requests.
 10. First tortoise mint: owner executes one full lifecycle with tiny value.
-11. Open to curated beta users with caps. Third-party `request_co_lp` may remain disabled by policy, but the H2 spot/TWAP + same-slot fulfillment defenses are now part of the required frozen program build rather than optional frontend behavior.
+11. Open to the public with the initial caps. Third-party `request_co_lp` may remain disabled by policy, but the H2 spot/TWAP + same-slot fulfillment defenses are now part of the required frozen program build rather than optional frontend behavior.
 
 **sol_escrow rent note**: `initialize` permanently pre-funds the zero-data SOL
 griefing escrow to rent exemption. Without the floor, partial withdrawal
@@ -207,7 +342,7 @@ are always exactly the user-credited amounts.
 - `reconcile_global_debt` requires exactly `vault_count` unique canonical vault
   PDAs, so partial reconciliation cannot lower `global_total_debt` or loosen the
   bootstrap caps. The transaction-size/account-load limit still makes very large
-  vault counts a scaling risk, but beta's allowlist bounds that count (L4/L5).
+  vault counts a scaling risk; the allowlist bounds growth while it remains enabled (L4/L5).
 
 ## 5. Operations (always-on)
 
@@ -241,7 +376,7 @@ stop-operators-and-notify-users incident:
 - any liquidation settles at a loss vs par;
 - any unexplained discrepancy in collateral conservation reconciliation
   (cranks report);
-- external-pool depeg beyond the pre-agreed beta threshold (initially 3% for
+- external-pool depeg beyond the pre-agreed incident threshold (initially 3% for
   more than 15 minutes) that the funded peg bot cannot correct;
 - an upgrade/pause/fee-or-account-layout change on Raydium, PumpSwap, or
   Jupiter infrastructure that breaks quoting/execution — the affected bot path
@@ -253,29 +388,29 @@ stop-operators-and-notify-users incident:
 
 When the XMR/SOL ratio approaches the 15 SOL/wsXMR par floor, floor-priced
 vaults become underbacked in market terms while staying unkickable. There is
-no automated on-chain response to this regime; the mitigation is the beta debt
+no automated on-chain response to this regime; the mitigation is the debt
 caps bounding total exposure plus public warning so holders can burn/redeem
 and exit before backing erodes further.
 
-## 7. Known accepted risks (no audit — disclosed to beta users)
+## 7. Known accepted risks (no audit — disclosed to users)
 
 1. Unaudited ~1.3MB program — total loss of collateral/XMR possible.
 2. R1: liquidation lag during sustained XMR pumps (min-window design).
 3. R2 residual: deployed co-LP collateral is now haircut to 70% before it counts
-   as backing. That is intentionally conservative beta treatment, not exact
+   as backing. That is intentionally conservative treatment, not exact
    position valuation; severe gaps beyond the haircut can still impair recovery.
 4. Oracle activation now requires both risk-weighted external liquidity AND
-   the authority-held `oracle_enabled` flag; keep it false for capped beta
-   credit, but minority external credit is only a beta floor, not proof of
+   the authority-held `oracle_enabled` flag; keep it false until genuine external
+   credit exists, but minority external credit is only a floor, not proof of
    independent market support. Circular liquidity can still dominate the pool.
 4b. Redemption capacity floor (post-audit R3 decision): burn payouts are 100%
    of par but only idle (non-co-LP) collateral can back burns.
-   MIN_IDLE_REDEMPTION_BPS is raised to 40% for beta, so even a
+   MIN_IDLE_REDEMPTION_BPS is raised to 40% at launch, so even a
    maximally-deployed vault can service concurrent burns for ~30% of its debt.
    An uncooperative LP can still sit at that floor — larger redemptions must
    queue while the LP recalls co-LP liquidity. Letting a burn force a co-LP
-   unwind was rejected for beta (user-shared positions; too invasive) and is
-   post-beta work.
+   unwind was rejected for launch (user-shared positions; too invasive) and is
+   later work.
 5. Monero bridge operational security is process, not code.
 6. Whole-debt auctions only — large vaults may fail to clear.
 7. M5 economics (mandatory user disclosure): with the oracle disabled, every
@@ -287,7 +422,7 @@ and exit before backing erodes further.
    and holder exit — the protocol has no pause or kill switch, so nobody can
    freeze in-flight mints or force a stop. Users must understand:
    (a) every LP failure path pays holders the SOL par floor, not market value;
-   (b) the beta debt caps bound total exposure, not individual loss; (c) in an
+   (b) the debt caps bound total exposure, not individual loss; (c) in an
    incident the only protections are the caps, the auction/liquidation machinery
    itself, and their own decision to burn/redeem and exit.
 7b. Terminal mint and burn request accounts can be closed by their owner after
@@ -299,11 +434,11 @@ and exit before backing erodes further.
    open for 30 days after the confirmation deadline; after that permissionless
    expiry extinguishes the corresponding debt and the unclaimed wsXMR cannot be
    restored, so the deadline must be shown wherever recovery is offered.
-8. P1 deferred for the initial capped beta: the vault owner key and the LP hot
+8. P1 deferred for launch: the vault owner key and the LP hot
    operator key are not yet separate on-chain roles. The LP host therefore still
    controls withdrawals and vault-term changes for its own vault. This is
-   accepted only while global/per-vault caps remain at bootstrap levels, the LP
+   accepted only while global/per-vault caps remain at their initial levels, the LP
    allowlist remains enabled, and secrets stay encrypted at rest; raising caps
-   or admitting additional LPs requires the operator/owner split or an explicit
-   replacement control reviewed before launch.
+   or opening vault creation permissionlessly requires the operator/owner split or an explicit
+   replacement control reviewed before that governance action.
 Users must be told explicitly: only deposit what you can lose entirely.
