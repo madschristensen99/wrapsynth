@@ -8,6 +8,7 @@
     "build": "tsc -p tsconfig.json",
     "test": "npm run build --silent && node --test dist/tests/*.test.js",
     "stress:baseline": "npm run build --silent && node dist/src/cli.js baseline",
+    "stress:capital": "npm run build --silent && node dist/src/capital.js",
     "stress:all": "npm run build --silent && node dist/src/cli.js all",
     "stress:beta": "npm run build --silent && node dist/src/cli.js suite --profile beta-static",
     "stress:oracle": "npm run build --silent && node dist/src/cli.js suite --profile oracle-active",

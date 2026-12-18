@@ -5,6 +5,34 @@ This runbook tracks the week-long devnet operational test for the Tier-0-hardene
 
 ## Deployment under test
 
+### December 18 read-only economics
+
+Run `npm --prefix solana run --silent economic:health` from the repository
+root. Set `HEALTH_INTERVAL_SECONDS=900` to stream JSONL. No wallet required.
+Use `HEALTH_PEG_OWNER` and `HEALTH_BID_OWNER` for distinct public wallet
+addresses, not keypair paths. Inventory counts wrapped SOL only; missing
+accounts or configuration never imply funded keepers. `DEVNET_URL` must
+support filtered account scans. A successful read is not a healthy verdict:
+inspect `alerts` and `risk.reasons`. Amounts are raw lamports, 1e-8 wsXMR
+units or raw shares. `plan` is a cap-sized estimate at the sampled reference,
+not observed balances. `parBuffer` compares kick-eligible backing to par,
+not spendable collateral or authorized mint capacity.
+
+At confirmed slot 534512839 on 2026-12-18, 10 vaults had 0.835 wsXMR total
+debt and no pending mints, pending burn debt or bad debt. Pool depth was
+5.3846 SOL against a 5 SOL floor. Locally accruing the stored pool to bank
+time gave 6.5 SOL/wsXMR in all three windows, but governance was disabled
+with no enable scheduled and external credit was zero. The stored pool last
+updated 2026-12-16 16:15:32 UTC. Flat projected windows are not evidence
+of keeper activity. Spot exceeded the sampled independent reference by 283 bps.
+
+At unchanged reserves, a single user position of ~0.04602223 wsXMR matched
+by ~0.299144495 SOL would cover the credit shortfall including dilution.
+This is a mathematical minimum, not a transaction recommendation. Recheck
+vault share room, idle funds, post-deposit health and the market band first.
+Governance enablement is separate and timelocked. No active-oracle soak
+credit is established by this snapshot. Earlier deployment notes below are historical.
+
 ### Soak clock status (WSOL deployment)
 
 - **VPS LP vault `GSHi5i81UgBRVUhtwEgDRHZme2GhSbisNjJie8wHVfzT` provisioned 2026-12-09** with 3 SOL backing, 12 SOL/wsXMR threshold, mint 100bps / burn-reward 50bps (`lp-server/scripts/provision-vault.js` — idempotent, reusable for mainnet). The live daemon can now serve mint/burn requests.

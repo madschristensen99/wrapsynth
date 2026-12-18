@@ -6,8 +6,8 @@ import fs from 'fs';
 import path from 'path';
 import { Connection } from '@solana/web3.js';
 import { WrapSynthClient, accounts } from '../../client/client.js';
+import { assessOracle, economicHealth } from '../src/economicHealth.js';
 
-const Q64 = 1n << 64n;
 const LOOP_SECONDS = Number(process.env.SOAK_INTERVAL_SECONDS || 900);
 const ONCE = process.argv.includes('--once');
 const LOG_PATH = process.env.SOAK_LOG || '/root/solana-lp-live/devnet-soak.jsonl';
@@ -29,71 +29,6 @@ c.conn.getProgramAccounts = async (...args) => {
   }
   throw last;
 };
-
-function sampleWindow(pool, windowSec) {
-  const width = Number(pool.bucketWidth.toString());
-  const now = Number(pool.lastUpdate.toString());
-  if (!windowSec || width <= 0) return [0n, 0n];
-  if (now < Number(pool.createdAt.toString()) + windowSec) return [0n, 0n];
-  const target = now - windowSec;
-  let priceIntegral = 0n;
-  let inverseIntegral = 0n;
-  for (const bucket of pool.buckets) {
-    const index = Number(bucket.index.toString());
-    if (index <= 0) continue;
-    const start = index * width;
-    const end = start + width;
-    const overlapStart = Math.max(start, target);
-    const overlapEnd = Math.min(end, now);
-    if (overlapEnd <= overlapStart) continue;
-    const overlap = BigInt(overlapEnd - overlapStart);
-    const widthB = BigInt(width);
-    priceIntegral += (bi(bucket.priceIntegral) * overlap) / widthB;
-    inverseIntegral += (bi(bucket.inverseLiquidityIntegralQ64) * overlap) / widthB;
-  }
-  if (priceIntegral === 0n || inverseIntegral === 0n) return [0n, 0n];
-  return [priceIntegral / BigInt(windowSec), (BigInt(windowSec) * Q64) / inverseIntegral];
-}
-
-function riskSnapshot(pool) {
-  const spot = bi(pool.wsxmrReserve) === 0n
-    ? 0n
-    : (bi(pool.collateralReserve) * 100_000_000n) / bi(pool.wsxmrReserve);
-  const windows = pool.twapWindows.map((w) => Number(w.toString()));
-  const samples = windows.map((w) => sampleWindow(pool, w));
-  const prices = samples.map(([p]) => p);
-  const liqs = samples.map(([, l]) => l);
-  let active = prices.every((p) => p > 0n) && liqs.every((l) => l > 0n);
-  let harmonic = 0n;
-  if (active) {
-    harmonic = liqs.reduce((a, b) => (a < b ? a : b));
-    const totalShares = bi(pool.totalShares);
-    if (harmonic > totalShares) harmonic = totalShares;
-    const requiredExternal = (totalShares * 500n) / 10_000n;
-    const minPrice = prices.reduce((a, b) => (a < b ? a : b));
-    const wsxmrValue = (bi(pool.wsxmrReserve) * minPrice) / 100_000_000n;
-    const depth = bi(pool.collateralReserve) + wsxmrValue;
-    active = harmonic >= bi(pool.minLiquidity)
-      && harmonic >= 1_000n
-      && bi(pool.externalColpCredit) >= requiredExternal
-      && (bi(pool.minDepthValue) === 0n || depth >= bi(pool.minDepthValue));
-  }
-  const deviationBps = active && prices[0] > 0n
-    ? Number(((spot > prices[0] ? spot - prices[0] : prices[0] - spot) * 10_000n) / prices[0])
-    : null;
-  return {
-    active,
-    spot: spot.toString(),
-    shortTwap: prices[0]?.toString(),
-    mediumTwap: prices[1]?.toString(),
-    longTwap: prices[2]?.toString(),
-    harmonicLiquidity: harmonic.toString(),
-    spotShortDeviationBps: deviationBps,
-    externalCreditBpsOfShares: bi(pool.totalShares) === 0n
-      ? 0
-      : Number((bi(pool.externalColpCredit) * 10_000n) / bi(pool.totalShares)),
-  };
-}
 
 const countStatuses = (rows, getAccount) => {
   const out = {};
@@ -141,11 +76,13 @@ async function tick() {
     kickActive: !!v.kickActive,
     frozen: !!v.frozen,
   }));
-  const risk = pool ? riskSnapshot(pool) : null;
+  const economics = pool && globalState && !errors.some(e => e.startsWith('vaultScan:'))
+    ? await fetchOne('economics', () => economicHealth(globalState, pool, vaultRows, now)) : null;
+  const risk = economics?.risk ?? (pool ? await fetchOne('oracle', () => assessOracle(pool, now).risk) : null);
   const openMints = stuckRows(mintRows, (r) => r.account, ['pending', 'keyProvided', 'ready', 'secretRevealed', 'keyCancelled', 'expiredReady'], now);
   const openBurns = stuckRows(burnRows, (r) => r.account, ['requested', 'proposed', 'committed'], now);
   const openCoLp = stuckRows(colpRows, (r) => r.account, ['requested'], now);
-  const alerts = [];
+  const alerts = [...(economics?.alerts || [])];
   if (!risk?.active) alerts.push('endogenous_oracle_inactive_or_unavailable');
   if ((risk?.spotShortDeviationBps ?? 0) > 200) alerts.push('spot_short_twap_deviation_over_colp_guard');
   if (openMints.some((r) => r.expired)) alerts.push('expired_open_mint_requests');
@@ -158,6 +95,7 @@ async function tick() {
     ts: new Date().toISOString(),
     epoch: now,
     programId: c.programId.toBase58(),
+    economics,
     global: globalState && {
       totalDebt: bi(globalState.globalTotalDebt).toString(),
       nonce: bi(globalState.requestNonce).toString(),
@@ -189,7 +127,7 @@ async function tick() {
   };
 
   fs.mkdirSync(path.dirname(LOG_PATH), { recursive: true });
-  fs.appendFileSync(LOG_PATH, JSON.stringify(row) + '\n');
+  fs.appendFileSync(LOG_PATH, JSON.stringify(row, (_, v) => typeof v === 'bigint' ? String(v) : v) + '\n');
   console.log(
     `${row.ts} oracle=${risk?.active ? 'active' : 'inactive'} spot=${risk?.spot} dev=${risk?.spotShortDeviationBps}bps ` +
     `debt=${row.global?.totalDebt} vaults=${row.vaults.count} openMint=${openMints.length} openBurn=${openBurns.length} openCoLp=${openCoLp.length} ` +

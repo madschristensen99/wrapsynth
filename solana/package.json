@@ -5,6 +5,8 @@
   "type": "module",
   "description": "Shared Solana client lib + LP server workspace",
   "scripts": {
+    "mainnet:readiness": "node anchor-program/scripts/mainnet-readiness.js",
+    "economic:health": "node lp-server/scripts/economic-health.js",
     "lp": "node lp-server/server.js",
     "liquidate": "node lp-server/scripts/liquidator.js",
     "e2e": "node lp-server/scripts/lp-e2e.js",
