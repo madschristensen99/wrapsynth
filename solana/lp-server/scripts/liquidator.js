@@ -36,9 +36,10 @@ import {
 } from '@solana/spl-token';
 import { WrapSynthClient, wsol } from '../../client/client.js';
 import { referenceXmrSol, referenceXmrUsd } from '../../client/referencePrice.js';
+import { readCpmm } from '../src/raydiumCpmm.js';
+import { executeExternal, externalPolicy, sourceBid } from '../src/externalExecution.js';
+import { assessOracle } from '../src/economicHealth.js';
 import {
-  accruePoolLocal,
-  sampleWindowTwap,
   kickBacking,
   staticLiquidationThreshold,
 } from '../../client/marketMath.js';
@@ -57,6 +58,11 @@ const HAIRCUT_START_BPS = 10_000n;
 const BPS_DENOM = 10_000n;
 const WSXMR_UNIT = 100_000_000n;
 const WATCH_ONLY = process.env.WATCH_ONLY === '1';
+// Dedicated sourcing mode never runs the ordinary kick/open/unwind paths.
+const SOURCE = process.env.BID_RAYDIUM;
+if (SOURCE && (!['simulate', 'live'].includes(SOURCE) || !process.env.BID_KEYPAIR ||
+    (SOURCE === 'live' && WATCH_ONLY))) throw new Error('Expected BID_RAYDIUM=simulate|live and BID_KEYPAIR');
+const sourcePolicy = SOURCE && externalPolicy(SOURCE === 'live');
 const BID_MIN_PROFIT_BPS = BigInt(process.env.BID_MIN_PROFIT_BPS || 100);
 const BID_ALLOW_UNPROFITABLE = process.env.BID_ALLOW_UNPROFITABLE === '1';
 const LOOP_S = process.argv.includes('--loop')
@@ -64,53 +70,13 @@ const LOOP_S = process.argv.includes('--loop')
   : null;
 
 const c = WrapSynthClient.fromDevnet(
-  process.env.LP_KEYPAIR || process.env.HOME + '/.config/solana/id.json'
+  SOURCE ? process.env.BID_KEYPAIR : process.env.LP_KEYPAIR || process.env.HOME + '/.config/solana/id.json'
 );
 const me = c.payer;
 
 /** collateral base units required to cover `wsxmr` at the given threshold. */
 const required = (wsxmr, threshold) =>
   (BigInt(wsxmr) * BigInt(threshold)) / 10n ** 8n;
-
-const Q64 = 1n << 64n;
-// sampleWindowJs delegates to the shared mirror of the fixed on-chain sampler
-// (utils/market.rs). It prorates buckets by FILLED seconds — the M2 fix — never
-// by nominal bucket width. `now` is the pool's (locally accrued) lastUpdate.
-function sampleWindowJs(pool, windowSec) {
-  const now = Number(pool.lastUpdate.toString());
-  return sampleWindowTwap(pool, windowSec, now);
-}
-
-function endogenousLiquidationThreshold(rawPool) {
-  // Mirror the on-chain read path: coverage evaluation accrues the pool at the
-  // transaction clock before sampling, so emulate that accrual locally.
-  const now = Math.floor(Date.now() / 1000);
-  const pool = accruePoolLocal(rawPool, now);
-  if (!BigInt(pool.oracleEnabled?.toString() || 0)) return null;
-  const windows = pool.twapWindows.map((w) => Number(w.toString()));
-  const samples = windows.map((w) => sampleWindowJs(pool, w));
-  if (samples.some(([p, l]) => p === 0n || l === 0n)) return null;
-  let minLiq = samples.map(([, l]) => l).reduce((a, b) => (a < b ? a : b));
-  const shares = BigInt(pool.totalShares.toString());
-  if (shares < minLiq) minLiq = shares;
-  if (minLiq < BigInt(pool.minLiquidity.toString()) || minLiq < 1000n) return null;
-  // Match the on-chain circularity guard: activation requires at least 5% of
-  // total shares in risk-weighted external credit.
-  const externalCredit = BigInt(pool.externalColpCredit?.toString() || 0);
-  if (externalCredit * 10_000n < shares * 500n) return null;
-  const prices = samples.map(([p]) => p);
-  const minPrice = prices.reduce((a, b) => (a < b ? a : b));
-  const maxPrice = prices.reduce((a, b) => (a > b ? a : b));
-  if (BigInt(pool.minDepthValue.toString()) > 0n) {
-    const wVal = (BigInt(pool.wsxmrReserve.toString()) * minPrice) / 10n ** 8n;
-    const depth = BigInt(pool.collateralReserve.toString()) + wVal;
-    if (depth < BigInt(pool.minDepthValue.toString())) return null;
-  }
-  return {
-    liquidationThreshold: (minPrice * 120n) / 100n,
-    mintThreshold: (maxPrice * 150n + 99n) / 100n,
-  };
-}
 
 function phaseOf(auction, now) {
   if (!auction.active) return 'NONE';
@@ -143,7 +109,7 @@ let extPriceCache = null;
 let extPriceAt = 0;
 async function fetchExternalPricePerWsxmr() {
   if (process.env.BID_REF_PRICE_RAW) return BigInt(process.env.BID_REF_PRICE_RAW);
-  if (extPriceCache && Date.now() - extPriceAt < 45_000) return extPriceCache;
+  if (!SOURCE && extPriceCache && Date.now() - extPriceAt < 45_000) return extPriceCache;
   let collPerXmr = 0;
   if (c.isNativeWsol) {
     const ref = await referenceXmrSol().catch(() => null);
@@ -184,11 +150,8 @@ async function evaluateBidProfitability(auction, debt, pool, now) {
       const spot = (cr * WSXMR_UNIT) / wr;
       if (spot > refPrice) refPrice = spot;
     }
-    const risk = endogenousLiquidationThreshold(pool);
-    if (risk) {
-      const twapMax = (risk.mintThreshold * 100n) / 150n;
-      if (twapMax > refPrice) refPrice = twapMax;
-    }
+    const assessment = assessOracle(pool, Math.max(now, Number(pool.lastUpdate)));
+    if (assessment.risk.active && assessment.maxPrice > refPrice) refPrice = assessment.maxPrice;
   }
   const ext = await fetchExternalPricePerWsxmr().catch(() => null);
   if (ext && ext > refPrice) refPrice = ext;
@@ -202,6 +165,8 @@ async function evaluateBidProfitability(auction, debt, pool, now) {
     xBps,
     payout,
     debtCost,
+    refPrice,
+    externalPrice: ext,
     minPayout,
     reason: payout >= minPayout ? 'profitable' : 'waiting for higher X(t)',
   };
@@ -427,7 +392,7 @@ async function pass() {
         `debt ${debt} free ${free} needed ${needed} ` +
         `kick=${v.kickActive} frozen=${v.frozen}`
     );
-    if (WATCH_ONLY) continue;
+    if ((WATCH_ONLY && !SOURCE) || (SOURCE && !v.kickActive)) continue;
 
     // ── Active auction on this vault? ────────────────────────────────────
     const aucKey = auctionPda(vaultKey, c.programId);
@@ -436,6 +401,7 @@ async function pass() {
         c.program.account.auction.fetch(aucKey)
       );
       const phase = phaseOf(auction, now);
+      if (SOURCE && (phase !== 'ACTIVE' || !auction.auctionOpened)) continue;
       console.log(`    auction phase: ${phase}`);
       const bondEscrow = auctionBondEscrowPda(vaultKey, c.programId);
       const vaultEscrow = vaultCollateralEscrowPda(vaultKey, c.programId);
@@ -444,7 +410,7 @@ async function pass() {
       // deployed co-LP collateral and in-flight burns — before open_auction or
       // resolve_kick can succeed. Both unwind_co_lp and resolve_burn_for_auction
       // are permissionless while a kick is active.
-      if (phase !== 'GRACE' && phase !== 'NONE') {
+      if (!SOURCE && phase !== 'GRACE' && phase !== 'NONE') {
         const fresh = await prepareAuction(vaultKey, auction);
         const burnsOpen = Number(fresh.activeBurnCount?.toString() || 0);
         const deployed = BigInt(fresh.deployedCollateral?.toString() || 0);
@@ -525,38 +491,46 @@ async function pass() {
       const ata = getAssociatedTokenAddressSync(
         c.wsxmrMint, me.publicKey, true, TOKEN_2022_PROGRAM_ID
       );
-      const bal = await getAccount(c.conn, ata, undefined, TOKEN_2022_PROGRAM_ID)
-        .then((a) => BigInt(a.amount.toString()))
-        .catch(() => 0n);
-      if (bal < bidDebt) {
-        console.log(`    active auction profitable at X=${prof.xBps}bps, need ${bidDebt} wsXMR — have ${bal}`);
-        continue;
-      }
       try {
         const bidderCollAta = getAssociatedTokenAddressSync(c.collateralMint, me.publicKey, true, TOKEN_PROGRAM_ID);
+        const bid = c.program.methods.bid().accounts({
+          bidder: me.publicKey,
+          vault: vaultKey,
+          auction: aucKey,
+          collateralMint: c.collateralMint,
+          kickerPendingReturns: c.pendingReturns(auction.kicker),
+          programCollateralPool: c.programCollateralVault,
+          bidderCollateralAta: bidderCollAta,
+          bondEscrow,
+          globalState: c.globalState,
+          wsxmrMint: c.wsxmrMint,
+          bidderWsxmrAta: ata,
+          vaultCollateralEscrow: vaultEscrow,
+          collateralTokenProgram: TOKEN_PROGRAM_ID,
+          tokenProgram: TOKEN_2022_PROGRAM_ID,
+        });
+        if (SOURCE) {
+          if (!prof.externalPrice) throw new Error('Independent reference required for sourcing');
+          const market = await readCpmm(c);
+          if (market.ws.balance >= bidDebt) {
+            console.log('    inventory covers debt; no external sourcing needed');
+            continue;
+          }
+          const plan = sourceBid(market, bidDebt, prof.payout, prof.refPrice,
+            BID_MIN_PROFIT_BPS, sourcePolicy, await bid.instruction());
+          await executeExternal(c, market, plan, sourcePolicy);
+          continue;
+        }
+        const { amount: bal } = await getAccount(c.conn, ata, undefined, TOKEN_2022_PROGRAM_ID);
+        if (bal < bidDebt) {
+          console.log(`    active auction profitable at X=${prof.xBps}bps, need ${bidDebt} wsXMR — have ${bal}`);
+          continue;
+        }
         const pre = await ataCreations([
           { ata: bidderCollAta, owner: me.publicKey, mint: c.collateralMint, programId: TOKEN_PROGRAM_ID },
         ]);
         const post = wsol.unwrapSolInstructions(me.publicKey, c.collateralMint);
-        const sig = await c.rpcIx(
-          c.program.methods.bid().accounts({
-            bidder: me.publicKey,
-            vault: vaultKey,
-            auction: aucKey,
-            collateralMint: c.collateralMint,
-            kickerPendingReturns: c.pendingReturns(auction.kicker),
-            programCollateralPool: c.programCollateralVault,
-            bidderCollateralAta: bidderCollAta,
-            bondEscrow,
-            globalState: c.globalState,
-            wsxmrMint: c.wsxmrMint,
-            bidderWsxmrAta: ata,
-            vaultCollateralEscrow: vaultEscrow,
-            collateralTokenProgram: TOKEN_PROGRAM_ID,
-            tokenProgram: TOKEN_2022_PROGRAM_ID,
-          }).preInstructions(pre).postInstructions(post),
-          []
-        );
+        const sig = await c.rpcIx(bid.preInstructions(pre).postInstructions(post), []);
         console.log(`    BID — cleared ${bidDebt} debt at X=${prof.xBps}bps (payout ${prof.payout} >= min ${prof.minPayout}) — ${sig}`);
       } catch (e) {
         console.log(`    bid failed: ${e.message?.slice(0, 120)}`);
@@ -576,16 +550,20 @@ async function pass() {
       pool = await c.fetchRetry(() =>
         c.program.account.marketPool.fetch(c.marketPool)
       );
-      const risk = endogenousLiquidationThreshold(pool);
-      if (risk) {
-        liqThreshold = risk.liquidationThreshold;
+      const assessment = assessOracle(pool, Math.max(now, Number(pool.lastUpdate)));
+      pool = assessment.pool;
+      if (assessment.risk.active) {
+        liqThreshold = assessment.liquidationThreshold;
         oracleNote = 'endogenous';
         oracleActive = true;
       }
-    } catch {}
+    } catch (error) {
+      console.warn(`    skipping kick: unavailable market data (${error.message})`);
+      continue;
+    }
     // Shared M1/L2 mirror: inactive-or-floored-out oracle uses the fixed 70%
     // face haircut; only fully active endogenous mode uses conservative TWAP.
-    const backing = pool ? kickBacking(pool, v, now, oracleActive) : free;
+    const backing = kickBacking(pool, v, pool.lastUpdate, oracleActive);
     const neededLiq = required(obligations, liqThreshold);
     if (backing >= neededLiq) continue;
     console.log(`    undercovered at ${oracleNote} terms: backing ${backing} < required ${neededLiq}`);

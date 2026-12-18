@@ -33,6 +33,8 @@ import { ComputeBudgetProgram } from '@solana/web3.js';
 import BN from 'bn.js';
 import { WrapSynthClient, wsol } from '../../client/client.js';
 import { referenceXmrSol, referenceXmrUsd } from '../../client/referencePrice.js';
+import { readCpmm } from '../src/raydiumCpmm.js';
+import { executeExternal, externalPolicy, pegTrade } from '../src/externalExecution.js';
 
 const INTERVAL_MS = Number(process.env.PEG_INTERVAL_MS || 15_000);
 const DRIFT_BPS = BigInt(process.env.PEG_DRIFT_BPS || 30);
@@ -40,6 +42,9 @@ const MAX_TRADE_PCT = BigInt(process.env.PEG_MAX_TRADE_PCT || 25);
 const SLIPPAGE_BPS = BigInt(process.env.PEG_SLIPPAGE_BPS || 25);
 const MIN_SOL = BigInt(Math.floor(Number(process.env.PEG_MIN_SOL || 0.01) * 1e9));
 const DRY_RUN = process.env.PEG_DRY_RUN !== '0';
+const VENUE = process.env.PEG_VENUE || 'internal';
+if (!['internal', 'raydium-cpmm'].includes(VENUE)) throw new Error('Unknown PEG_VENUE');
+const external = VENUE === 'raydium-cpmm' && externalPolicy(!DRY_RUN);
 const HEARTBEAT_TICKS = 8;
 const WSXMR_UNIT = 100_000_000n;
 const BPS = 10_000n;
@@ -137,6 +142,17 @@ async function tick() {
         return;
       }
       collRef = { price: 1, src: 'fixed-1' };
+    }
+    if (external) {
+      if (!c.isNativeWsol || !(ref.ratio > 0)) throw new Error('Independent WSOL reference required');
+      if (BigInt(await c.conn.getBalance(keeper.publicKey)) < MIN_SOL) throw new Error('Low SOL');
+      const market = await readCpmm(c);
+      if (!market.ws.balance || !market.sol.balance) console.warn('[raydium] one-sided keeper inventory');
+      const target = BigInt(Math.round(ref.ratio * 1e9));
+      const plan = pegTrade(market, target, DRIFT_BPS, MAX_TRADE_PCT, external);
+      if (plan) await executeExternal(c, market, plan, external);
+      else if (ticks === 1 || ticks % HEARTBEAT_TICKS === 0) console.log(`[raydium] no profitable drift; target=${target}`);
+      return;
     }
     const pool = await c.fetchRetry(() => c.program.account.marketPool.fetch(c.marketPool));
     const collateralReserve = BigInt(pool.collateralReserve.toString());
@@ -243,7 +259,7 @@ async function tick() {
 }
 
 async function main() {
-  console.log(`[peg-sol] keeper ${keeper.publicKey.toBase58()} | pool ${c.marketPool.toBase58()} | drift>${DRIFT_BPS}bps every ${INTERVAL_MS / 1000}s${DRY_RUN ? ' | DRY RUN' : ' | LIVE'}`);
+  console.log(`[peg-sol] keeper ${keeper.publicKey.toBase58()} | venue ${VENUE} | drift>${DRIFT_BPS}bps every ${INTERVAL_MS / 1000}s${DRY_RUN ? ' | DRY RUN' : ' | LIVE'}`);
   await tick();
   setInterval(tick, INTERVAL_MS);
 }
