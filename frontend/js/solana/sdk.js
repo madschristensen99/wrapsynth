@@ -47088,7 +47088,11 @@ var BURN_EVENT_ACTIONS = Object.freeze({
   7: "cancelled",
   8: "proposalDeclined",
   9: "abandoned",
-  10: "forceSettled"
+  10: "forceSettled",
+  11: "abandonedExpired",
+  12: "marketSettled",
+  13: "commitParked",
+  14: "slashClaimExpired"
 });
 var parsers = /* @__PURE__ */ new WeakMap();
 function parserFor(program2) {
@@ -49767,6 +49771,115 @@ var idl_default = {
       args: []
     },
     {
+      name: "expire_slash_claim",
+      docs: [
+        "Permissionless: return a long-unclaimed slash claim to the vault."
+      ],
+      discriminator: [
+        200,
+        169,
+        214,
+        157,
+        219,
+        135,
+        15,
+        213
+      ],
+      accounts: [
+        {
+          name: "caller",
+          docs: [
+            "Permissionless: pays only transaction fees."
+          ],
+          signer: true
+        },
+        {
+          name: "vault",
+          writable: true,
+          pda: {
+            seeds: [
+              {
+                kind: "const",
+                value: [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                kind: "account",
+                path: "vault.lp_address",
+                account: "Vault"
+              }
+            ]
+          }
+        },
+        {
+          name: "global_state",
+          writable: true,
+          pda: {
+            seeds: [
+              {
+                kind: "const",
+                value: [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108,
+                  95,
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          name: "burn_request",
+          writable: true,
+          pda: {
+            seeds: [
+              {
+                kind: "const",
+                value: [
+                  98,
+                  117,
+                  114,
+                  110,
+                  95,
+                  114,
+                  101,
+                  113,
+                  117,
+                  101,
+                  115,
+                  116
+                ]
+              },
+              {
+                kind: "account",
+                path: "burn_request.user",
+                account: "BurnRequest"
+              },
+              {
+                kind: "account",
+                path: "burn_request.request_id",
+                account: "BurnRequest"
+              }
+            ]
+          }
+        }
+      ],
+      args: []
+    },
+    {
       name: "finalize_burn",
       discriminator: [
         214,
@@ -51645,6 +51758,116 @@ var idl_default = {
               {
                 kind: "account",
                 path: "vault"
+              }
+            ]
+          }
+        }
+      ],
+      args: []
+    },
+    {
+      name: "park_expired_commit",
+      docs: [
+        "Permissionless: free the slot of a committed burn whose LP never revealed,",
+        "keeping the requester's par claim reserved."
+      ],
+      discriminator: [
+        59,
+        22,
+        207,
+        118,
+        199,
+        222,
+        209,
+        237
+      ],
+      accounts: [
+        {
+          name: "caller",
+          docs: [
+            "Permissionless: pays only transaction fees."
+          ],
+          signer: true
+        },
+        {
+          name: "vault",
+          writable: true,
+          pda: {
+            seeds: [
+              {
+                kind: "const",
+                value: [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                kind: "account",
+                path: "vault.lp_address",
+                account: "Vault"
+              }
+            ]
+          }
+        },
+        {
+          name: "global_state",
+          writable: true,
+          pda: {
+            seeds: [
+              {
+                kind: "const",
+                value: [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108,
+                  95,
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          name: "burn_request",
+          writable: true,
+          pda: {
+            seeds: [
+              {
+                kind: "const",
+                value: [
+                  98,
+                  117,
+                  114,
+                  110,
+                  95,
+                  114,
+                  101,
+                  113,
+                  117,
+                  101,
+                  115,
+                  116
+                ]
+              },
+              {
+                kind: "account",
+                path: "burn_request.user",
+                account: "BurnRequest"
+              },
+              {
+                kind: "account",
+                path: "burn_request.request_id",
+                account: "BurnRequest"
               }
             ]
           }
@@ -55210,6 +55433,260 @@ var idl_default = {
       args: []
     },
     {
+      name: "settle_declined_at_market",
+      docs: [
+        "After an unconfirmed proposal expires, the requester may take collateral at the",
+        "AMM price instead of wsXMR, so an LP cannot block redemption by never paying."
+      ],
+      discriminator: [
+        147,
+        248,
+        59,
+        175,
+        139,
+        29,
+        209,
+        42
+      ],
+      accounts: [
+        {
+          name: "user",
+          writable: true,
+          signer: true
+        },
+        {
+          name: "vault",
+          writable: true,
+          pda: {
+            seeds: [
+              {
+                kind: "const",
+                value: [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                kind: "account",
+                path: "vault.lp_address",
+                account: "Vault"
+              }
+            ]
+          }
+        },
+        {
+          name: "global_state",
+          writable: true,
+          pda: {
+            seeds: [
+              {
+                kind: "const",
+                value: [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108,
+                  95,
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          name: "burn_request",
+          writable: true,
+          pda: {
+            seeds: [
+              {
+                kind: "const",
+                value: [
+                  98,
+                  117,
+                  114,
+                  110,
+                  95,
+                  114,
+                  101,
+                  113,
+                  117,
+                  101,
+                  115,
+                  116
+                ]
+              },
+              {
+                kind: "account",
+                path: "burn_request.user",
+                account: "BurnRequest"
+              },
+              {
+                kind: "account",
+                path: "burn_request.request_id",
+                account: "BurnRequest"
+              }
+            ]
+          }
+        },
+        {
+          name: "market_pool",
+          writable: true,
+          pda: {
+            seeds: [
+              {
+                kind: "const",
+                value: [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116,
+                  95,
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
+          name: "user_pending_returns",
+          docs: [
+            "Burn user's PendingReturns. init_if_needed plus in-handler owner/bump",
+            "validation keeps legacy in-flight burns settleable and repairs ownerless shells."
+          ],
+          writable: true,
+          pda: {
+            seeds: [
+              {
+                kind: "const",
+                value: [
+                  112,
+                  101,
+                  110,
+                  100,
+                  105,
+                  110,
+                  103,
+                  95,
+                  114,
+                  101,
+                  116,
+                  117,
+                  114,
+                  110,
+                  115
+                ]
+              },
+              {
+                kind: "account",
+                path: "burn_request.user",
+                account: "BurnRequest"
+              }
+            ]
+          }
+        },
+        {
+          name: "collateral_mint"
+        },
+        {
+          name: "vault_collateral_escrow",
+          writable: true,
+          pda: {
+            seeds: [
+              {
+                kind: "const",
+                value: [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116,
+                  95,
+                  99,
+                  111,
+                  108,
+                  108,
+                  97,
+                  116,
+                  101,
+                  114,
+                  97,
+                  108
+                ]
+              },
+              {
+                kind: "account",
+                path: "vault"
+              }
+            ]
+          }
+        },
+        {
+          name: "collateral_escrow",
+          writable: true,
+          pda: {
+            seeds: [
+              {
+                kind: "const",
+                value: [
+                  112,
+                  114,
+                  111,
+                  103,
+                  114,
+                  97,
+                  109,
+                  95,
+                  99,
+                  111,
+                  108,
+                  108,
+                  97,
+                  116,
+                  101,
+                  114,
+                  97,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
+          name: "collateral_token_program",
+          address: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          name: "system_program",
+          address: "11111111111111111111111111111111"
+        }
+      ],
+      args: [
+        {
+          name: "user_secret",
+          type: {
+            array: [
+              "u8",
+              32
+            ]
+          }
+        }
+      ]
+    },
+    {
       name: "swap",
       docs: [
         "Exact-in swap in the endogenous market."
@@ -57239,6 +57716,14 @@ var idl_default = {
           {
             name: "bump",
             type: "u8"
+          },
+          {
+            name: "amm_price_at_request",
+            docs: [
+              "AMM settlement price when the burn was requested; zero if the pool had no",
+              "usable history. Appended last so existing field offsets do not move."
+            ],
+            type: "u128"
           }
         ]
       }

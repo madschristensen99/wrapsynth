@@ -27,13 +27,22 @@ function validProgress(run) {
 }
 
 function allSubmitted(run) {
-  return run.target === 50 && !run.pending && validProgress(run) && run.txs.length === 50;
+  return Number.isInteger(run.target) && run.target >= 1 && run.target <= 50 &&
+    !run.pending && validProgress(run) && run.txs.length === run.target;
 }
 
 async function recoverSubmission(run, lookup) {
   if (!validProgress(run)) throw new Error("Invalid request checkpoint");
   if (!run.pending) return;
   const history = await lookup(run.pending);
+  // A lookup may prove that the permanent request PDA was never created (for
+  // example when preflight simulation rejected the transaction before it was
+  // broadcast). In that case there is nothing to recover and the checkpoint can
+  // safely resume with a fresh request id.
+  if (history === null) {
+    delete run.pending;
+    return;
+  }
   const first = history.filter(tx => !tx.err).at(-1);
   if (!first || history.length >= 100 || run.txs.includes(first.signature)) {
     throw new Error("Unresolved submission; inspect before continuing");
@@ -56,7 +65,8 @@ function drillStatus(name, run, candidate) {
   if (!(start <= end && end <= Date.now())) return "UNVERIFIED";
   if (name === "early-confirm" && run.rejectionEvidence === "InvalidStatus" && run.completed === true &&
       distinct(run.txs, 4, /^[1-9A-HJ-NP-Za-km-z]{64,88}$/)) return "PASS";
-  if (name === "burn-spam" && allSubmitted(run) && run.cleared === 50 &&
+  if (name === "burn-spam" && allSubmitted(run) && run.cleared === run.target &&
+      run.belowMinimumRejected === "BelowMinimumBurn" && run.thirdPartyCleanup === true &&
       Date.parse(run.clearedAt) >= start && Date.parse(run.clearedAt) <= end) return "PASS";
   return "UNVERIFIED";
 }

@@ -5,7 +5,7 @@
  * IDL can be found at `target/idl/wrapsynth_vault_manager.json`.
  */
 export type WrapsynthVaultManager = {
-  "address": "5UmY1AfkRhtZ7KtdpjuAfvHkc5sjkjCuhadaWFhi6FPN",
+  "address": "monerozbuBBb9c5dQMQUmtSMBGzPuFPgErGwwVA5vNc",
   "metadata": {
     "name": "wrapsynthVaultManager",
     "version": "0.1.0",
@@ -1828,116 +1828,6 @@ export type WrapsynthVaultManager = {
       ]
     },
     {
-      "name": "closeBurnRequest",
-      "discriminator": [
-        104,
-        33,
-        227,
-        72,
-        234,
-        61,
-        98,
-        156
-      ],
-      "accounts": [
-        {
-          "name": "user",
-          "writable": true,
-          "signer": true
-        },
-        {
-          "name": "burnRequest",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  98,
-                  117,
-                  114,
-                  110,
-                  95,
-                  114,
-                  101,
-                  113,
-                  117,
-                  101,
-                  115,
-                  116
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "user"
-              },
-              {
-                "kind": "account",
-                "path": "burn_request.request_id",
-                "account": "burnRequest"
-              }
-            ]
-          }
-        }
-      ],
-      "args": []
-    },
-    {
-      "name": "closeMintRequest",
-      "discriminator": [
-        110,
-        107,
-        165,
-        251,
-        73,
-        53,
-        214,
-        194
-      ],
-      "accounts": [
-        {
-          "name": "initiator",
-          "writable": true,
-          "signer": true
-        },
-        {
-          "name": "mintRequest",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  109,
-                  105,
-                  110,
-                  116,
-                  95,
-                  114,
-                  101,
-                  113,
-                  117,
-                  101,
-                  115,
-                  116
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "initiator"
-              },
-              {
-                "kind": "account",
-                "path": "mint_request.request_id",
-                "account": "mintRequest"
-              }
-            ]
-          }
-        }
-      ],
-      "args": []
-    },
-    {
       "name": "confirmMoneroLock",
       "discriminator": [
         39,
@@ -2552,6 +2442,115 @@ export type WrapsynthVaultManager = {
         {
           "name": "systemProgram",
           "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "expireSlashClaim",
+      "docs": [
+        "Permissionless: return a long-unclaimed slash claim to the vault."
+      ],
+      "discriminator": [
+        200,
+        169,
+        214,
+        157,
+        219,
+        135,
+        15,
+        213
+      ],
+      "accounts": [
+        {
+          "name": "caller",
+          "docs": [
+            "Permissionless: pays only transaction fees."
+          ],
+          "signer": true
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vault.lp_address",
+                "account": "vault"
+              }
+            ]
+          }
+        },
+        {
+          "name": "globalState",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108,
+                  95,
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "burnRequest",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  98,
+                  117,
+                  114,
+                  110,
+                  95,
+                  114,
+                  101,
+                  113,
+                  117,
+                  101,
+                  115,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "burn_request.user",
+                "account": "burnRequest"
+              },
+              {
+                "kind": "account",
+                "path": "burn_request.request_id",
+                "account": "burnRequest"
+              }
+            ]
+          }
         }
       ],
       "args": []
@@ -4435,6 +4434,116 @@ export type WrapsynthVaultManager = {
               {
                 "kind": "account",
                 "path": "vault"
+              }
+            ]
+          }
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "parkExpiredCommit",
+      "docs": [
+        "Permissionless: free the slot of a committed burn whose LP never revealed,",
+        "keeping the requester's par claim reserved."
+      ],
+      "discriminator": [
+        59,
+        22,
+        207,
+        118,
+        199,
+        222,
+        209,
+        237
+      ],
+      "accounts": [
+        {
+          "name": "caller",
+          "docs": [
+            "Permissionless: pays only transaction fees."
+          ],
+          "signer": true
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vault.lp_address",
+                "account": "vault"
+              }
+            ]
+          }
+        },
+        {
+          "name": "globalState",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108,
+                  95,
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "burnRequest",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  98,
+                  117,
+                  114,
+                  110,
+                  95,
+                  114,
+                  101,
+                  113,
+                  117,
+                  101,
+                  115,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "burn_request.user",
+                "account": "burnRequest"
+              },
+              {
+                "kind": "account",
+                "path": "burn_request.request_id",
+                "account": "burnRequest"
               }
             ]
           }
@@ -8000,6 +8109,260 @@ export type WrapsynthVaultManager = {
       "args": []
     },
     {
+      "name": "settleDeclinedAtMarket",
+      "docs": [
+        "After an unconfirmed proposal expires, the requester may take collateral at the",
+        "AMM price instead of wsXMR, so an LP cannot block redemption by never paying."
+      ],
+      "discriminator": [
+        147,
+        248,
+        59,
+        175,
+        139,
+        29,
+        209,
+        42
+      ],
+      "accounts": [
+        {
+          "name": "user",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vault.lp_address",
+                "account": "vault"
+              }
+            ]
+          }
+        },
+        {
+          "name": "globalState",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108,
+                  95,
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "burnRequest",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  98,
+                  117,
+                  114,
+                  110,
+                  95,
+                  114,
+                  101,
+                  113,
+                  117,
+                  101,
+                  115,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "burn_request.user",
+                "account": "burnRequest"
+              },
+              {
+                "kind": "account",
+                "path": "burn_request.request_id",
+                "account": "burnRequest"
+              }
+            ]
+          }
+        },
+        {
+          "name": "marketPool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116,
+                  95,
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "userPendingReturns",
+          "docs": [
+            "Burn user's PendingReturns. init_if_needed plus in-handler owner/bump",
+            "validation keeps legacy in-flight burns settleable and repairs ownerless shells."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  101,
+                  110,
+                  100,
+                  105,
+                  110,
+                  103,
+                  95,
+                  114,
+                  101,
+                  116,
+                  117,
+                  114,
+                  110,
+                  115
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "burn_request.user",
+                "account": "burnRequest"
+              }
+            ]
+          }
+        },
+        {
+          "name": "collateralMint"
+        },
+        {
+          "name": "vaultCollateralEscrow",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116,
+                  95,
+                  99,
+                  111,
+                  108,
+                  108,
+                  97,
+                  116,
+                  101,
+                  114,
+                  97,
+                  108
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vault"
+              }
+            ]
+          }
+        },
+        {
+          "name": "collateralEscrow",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  103,
+                  114,
+                  97,
+                  109,
+                  95,
+                  99,
+                  111,
+                  108,
+                  108,
+                  97,
+                  116,
+                  101,
+                  114,
+                  97,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "collateralTokenProgram",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "systemProgram",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "userSecret",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        }
+      ]
+    },
+    {
       "name": "swap",
       "docs": [
         "Exact-in swap in the endogenous market."
@@ -10029,6 +10392,14 @@ export type WrapsynthVaultManager = {
           {
             "name": "bump",
             "type": "u8"
+          },
+          {
+            "name": "ammPriceAtRequest",
+            "docs": [
+              "AMM settlement price when the burn was requested; zero if the pool had no",
+              "usable history. Appended last so existing field offsets do not move."
+            ],
+            "type": "u128"
           }
         ]
       }

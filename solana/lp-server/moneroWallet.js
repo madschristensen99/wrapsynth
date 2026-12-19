@@ -42,7 +42,7 @@ const MONERO_NETWORK = process.env.MONERO_NETWORK || '';
 // Static fallback only. The authoritative source is the daemon's own nettype
 // (queried lazily and cached): sweeping with a mainnet byte against a stagenet
 // payout scans the wrong address and reports zero balance.
-const MONERO_NET_BYTES = { mainnet: 0x12, testnet: 0x35, stagenet: 0x24 };
+const MONERO_NET_BYTES = { mainnet: 0x12, testnet: 0x35, stagenet: 0x18 };
 const MONERO_NET_BYTE = MONERO_NET_BYTES[MONERO_NETWORK] ?? 0x12;
 let _daemonNetByte = MONERO_NETWORK ? MONERO_NET_BYTE : 0;
 
@@ -61,7 +61,7 @@ export async function resolveNetByte() {
       const data = await res.json();
       const r = data.result || {};
       if (r.mainnet) _daemonNetByte = 0x12;
-      else if (r.stagenet) _daemonNetByte = 0x24;
+      else if (r.stagenet) _daemonNetByte = 0x18;
       else if (r.testnet) _daemonNetByte = 0x35;
       if (_daemonNetByte) return _daemonNetByte;
     } catch {} finally {
@@ -1582,7 +1582,11 @@ async function startWalletRpc() {
     const allowAnyCertArgs = process.env.MONERO_DAEMON_SSL_ALLOW_ANY_CERT === 'true' ? ['--daemon-ssl-allow-any-cert'] : [];
     const daemonIsLocal = /^(127\.0\.0\.1|localhost)(:|$)/.test(daemonAddr);
     const trustedDaemonArgs = daemonIsLocal ? ['--trusted-daemon'] : [];
+    const networkArgs = ['stagenet', 'testnet'].includes(process.env.MONERO_NETWORK)
+      ? [`--${process.env.MONERO_NETWORK}`]
+      : [];
     _walletRpcProcess = spawn('monero-wallet-rpc', [
+      ...networkArgs,
       '--wallet-dir', walletDir,
       '--rpc-bind-port', String(WALLET_RPC_PORT),
       '--rpc-bind-ip', WALLET_RPC_HOST,
@@ -1616,8 +1620,8 @@ async function startWalletRpc() {
     return false;
   }
 
-  // Wait for RPC to be ready (up to 30s)
-  for (let i = 0; i < 60; i++) {
+  // Wait for RPC to be ready (up to 2 minutes; remote daemon handshakes are slow)
+  for (let i = 0; i < 240; i++) {
     await sleep(500);
     if (await checkWalletRpcReachable()) {
       console.log('[Monero] wallet-rpc is ready');
@@ -1799,7 +1803,7 @@ async function _ensureWalletOpen() {
     let restoreHeight = 3607954;
     try {
       const daemonHeight = await getDaemonHeight();
-      restoreHeight = Math.max(0, daemonHeight - 1000);
+      restoreHeight = Math.max(0, daemonHeight - Number(process.env.MONERO_WALLET_RESTORE_BLOCKS || 1000));
     } catch {}
     await walletRpc('generate_from_keys', {
       filename: walletName,

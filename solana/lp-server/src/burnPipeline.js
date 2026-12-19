@@ -28,6 +28,10 @@ import {
 const ACTIVE = new Set(['requested', 'proposed', 'committed']);
 const TERMINAL = new Set(['completed', 'slashed', 'cancelled']);
 const CU = (u) => ComputeBudgetProgram.setComputeUnitLimit({ units: u });
+/** BURN_CHOICE_WINDOW in the program: how long the requester alone picks the exit. */
+export const BURN_CHOICE_WINDOW_SECONDS = Number(process.env.BURN_CHOICE_WINDOW_SECONDS || 86_400);
+/** 20 confirmations is about 40 minutes; a later payout cannot be confirmed in time. */
+const MIN_PAYOUT_LEAD_SECONDS = Number(process.env.BURN_MIN_PAYOUT_LEAD_SECONDS || 2700);
 
 const hex = (arr) => Buffer.from(arr).toString('hex');
 /** LE scalar bytes → big-endian hex for sweepMintDeposit's BigInt() path. */
@@ -73,6 +77,7 @@ export class BurnPipeline {
     const liveIds = new Set();
     for (const { pubkey, request } of reqs) {
       liveIds.add(pubkey.toBase58());
+      if (cfg.burnRequestIgnore.has(pubkey.toBase58())) continue;
       this.observeRequest(pubkey, request);
     }
     // Critical-2 (Fourfold audit): request ids are client-chosen and unbound —
@@ -90,7 +95,9 @@ export class BurnPipeline {
         byReqId.set(rid, pubkey.toBase58());
       }
     }
-    for (const { pubkey, request } of reqs) this.maybeProcess(pubkey, request);
+    for (const { pubkey, request } of reqs) {
+      if (!cfg.burnRequestIgnore.has(pubkey.toBase58())) this.maybeProcess(pubkey, request);
+    }
     await this.reconcileVanished(liveIds);
     for (const id of this.tracked.keys()) {
       const e = this.tracked.get(id);
@@ -116,7 +123,7 @@ export class BurnPipeline {
           connection: this.client.conn,
           programId: this.client.programId,
           pda,
-          instructionNames: ['claim_slashed_collateral', 'resolve_declined_proposal'],
+          instructionNames: ['claim_slashed_collateral', 'resolve_declined_proposal', 'settle_declined_at_market'],
         }).catch((e) => {
           this.log(`[burn ${id.slice(0, 8)}] tx-history user_secret recovery failed: ${e.message ?? e}`);
           return undefined;
@@ -343,6 +350,13 @@ export class BurnPipeline {
     if (!moneroCrypto.isCanonicalPrimeOrderPoint(Buffer.from(req.userPublicKey))) {
       meta.autoProcessError = 'invalid user public key';
       this.log(`[burn ${id.slice(0, 8)}] FATAL: user_public_key is not a canonical prime-order Ed25519 point — refusing XMR payout`);
+      // The program rejects such keys, so this is a pre-upgrade request or a
+      // program regression. Left unproposed it settles at par after the deadline.
+      await this.alerter.alert(
+        `burn-invalid-key:${id}`,
+        `CRITICAL: burn ${id} has an unpayable user key and will force-settle at par unless propose_hash is sent manually (never send it XMR)`,
+        { burn: id, deadline: meta.deadline }
+      );
       return;
     }
 
@@ -613,15 +627,30 @@ export class BurnPipeline {
   }
 
   async proposed(id, pda, req, meta) {
-    await this.ensurePayout(id, req, meta);
+    // Never start a payout the requester can no longer confirm: the XMR would sit in
+    // the shared address until they reveal their key. An already relayed or built
+    // payout still goes through ensurePayout so its bookkeeping completes.
+    const state = this.store.get(id)?.payoutState;
+    const started = state === 'relayed' || state === 'built';
+    const secondsLeft = meta.deadline - Math.floor(Date.now() / 1000);
+    if (started || secondsLeft >= MIN_PAYOUT_LEAD_SECONDS) {
+      await this.ensurePayout(id, req, meta);
+    } else if (secondsLeft > 0) {
+      await this.alerter.alert(
+        `burn-payout-too-late:${id}`,
+        `CRITICAL: burn ${id} is unpaid with ${secondsLeft}s left to confirm; not paying, the user may settle in collateral at the AMM price`,
+        { burn: id, secondsLeft }
+      );
+    }
     return this.checkProposedDeadline(id, pda, req, meta);
   }
 
   // ── Stage 1b: proposed waiting for user confirm — deadline check ─────────
   async checkProposedDeadline(id, pda, req, meta) {
     const now = Math.floor(Date.now() / 1000);
-    if (meta.deadline > now) return; // still in user's confirm window
-    // Deadline passed — LP can reclaim by abandoning the proposal.
+    // The requester picks wsXMR or AMM-priced collateral first; the program
+    // rejects abandon_proposed_burn until that choice window closes.
+    if (meta.deadline + BURN_CHOICE_WINDOW_SECONDS > now) return;
     try {
       await this.client.rpcIx(
         this.client.program.methods.abandonProposedBurn().accounts({
@@ -659,7 +688,11 @@ export class BurnPipeline {
     // reveal is still possible. Paying after confirmation is safe: it is the
     // exact payment the user already locked in by committing.
     const finalizeGraceSeconds = Number(process.env.BURN_FINALIZE_GRACE_SECONDS || 600);
-    const finalDeadline = meta.deadline + finalizeGraceSeconds;
+    // claim_slashed_collateral opens at deadline + grace. Stop signing early enough
+    // that a reveal cannot land after that and publish the secret in a failed tx,
+    // which would hand the user both the XMR and the par collateral.
+    const revealMarginSeconds = Number(process.env.BURN_REVEAL_MARGIN_SECONDS || 180);
+    const finalDeadline = meta.deadline + finalizeGraceSeconds - revealMarginSeconds;
     const now = Math.floor(Date.now() / 1000);
     if (now >= finalDeadline) {
       await this.alerter.alert(

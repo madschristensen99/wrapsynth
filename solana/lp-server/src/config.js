@@ -59,6 +59,10 @@ export const cfg = {
   // at par. The operational XMR float should cover MAX_BURN_REQUESTS_PER_VAULT
   // times the vault minimum burn plus this conservative per-payout fee buffer.
   burnPayoutFeeBufferAtomic: BigInt(process.env.LP_BURN_PAYOUT_FEE_BUFFER_ATOMIC || 100_000_000),
+  burnRequestIgnore: new Set((process.env.LP_BURN_REQUEST_IGNORE || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)),
 
   // Terminal sweep recovery retries. Sweep attempts are expensive because they
   // create/refresh a temporary Monero wallet, so failures back off instead of

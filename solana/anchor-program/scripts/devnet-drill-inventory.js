@@ -5,6 +5,7 @@
 // XMR moves; the minted debt is fully collateral-backed at the static floor.
 //
 //   node scripts/devnet-drill-inventory.js [wsxmr amount, default 0.45]
+//   DRILL_VAULT_KEY=dist-lp-1.json node scripts/devnet-drill-inventory.js 0.25
 "use strict";
 
 const fs = require("fs");
@@ -68,7 +69,7 @@ async function main() {
   if ((await conn.getGenesisHash()) !== "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG") {
     throw new Error("not devnet");
   }
-  const lp = L.loadKeypair(path.join(L.KEY_DIR, "oracle-lp-1.json"));
+  const lp = L.loadKeypair(path.join(L.KEY_DIR, process.env.DRILL_VAULT_KEY || "oracle-lp-1.json"));
   const vault = L.findPda([L.VAULT_SEED, lp.publicKey.toBuffer()]);
   const vaultEscrow = vaultEscrowOf(vault);
 
@@ -111,6 +112,21 @@ async function main() {
         auction: null,
         bondEscrow: null,
         collateralTokenProgram: TOKEN_PROGRAM_ID,
+      }),
+      [lp]
+    );
+  }
+
+  // initiate_mint requires a pre-existing PendingReturns account. Fresh drill
+  // vaults do not have one; create it idempotently before the handshake.
+  const lpPending = pendingOf(lp.publicKey);
+  if (!(await conn.getAccountInfo(lpPending))) {
+    await rpc(
+      "initialize_pending_returns",
+      program.methods.initializePendingReturns().accounts({
+        owner: lp.publicKey,
+        pendingReturns: lpPending,
+        systemProgram: SystemProgram.programId,
       }),
       [lp]
     );

@@ -72,11 +72,14 @@ pub struct BurnRequest {
     pub abandoned: bool,
     pub status: BurnStatus,
     pub bump: u8,
+    /// AMM settlement price when the burn was requested; zero if the pool had no
+    /// usable history. Appended last so existing field offsets do not move.
+    pub amm_price_at_request: u128,
 }
 
 impl BurnRequest {
     /// 8 disc + 3*32 (ids) + 4*8 (amounts) + 9*32 (commitments/keys/secrets)
     /// + 8 (deadline) + 8 (nonce) + 8 (normalized) + 1 (abandoned) + 1 (status)
-    /// + 1 (bump) + padding = ~440 → 512 for safety
+    /// + 1 (bump) + 16 (AMM price) + padding = ~460 → 512 for safety
     pub const LEN: usize = 512;
 }

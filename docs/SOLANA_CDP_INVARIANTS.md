@@ -130,6 +130,21 @@ below document only the fixes verified at review time.
 - G3. Mint/burn handshake: Ed25519 key provision by LP, secret reveal by user,
   replay rejected via request-id/nullifier, nonces invalidate on auction open.
 
+### H. Request-lifecycle termination and burn exit pricing
+- H1. Every non-terminal mint or burn request has a defined exit if either party
+  disappears. Burn slots and collateral locks cannot be occupied permanently by
+  dust, an absent requester, or a silent LP; permissionless cleanup is available
+  after the requester's exclusive choice window (`abort_burn` for unproposed
+  burns, `park_expired_commit` for committed unrevealed burns, and
+  `expire_slash_claim` after the long slash-claim expiry).
+- H2. `settle_declined_at_market` prices collateral only from the program-owned
+  `MarketPool`: the lowest fully usable 2h/6h/24h time-weighted average,
+  further bounded by the price saved at burn request. It never reads spot,
+  Pyth, Switchboard, RedStone, a keeper-pushed price, or an external pool, and
+  is independent of `oracle_enabled` (which still governs mint/liquidation
+  terms). Par remains the penalty only when LP fault is objectively provable
+  (no proposal, or no reveal after user confirmation).
+
 ## II. First-pass adversarial findings
 
 ### R1 (HIGH, solvency) — liquidation lag during sustained price rise

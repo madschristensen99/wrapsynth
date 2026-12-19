@@ -582,7 +582,10 @@ fn burn_request_nonce_invalidation() {
         abandoned: false,
         status: BurnStatus::Committed,
         bump: 0,
+        amm_price_at_request: 0,
     };
+    // amm_price_at_request was appended; the fixed allocation must still hold it.
+    assert!(8 + burn.try_to_vec().unwrap().len() <= BurnRequest::LEN);
 
     let mut vault = make_vault(1_000_000, 0, INITIAL_DEBT_INDEX);
     vault.locked_collateral = 110_000;

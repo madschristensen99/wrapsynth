@@ -1,0 +1,11 @@
+{
+  "verdict": "PASS",
+  "cluster": "localnet-test-lifecycle",
+  "finishedAt": "2026-12-19T15:55:07.451Z",
+  "user": "ESYkJTFRrtJCAe9xwB6e4YdX8b4AY5MUnPCJqAsMB3XL",
+  "vault": "B9hkBqvspKzPCerGuMo8i4QCNT8N8uVmNSyjP5L8tq2W",
+  "keyCancelledMint": "d1qmgmRTdaHeWaZURy5u4ZknUMz7KC2jkYALKKfqRP9",
+  "expiredReadyMint": "88NE9Y6avgHhRzXxubXVeY7ykwD6abJGMvifmRbibXHe",
+  "refundedCollateral": "330000000",
+  "note": "LP signed no transaction after keying/readying the mints; recovery CLI settle executed reclaimParkedDeposit and sweepUnclaimedExpiredMint, then withdraw paid the collateral to the user"
+}

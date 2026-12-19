@@ -98,7 +98,9 @@ function report() {
   for (const name of ["burn-spam", "early-confirm"]) {
     const run = drills?.[name];
     const status = drills ? drillStatus(name, run, candidate) : "UNVERIFIED";
-    add(name, status, run?.verdict || "no usable result");
+    const progress = name === "burn-spam" && run?.target
+      ? `; ${run.cleared ?? 0}/${run.target} cleared` : "";
+    add(name, status, (run?.verdict || "no usable result") + progress);
   }
   const spam = drills?.["burn-spam"];
   const early = drills?.["early-confirm"];

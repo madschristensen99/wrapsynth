@@ -7,20 +7,22 @@ use crate::constants::*;
 use crate::errors::WrapSynthError;
 use crate::instructions::vault_management::{slash_to_pool, transfer_collateral_signed, vault_key_for};
 use crate::state::events::{
-    emit_burn_lifecycle, BURN_EVENT_ABANDONED, BURN_EVENT_ABANDONED_EXPIRED, BURN_EVENT_CANCELLED, BURN_EVENT_COMMITTED,
-    BURN_EVENT_COMPLETED, BURN_EVENT_FORCE_SETTLED, BURN_EVENT_PROPOSAL_DECLINED,
-    BURN_EVENT_PROPOSED, BURN_EVENT_REQUESTED, BURN_EVENT_SECRET_REVEALED, BURN_EVENT_SLASHED,
+    emit_burn_lifecycle, BURN_EVENT_ABANDONED, BURN_EVENT_ABANDONED_EXPIRED, BURN_EVENT_CANCELLED,
+    BURN_EVENT_COMMITTED, BURN_EVENT_COMMIT_PARKED, BURN_EVENT_COMPLETED, BURN_EVENT_FORCE_SETTLED,
+    BURN_EVENT_MARKET_SETTLED, BURN_EVENT_PROPOSAL_DECLINED, BURN_EVENT_PROPOSED,
+    BURN_EVENT_REQUESTED, BURN_EVENT_SECRET_REVEALED, BURN_EVENT_SLASHED,
+    BURN_EVENT_SLASH_CLAIM_EXPIRED,
 };
 use crate::state::{
     ensure_pending_returns, Auction, BurnRequest, BurnStatus, GlobalState, PendingReturns, Vault,
 };
 use crate::utils::{
-    market::coverage_threshold,
+    market::{amm_settlement_price, coverage_threshold},
     math::{
         free_collateral, get_actual_debt, normalize_debt, par_lamports,
         pro_rata_redemption_payout, required_lamports,
     },
-    mul_verify, verify_public_key,
+    is_valid_public_key, mul_verify, verify_public_key,
 };
 
 // ─── request_burn ─────────────────────────────────────────────────────────────
@@ -59,6 +61,13 @@ pub fn request_burn(
         anchor_lang::solana_program::keccak::hash(&user_public_key).0 == claim_commitment,
         WrapSynthError::InvalidCommitment
     );
+    // The LP can only pay XMR to a key that is a real prime-order point. Accepting
+    // any other bytes lets a requester force an honest LP to miss the proposal
+    // deadline and then collect par through force_settle_burn.
+    require!(
+        is_valid_public_key(&user_public_key),
+        WrapSynthError::InvalidCommitment
+    );
     require!(wsxmr_amount > 0, WrapSynthError::ZeroAmount);
     require!(
         wsxmr_amount >= MIN_BURN_AMOUNT,
@@ -88,6 +97,8 @@ pub fn request_burn(
         threshold >= MIN_THRESHOLD_COLLATERAL,
         WrapSynthError::BelowMinThreshold
     );
+    let amm_price_at_request =
+        amm_settlement_price(&mut ctx.accounts.market_pool)?.unwrap_or(0);
 
     if vault.min_burn_amount > 0 {
         require!(
@@ -107,6 +118,12 @@ pub fn request_burn(
     // This eliminates the class of index-shift debt inflation bugs that would
     // occur if debt were reduced and then restored on cancel/abort.
     let actual_debt = get_actual_debt(vault.normalized_debt, global_debt_index);
+    // Burn slots are scarce, so each must carry its share of the vault's debt.
+    // Occupying every slot then takes the whole debt, not 50 dust requests.
+    require!(
+        wsxmr_amount >= actual_debt / MAX_BURN_REQUESTS_PER_VAULT as u64,
+        WrapSynthError::BelowMinimumBurn
+    );
     let cumulative_burn_debt = vault
         .pending_burn_debt
         .checked_add(wsxmr_amount)
@@ -222,6 +239,7 @@ pub fn request_burn(
     burn_req.abandoned = false;
     burn_req.status = BurnStatus::Requested;
     burn_req.bump = ctx.bumps.burn_request;
+    burn_req.amm_price_at_request = amm_price_at_request;
     emit_burn_lifecycle(burn_req, BURN_EVENT_REQUESTED);
 
     msg!(
@@ -828,15 +846,17 @@ pub fn abort_burn(ctx: Context<AbortBurn>) -> Result<()> {
         request.status == BurnStatus::Requested,
         WrapSynthError::InvalidStatus
     );
-    require!(
-        ctx.accounts.caller.key() == request.user,
-        WrapSynthError::Unauthorized
-    );
-
     let clock = Clock::get()?;
     require!(
         clock.unix_timestamp >= request.deadline,
         WrapSynthError::DeadlineNotExpired
+    );
+    // The refund always goes to the requester's own token account, so once their
+    // exclusive choice window has passed anyone may free the slot and the lock.
+    require!(
+        ctx.accounts.caller.key() == request.user
+            || clock.unix_timestamp >= request.deadline + BURN_CHOICE_WINDOW,
+        WrapSynthError::Unauthorized
     );
 
     let vault = &mut ctx.accounts.vault;
@@ -1010,6 +1030,12 @@ pub fn resolve_declined_proposal(
             request.status == BurnStatus::Proposed,
             WrapSynthError::InvalidStatus
         );
+        // The requester may prefer collateral (settle_declined_at_market). Anyone
+        // who saw their secret in an unlanded transaction must not choose for them.
+        require!(
+            ctx.accounts.caller.key() == request.user,
+            WrapSynthError::Unauthorized
+        );
     }
 
     let clock = Clock::get()?;
@@ -1081,6 +1107,176 @@ pub fn resolve_declined_proposal(
     Ok(())
 }
 
+// ─── settle_declined_at_market ────────────────────────────────────────────────
+
+/// Requester's alternative to resolve_declined_proposal: take vault collateral at
+/// the AMM price instead of getting wsXMR back. Without it an LP could propose,
+/// never pay XMR, and block redemption forever at no cost.
+///
+/// The requester reveals `user_secret`, so an LP that did pay can sweep its XMR
+/// back. The price is the lower of the request-time and current AMM averages, which
+/// leaves no free option on price moves; if the pool has since been emptied the
+/// request-time price stands, so pulling liquidity cannot cancel this exit.
+pub fn settle_declined_at_market(
+    ctx: Context<SettleDeclinedAtMarket>,
+    user_secret: [u8; 32],
+) -> Result<()> {
+    require!(user_secret != [0u8; 32], WrapSynthError::InvalidUserSecret);
+    let request = &mut ctx.accounts.burn_request;
+    require!(
+        request.status == BurnStatus::Proposed,
+        WrapSynthError::InvalidStatus
+    );
+    let now = Clock::get()?.unix_timestamp;
+    require!(now >= request.deadline, WrapSynthError::DeadlineNotExpired);
+    require!(
+        verify_public_key(&user_secret, &request.user_public_key),
+        WrapSynthError::InvalidUserSecret
+    );
+    require!(
+        request.amm_price_at_request > 0,
+        WrapSynthError::MarketNotActive
+    );
+    let price = amm_settlement_price(&mut ctx.accounts.market_pool)?
+        .unwrap_or(u128::MAX)
+        .min(request.amm_price_at_request);
+    let at_market = ((par_lamports(request.wsxmr_amount, price) as u128)
+        * (BPS_DENOMINATOR - DECLINED_SETTLEMENT_HAIRCUT_BPS) as u128
+        / BPS_DENOMINATOR as u128) as u64;
+    let payout = at_market
+        .min(par_lamports(request.wsxmr_amount, request.threshold_at_request))
+        .min(request.locked_collateral);
+    require!(payout > 0, WrapSynthError::ZeroAmount);
+
+    let vault_account_info = ctx.accounts.vault.to_account_info();
+    let vault = &mut ctx.accounts.vault;
+    let global = &mut ctx.accounts.global_state.load_mut()?;
+    release_burn_slot(request, vault, global, 0)?;
+    vault.collateral_amount = vault
+        .collateral_amount
+        .checked_sub(payout)
+        .ok_or(WrapSynthError::InsufficientCollateral)?;
+
+    ensure_pending_returns(
+        &mut ctx.accounts.user_pending_returns,
+        request.user,
+        ctx.bumps.user_pending_returns,
+    )?;
+    ctx.accounts.user_pending_returns.collateral_amount = ctx
+        .accounts
+        .user_pending_returns
+        .collateral_amount
+        .checked_add(payout)
+        .ok_or(WrapSynthError::MathOverflow)?;
+    global.global_pending_collateral = global
+        .global_pending_collateral
+        .checked_add(payout)
+        .ok_or(WrapSynthError::MathOverflow)?;
+    slash_to_pool(
+        vault,
+        &vault_account_info,
+        &ctx.accounts.vault_collateral_escrow.to_account_info(),
+        &ctx.accounts.collateral_mint.to_account_info(),
+        &ctx.accounts.collateral_escrow.to_account_info(),
+        &ctx.accounts.collateral_token_program,
+        payout,
+        COLLATERAL_TOKEN_DECIMALS,
+    )?;
+
+    request.user_secret = user_secret;
+    request.deadline = now;
+    request.status = BurnStatus::Slashed;
+    emit_burn_lifecycle(request, BURN_EVENT_MARKET_SETTLED);
+    msg!("Declined burn settled at AMM price {}: {} collateral", price, payout);
+    Ok(())
+}
+
+/// Settle an in-flight burn's debt and free its slot and lock, keeping `keep_locked`
+/// collateral reserved for a later claim. Caller moves any payout and sets status.
+fn release_burn_slot(
+    request: &mut BurnRequest,
+    vault: &mut Vault,
+    global: &mut GlobalState,
+    keep_locked: u64,
+) -> Result<()> {
+    let total_lock = request
+        .locked_collateral
+        .checked_add(request.reward_collateral)
+        .ok_or(WrapSynthError::MathOverflow)?;
+    vault.locked_collateral = vault
+        .locked_collateral
+        .checked_sub(total_lock)
+        .and_then(|v| v.checked_add(keep_locked))
+        .ok_or(WrapSynthError::InsufficientCollateral)?;
+    crate::utils::math::release_burn_lock(vault, total_lock);
+
+    let normalized_burn = normalize_debt(request.wsxmr_amount, global.global_debt_index)
+        .min(vault.normalized_debt);
+    vault.normalized_debt -= normalized_burn;
+    request.normalized_debt_amount = normalized_burn;
+    global.global_total_debt = global
+        .global_total_debt
+        .saturating_sub(get_actual_debt(normalized_burn, global.global_debt_index));
+    global.global_pending_burn_debt = global
+        .global_pending_burn_debt
+        .saturating_sub(request.wsxmr_amount);
+    vault.active_burn_count = vault.active_burn_count.saturating_sub(1);
+    vault.pending_burn_debt = vault.pending_burn_debt.saturating_sub(request.wsxmr_amount);
+    Ok(())
+}
+
+// ─── park_expired_commit / expire_slash_claim ─────────────────────────────────
+
+/// Permissionless cleanup for a committed burn the LP never revealed and whose
+/// requester has not claimed. Frees the slot and the excess lock but keeps the
+/// requester's par claim reserved; they still collect it through
+/// claim_slashed_collateral. Same outcome as resolve_burn_for_auction, without a kick.
+pub fn park_expired_commit(ctx: Context<CleanUpBurn>) -> Result<()> {
+    let request = &mut ctx.accounts.burn_request;
+    require!(
+        request.status == BurnStatus::Committed && request.revealed_secret == [0u8; 32],
+        WrapSynthError::InvalidStatus
+    );
+    let now = Clock::get()?.unix_timestamp;
+    require!(
+        now >= request.deadline + BURN_FINALIZE_GRACE + BURN_CHOICE_WINDOW,
+        WrapSynthError::DeadlineNotExpired
+    );
+    let claim = par_lamports(request.wsxmr_amount, request.threshold_at_request)
+        .min(request.locked_collateral);
+    let vault = &mut ctx.accounts.vault;
+    let global = &mut ctx.accounts.global_state.load_mut()?;
+    release_burn_slot(request, vault, global, claim)?;
+    vault.last_forced_exit_at = now;
+    request.auction_slash_claim = claim;
+    request.status = BurnStatus::Slashed;
+    emit_burn_lifecycle(request, BURN_EVENT_COMMIT_PARKED);
+    msg!("Committed burn parked: {} collateral reserved for claim", claim);
+    Ok(())
+}
+
+/// Permissionless: return a slash claim nobody collected to the vault. The claim
+/// stays valid until this runs, so clients must stop offering it at the expiry time.
+pub fn expire_slash_claim(ctx: Context<CleanUpBurn>) -> Result<()> {
+    let request = &mut ctx.accounts.burn_request;
+    require!(
+        request.status == BurnStatus::Slashed && request.auction_slash_claim > 0,
+        WrapSynthError::InvalidStatus
+    );
+    require!(
+        Clock::get()?.unix_timestamp >= request.deadline + SLASH_CLAIM_EXPIRY + SECRET_RACE_GRACE,
+        WrapSynthError::DeadlineNotExpired
+    );
+    let vault = &mut ctx.accounts.vault;
+    vault.locked_collateral = vault
+        .locked_collateral
+        .checked_sub(request.auction_slash_claim)
+        .ok_or(WrapSynthError::InsufficientCollateral)?;
+    request.auction_slash_claim = 0;
+    emit_burn_lifecycle(request, BURN_EVENT_SLASH_CLAIM_EXPIRED);
+    Ok(())
+}
+
 // ─── abandon_proposed_burn ────────────────────────────────────────────────────
 
 pub fn abandon_proposed_burn(ctx: Context<AbandonProposedBurn>) -> Result<()> {
@@ -1096,7 +1292,7 @@ pub fn abandon_proposed_burn(ctx: Context<AbandonProposedBurn>) -> Result<()> {
 
     let clock = Clock::get()?;
     require!(
-        clock.unix_timestamp >= request.deadline,
+        clock.unix_timestamp >= request.deadline + BURN_CHOICE_WINDOW,
         WrapSynthError::DeadlineNotExpired
     );
 
@@ -1169,6 +1365,13 @@ pub fn expire_abandoned_burn(ctx: Context<ExpireAbandonedBurn>) -> Result<()> {
     global.global_total_debt = global
         .global_total_debt
         .saturating_sub(get_actual_debt(normalized_burn, global.global_debt_index));
+
+    // Mirror repay_debt/redeem_par: extinguishing the last debt must lift the
+    // freeze. Every other unfreeze path requires debt > 0, so skipping this would
+    // strand the vault's remaining collateral permanently.
+    if vault.frozen && vault.normalized_debt == 0 {
+        vault.frozen = false;
+    }
 
     // Close the late claim. `resolve_declined_proposal` now fails because the
     // request is neither a live Proposed burn nor an abandoned late claim.
@@ -1769,4 +1972,98 @@ pub struct AbandonProposedBurn<'info> {
     pub burn_request: Box<Account<'info, BurnRequest>>,
 
     pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct SettleDeclinedAtMarket<'info> {
+    #[account(mut)]
+    pub user: Signer<'info>,
+
+    #[account(
+        mut,
+        seeds = [VAULT_SEED, vault.lp_address.as_ref()],
+        bump = vault.bump,
+        constraint = burn_request.lp_vault == vault.key() @ WrapSynthError::Unauthorized,
+    )]
+    pub vault: Box<Account<'info, Vault>>,
+
+    #[account(
+        mut,
+        seeds = [GLOBAL_STATE_SEED],
+        bump,
+    )]
+    pub global_state: AccountLoader<'info, GlobalState>,
+
+    #[account(
+        mut,
+        seeds = [BURN_REQUEST_SEED, burn_request.user.as_ref(), burn_request.request_id.as_ref()],
+        bump = burn_request.bump,
+        constraint = burn_request.user == user.key() @ WrapSynthError::Unauthorized,
+    )]
+    pub burn_request: Box<Account<'info, BurnRequest>>,
+
+    #[account(mut, seeds = [MARKET_POOL_SEED], bump = market_pool.bump)]
+    pub market_pool: Box<Account<'info, crate::state::MarketPool>>,
+
+    /// Burn user's PendingReturns. init_if_needed plus in-handler owner/bump
+    /// validation keeps legacy in-flight burns settleable and repairs ownerless shells.
+    #[account(
+        init_if_needed,
+        payer = user,
+        space = PendingReturns::LEN,
+        seeds = [PENDING_RETURNS_SEED, burn_request.user.as_ref()],
+        bump,
+    )]
+    pub user_pending_returns: Box<Account<'info, PendingReturns>>,
+
+    #[account(constraint = collateral_mint.key() == global_state.load()?.collateral_mint @ WrapSynthError::InvalidCollateralAccount)]
+    pub collateral_mint: Box<Account<'info, CollateralMint>>,
+
+    #[account(
+        mut,
+        seeds = [VAULT_COLLATERAL_SEED, vault.key().as_ref()],
+        bump,
+        constraint = vault_collateral_escrow.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount,
+        constraint = vault_collateral_escrow.owner == vault.key() @ WrapSynthError::InvalidCollateralAccount,
+    )]
+    pub vault_collateral_escrow: Box<Account<'info, CollateralTokenAccount>>,
+
+    #[account(
+        mut,
+        seeds = [PROGRAM_COLLATERAL_SEED],
+        bump,
+        constraint = collateral_escrow.mint == collateral_mint.key() @ WrapSynthError::InvalidCollateralAccount,
+    )]
+    pub collateral_escrow: Box<Account<'info, CollateralTokenAccount>>,
+
+    pub collateral_token_program: Program<'info, Token>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct CleanUpBurn<'info> {
+    /// Permissionless: pays only transaction fees.
+    pub caller: Signer<'info>,
+
+    #[account(
+        mut,
+        seeds = [VAULT_SEED, vault.lp_address.as_ref()],
+        bump = vault.bump,
+        constraint = burn_request.lp_vault == vault.key() @ WrapSynthError::Unauthorized,
+    )]
+    pub vault: Box<Account<'info, Vault>>,
+
+    #[account(
+        mut,
+        seeds = [GLOBAL_STATE_SEED],
+        bump,
+    )]
+    pub global_state: AccountLoader<'info, GlobalState>,
+
+    #[account(
+        mut,
+        seeds = [BURN_REQUEST_SEED, burn_request.user.as_ref(), burn_request.request_id.as_ref()],
+        bump = burn_request.bump,
+    )]
+    pub burn_request: Box<Account<'info, BurnRequest>>,
 }

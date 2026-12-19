@@ -23,6 +23,11 @@ node recover.js export <ownerBase58> --out my-recovery.json
 
 # Claim pending SOL/collateral returns to your wallet (signs transactions):
 node recover.js withdraw <keypair.json>
+
+# Execute every mint/burn exit currently due for your wallet (signs one
+# transaction per exit). Burn secrets are read only from files — never
+# command-line arguments. The file may be raw 64-char hex or recovery JSON.
+node recover.js settle <keypair.json> [--take-collateral] [--burn-secret-file secrets.json]
 ```
 
 Environment: `DEVNET_CONFIG` overrides the cluster config path, `GPA_URL`
@@ -30,13 +35,18 @@ overrides the scan RPC (defaults to public devnet). The tool scans all program
 accounts and filters client-side — appropriate while request counts are small;
 an indexer-backed mode can be added if the deployment outgrows it.
 
-## What it does not do (yet)
+## Scope and limits
 
-- `redeemPar`, `cancelMint`, `forceSettleBurn`, `claimSlashedCollateral`,
-  `unwindCoLp` are not yet executable from this CLI — `inspect` tells you when
-  they apply; the instruction construction lives in `frontend/js/solana/solanaApp.js`
-  and can be ported here as each path gets a tested fixture. The `withdraw`
-  transaction path itself has so far only been exercised up to the no-op
-  branches on devnet (no live pending-returns balance to claim).
+- `settle` executes due `cancelMint`, `finalizeMint`, `reclaimParkedDeposit`,
+  `sweepUnclaimedExpiredMint`, `abortBurn`/`forceSettleBurn`,
+  `resolveDeclinedProposal`/`settleDeclinedAtMarket`, and
+  `claimSlashedCollateral` transitions. Without `--take-collateral` it chooses
+  the wsXMR-preserving burn exits; with it, expired unproposed burns settle at
+  par and expired unconfirmed proposals settle at the AMM price.
+- `settle` prints each planned transition and the transaction result. It does
+  not yet execute `redeemPar` or `unwindCoLp`; `inspect` still points users at
+  those recovery rights when they apply.
+- Encrypted browser exports must be decrypted before use as a burn-secret
+  file. The CLI never prompts for or accepts secrets as command-line arguments.
 - Monero-side recovery (swept deposit addresses, LP settlement state) is
   operator-side data; see `solana/lp-server/src/secretRecovery.js`.
