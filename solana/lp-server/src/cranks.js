@@ -33,6 +33,24 @@ import { Alerter } from './alerts.js';
 const CU = (u) => ComputeBudgetProgram.setComputeUnitLimit({ units: u });
 const hex = (arr) => Buffer.from(arr).toString('hex');
 const RECONCILE_EVERY_TICKS = 40; // ~10 min at 15s poll
+// Program constants these permissionless cleanups wait on.
+const SECRET_RACE_GRACE = Number(process.env.SECRET_RACE_GRACE_SECONDS || 900);
+const BURN_FINALIZE_GRACE = Number(process.env.BURN_FINALIZE_GRACE_SECONDS || 600);
+const BURN_CHOICE_WINDOW = Number(process.env.BURN_CHOICE_WINDOW_SECONDS || 86_400);
+const SLASH_CLAIM_EXPIRY = Number(process.env.SLASH_CLAIM_EXPIRY_SECONDS || 180 * 86_400);
+
+/** Which permissionless cleanup, if any, an unresolved burn is due for. */
+export function burnCleanupDue(status, req, now) {
+  const deadline = Number(req.deadline.toString());
+  const revealed = Buffer.from(req.revealedSecret || []).some((b) => b !== 0);
+  const claim = BigInt((req.auctionSlashClaim ?? 0).toString());
+  if (status === 'requested' && now >= deadline + BURN_CHOICE_WINDOW) return 'abortBurn';
+  if (status === 'committed' && !revealed
+    && now >= deadline + BURN_FINALIZE_GRACE + BURN_CHOICE_WINDOW) return 'parkExpiredCommit';
+  if (status === 'slashed' && claim > 0n
+    && now >= deadline + SLASH_CLAIM_EXPIRY + SECRET_RACE_GRACE) return 'expireSlashClaim';
+  return null;
+}
 
 export function mintCancelDue(status, timeout, now, readyCancelGraceSeconds) {
   if (status === 'pending' || status === 'keyProvided' || status === 'secretRevealed') {
@@ -116,7 +134,7 @@ export class Cranks {
           await this.cancelMint(id, pubkey, req);
         } else if (status === 'keyCancelled' && now < timeout) {
           await this.abandonKeyed(id, pubkey, req);
-        } else if (status === 'keyCancelled' && now >= timeout) {
+        } else if (status === 'keyCancelled' && now >= timeout + SECRET_RACE_GRACE) {
           await this.client.rpcIx(
             this.client.program.methods.reclaimParkedDeposit().accounts({
               caller: this.client.payer.publicKey,
@@ -133,7 +151,7 @@ export class Cranks {
           this.log(`[crank] reclaimed parked deposit for expired key-cancelled mint ${id}`);
         } else if (status === 'expiredReady' && now < timeout) {
           await this.claimExpiredReady(id, pubkey, req);
-        } else if (status === 'expiredReady' && now >= timeout) {
+        } else if (status === 'expiredReady' && now >= timeout + SECRET_RACE_GRACE) {
           await this.client.rpcIx(
             this.client.program.methods.sweepUnclaimedExpiredMint().accounts({
               caller: this.client.payer.publicKey,
@@ -156,7 +174,7 @@ export class Cranks {
 
     // ── Burn settlement: committed with revealed secret → settle_burn ──────
     const burns = await this.client.fetchRetry(() =>
-      this.client.scanBurnRequests(this.vault, new Set(['requested', 'proposed', 'committed', 'cancelled']))
+      this.client.scanBurnRequests(this.vault, new Set(['requested', 'proposed', 'committed', 'cancelled', 'slashed']))
     ).catch((e) => {
       this.log(`[crank] burn scan failed: ${e.message}`);
       return [];
@@ -200,6 +218,25 @@ export class Cranks {
           } catch (e) {
             this.log(`[crank] expire_abandoned_burn ${id} failed: ${e.message}`);
           }
+        }
+        continue;
+      }
+      const cleanup = burnCleanupDue(status, req, now);
+      if (cleanup) {
+        try {
+          const accs = { caller: this.client.payer.publicKey, vault: this.vault, globalState: this.client.globalState, burnRequest: pubkey };
+          if (cleanup === 'abortBurn') {
+            Object.assign(accs, {
+              wsxmrMint: this.client.wsxmrMint,
+              userWsxmrAta: await this.ensureAta(req.user),
+              tokenProgram: TOKEN_2022_PROGRAM_ID,
+              systemProgram: SystemProgram.programId,
+            });
+          }
+          await this.client.rpcIx(this.client.program.methods[cleanup]().accounts(accs), []);
+          this.log(`[crank] ${cleanup} ${id}; freed burn lock`);
+        } catch (e) {
+          this.log(`[crank] ${cleanup} ${id} failed: ${e.message}`);
         }
         continue;
       }

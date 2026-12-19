@@ -19,7 +19,8 @@ programs/
         mint_flow.rs         # initiate_mint → provide_lp_key → set_mint_ready → reveal_secret
                              # → finalize_mint; cancel/reclaim/claim/sweep recovery paths
         burn_flow.rs         # request_burn → propose_hash → confirm_monero_lock → finalize_burn
-                             # + slash/abort/force-settle/recovery paths
+                             # + slash/abort/force-settle/recovery paths,
+                             # settle_declined_at_market, park_expired_commit, expire_slash_claim
         auction.rs           # kick → open_auction → bid → resolve_kick / reauction,
                              # resolve_burn_for_auction, backstop_vault
         co_lp.rs             # initialize_market, LP direct bootstrap, request/fulfill/cancel,
@@ -80,6 +81,18 @@ reauction                   # one retry of price discovery
 `open_auction` settles in-flight requests before seizure and bumps request nonces so stale requests cannot execute against the post-liquidation vault. Wrongful-kick semantics are fallback-mode legacy logic; under active endogenous triggering the auction result is execution discovery rather than ex-post oracle judgement.
 
 Interactive burns close while a vault is kicked/frozen. Holder exit is atomic `redeem_par`, capped at `min(par, pro-rata redeemable backing)`; it cannot pay a premium or let a self-kicking LP drain collateral for dust wsXMR. Once the auction is open, redemptions shrink `offered_collateral` one-for-one.
+
+## Burn termination and AMM-priced exits
+
+Burn requests are permanent nullifier accounts, but their economic state must terminate. `request_burn` rejects Ed25519 payout keys that are not canonical prime-order points and enforces a minimum size of at least vault debt ÷ 50 (also bounded by the protocol/vault minimums), so 50 dust requests cannot occupy every burn slot.
+
+After a burn deadline the requester has an exclusive choice window (`BURN_CHOICE_WINDOW`, 24h production / 10s lifecycle tests):
+
+- unproposed: the requester can `abort_burn` for wsXMR or `force_settle_burn` at par; after the window anyone may `abort_burn`, with the wsXMR always returned to the requester;
+- proposed but unconfirmed: the requester can `resolve_declined_proposal` for wsXMR or `settle_declined_at_market` for collateral. The market exit pays `amount × min(price_at_request,current_amm_settlement_price) × 0.99`, capped at request-time par. `amm_settlement_price` is the lowest fully usable 2h/6h/24h average of the program-owned pool — never spot or an external oracle — and does not depend on `oracle_enabled`;
+- committed but unrevealed: the requester can `claim_slashed_collateral` at par. After finalize grace plus the choice window anyone may `park_expired_commit`, freeing the slot while keeping the par claim reserved. After `SLASH_CLAIM_EXPIRY` (180 days production / 60s tests) plus `SECRET_RACE_GRACE`, anyone may `expire_slash_claim` and return an unclaimed reservation to the vault.
+
+`SECRET_RACE_GRACE` (15 minutes production / 2s tests) also delays cancellation/refund transitions for Ready or LP-cancelled mints so a reveal signed inside the valid window cannot be invalidated after its secret is already public.
 
 ## Solana-native co-LP and swaps
 

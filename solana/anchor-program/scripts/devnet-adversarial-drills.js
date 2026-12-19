@@ -8,6 +8,8 @@
 //   node scripts/devnet-adversarial-drills.js late-reveal     # drill 3 (resumable, real-time)
 //   node scripts/devnet-adversarial-drills.js burn-spam --resume
 //   node scripts/devnet-adversarial-drills.js check-backlog
+//   node scripts/devnet-adversarial-drills.js clear-backlog   # legacy requester-side cleanup
+//   DRILL_EVIDENCE_FILE=devnet/devnet-drill-evidence-legacy-burn-spam.json DRILL_ALLOW_STALE_EVIDENCE=1 node scripts/devnet-adversarial-drills.js clear-backlog
 //
 // Drills 4-6 are operational and documented at the bottom of this file:
 // wrong-store-key LP restart, static-mode kick -> redeem_par (extends
@@ -37,7 +39,9 @@ const admin = L.adminKeypair();
 const conn = L.conn;
 const program = L.loadProgram(admin);
 const BN = anchor.BN;
-const EVIDENCE_FILE = path.join(L.KEY_DIR, "devnet-drill-evidence.json");
+const EVIDENCE_FILE = process.env.DRILL_EVIDENCE_FILE
+  ? path.resolve(process.env.DRILL_EVIDENCE_FILE)
+  : path.join(L.KEY_DIR, "devnet-drill-evidence.json");
 let candidate;
 function record(name, result) {
   saveDrill(EVIDENCE_FILE, name, { ...candidate, ...result });
@@ -97,19 +101,27 @@ async function rpc(name, builder, signers) {
   return sig;
 }
 // Expect a transaction to FAIL with a specific program error; return the error name.
-async function rpcExpectFail(name, builder, signers) {
+async function rpcExpectFail(name, builder, signers, errorName = "InvalidStatus") {
   try {
     const tx = await builder.transaction();
     tx.instructions.unshift(CU());
     await L.sendAndConfirm(tx, signers);
     return { failed: false };
   } catch (e) {
-    const code = program.idl.errors.find(item => item.name === "InvalidStatus").code;
-    const expected = e.logs?.some(line => line.includes("Error Code: InvalidStatus.")) ||
+    // The IDL lower-camel-cases Rust error names; callers pass the on-chain
+    // Pascal-case rendering used in program logs.
+    const idlName = errorName[0].toLowerCase() + errorName.slice(1);
+    const code = program.idl.errors.find(item => item.name === errorName || item.name === idlName)?.code;
+    const logs = e.logs || e.transactionLogs || [];
+    const expected = code != null && (
+      logs.some(line => line.includes(`Error Code: ${errorName}.`)) ||
+      e.message?.includes(`Error Code: ${errorName}.`) ||
       e.message === `tx failed: {"InstructionError":[2,{"Custom":${code}}]}` ||
-      e.message === `tx failed: {"InstructionError":[1,{"Custom":${code}}]}`;
+      e.message === `tx failed: {"InstructionError":[1,{"Custom":${code}}]}` ||
+      e.message?.includes(`"Custom":${code}`)
+    );
     if (!expected) throw e;
-    return { failed: true, error: "InvalidStatus" };
+    return { failed: true, error: errorName };
   }
 }
 
@@ -155,29 +167,113 @@ async function fundDrillUser(wsxmrRaw, count = 1) {
 // spammer gains nothing but fee costs. Verify all N are accepted (or the
 // vault's configured in-flight limit rejects cleanly), no account corruption,
 // and the vault stays operable for a subsequent ordinary request.
-async function drillBurnSpam(checkOnly = false) {
-  const N = Number(process.env.DRILL_SPAM_COUNT || "50");
-  if (!Number.isInteger(N) || N < 1 || N > 50) throw new Error("DRILL_SPAM_COUNT must be 1-50");
+async function minimumBurnFor(vault, vaultAccount) {
+  const gs = await program.account.globalState.fetch(globalState);
+  const debtIndex = BigInt(gs.globalDebtIndex.toString());
+  const normalized = BigInt(vaultAccount.normalizedDebt.toString());
+  const actualDebt = normalized * debtIndex / 1_000_000_000_000_000_000n;
+  const configured = BigInt(vaultAccount.minBurnAmount?.toString?.() || 0);
+  const share = actualDebt / 50n;
+  return 1_000_000n > configured ? (share > 1_000_000n ? share : 1_000_000n) : (configured > share ? configured : share);
+}
+
+async function abortSpamRequest(pda, vault, cleaner, label) {
+  return rpc(label, program.methods.abortBurn().accounts({
+    caller: cleaner.publicKey,
+    vault,
+    globalState,
+    burnRequest: pda,
+    wsxmrMint,
+    userWsxmrAta: wsAta(drillUser.publicKey),
+    tokenProgram: TOKEN_2022_PROGRAM_ID,
+    systemProgram: SystemProgram.programId,
+  }), [cleaner]);
+}
+
+// Drill 1 no longer relies on "natural expiry" — expired burn accounts are
+// permanent until somebody closes the state transition. It proves: (1) dust
+// below max(protocol minimum, vault minimum, debt/50) fails, (2) as many
+// minimum-size burns as inventory and slots allow are accepted, and (3) after
+// the requester's 24h choice window a non-requester can clear them with
+// abort_burn. Run it against an unserved vault (DRILL_VAULT_KEY) so the LP
+// daemon does not turn the requests into proposals in the meantime.
+async function drillBurnSpam(mode = false) {
+  const checkOnly = mode === "check";
+  const requesterCleanup = mode === "requester-cleanup";
   const vault = seedVaultPda(seedLp.publicKey);
-  const amount = 1_000_000n; // 0.01 wsXMR each — small but real
+  const vaultAccount = await program.account.vault.fetch(vault);
+  const amount = await minimumBurnFor(vault, vaultAccount);
+  const active = Number(vaultAccount.activeBurnCount.toString());
+  const slots = Math.max(0, 50 - active);
+  const seedBal = BigInt((await getAccount(conn, wsAta(seedLp.publicKey), undefined, TOKEN_2022_PROGRAM_ID)).amount.toString());
+  const inventoryCount = Number(seedBal / amount);
+  // Burn slots are not the only scarce input: every request locks 1.3x par
+  // collateral plus the LP reward out of the vault's idle collateral, while
+  // preserving the reserve for pending mints. Size the drill to all three
+  // constraints so a capacity boundary is not mistaken for a submission failure.
+  const threshold = BigInt(vaultAccount.thresholdLamportsPerWsxmr.toString());
+  const parCollateral = amount * threshold / 100_000_000n;
+  const rewardCollateral = parCollateral * BigInt(vaultAccount.burnRewardBps?.toString?.() || 0) / 10_000n;
+  const lockPerBurn = parCollateral * 13_000n / 10_000n + rewardCollateral;
+  const freeCollateral = BigInt(vaultAccount.collateralAmount.toString()) - BigInt(vaultAccount.lockedCollateral.toString());
+  const pendingMintReserve = BigInt(vaultAccount.pendingDebt.toString()) * threshold / 100_000_000n;
+  const burnableCollateral = freeCollateral > pendingMintReserve ? freeCollateral - pendingMintReserve : 0n;
+  const collateralCount = lockPerBurn > 0n ? Number(burnableCollateral / lockPerBurn) : 0;
+  const gs = await program.account.globalState.fetch(globalState);
+  const actualDebt = BigInt(vaultAccount.normalizedDebt.toString()) * BigInt(gs.globalDebtIndex.toString()) / 1_000_000_000_000_000_000n;
+  const pendingDebt = BigInt(vaultAccount.pendingBurnDebt.toString()) + BigInt(vaultAccount.abandonedBurnDebt.toString());
+  const unreservedDebt = actualDebt > pendingDebt ? actualDebt - pendingDebt : 0n;
+  const debtCount = Number(unreservedDebt / amount);
+  const N = Math.min(Number(process.env.DRILL_SPAM_COUNT || "50"), slots, inventoryCount, collateralCount, debtCount);
+  const resumeRun = process.argv.includes("--resume");
+  if (!resumeRun && !checkOnly && !requesterCleanup && (N < 1 || !Number.isInteger(N) || N > 50)) {
+    throw new Error(`no burn-spam inventory/slots/collateral/debt: amount ${amount}, slots ${slots}, inventory count ${inventoryCount}, collateral count ${collateralCount}, debt count ${debtCount}`);
+  }
   const previous = fs.existsSync(EVIDENCE_FILE) &&
     JSON.parse(fs.readFileSync(EVIDENCE_FILE, "utf8")).drills["burn-spam"];
-  const resume = checkOnly || process.argv.includes("--resume");
+  const resume = checkOnly || requesterCleanup || resumeRun;
   const results = resume ? previous : {
-    target: N, txs: [], requests: [], startedAt: new Date().toISOString(), verdict: "IN_PROGRESS",
+    target: N, minimumAmount: amount.toString(), txs: [], requests: [], startedAt: new Date().toISOString(), verdict: "IN_PROGRESS",
   };
-  if (resume && (!results || results.target !== N ||
-      Object.keys(candidate).some(k => results[k] !== candidate[k]))) throw new Error("No matching run");
+  const allowStaleEvidence = process.env.DRILL_ALLOW_STALE_EVIDENCE === "1";
+  if (resume && (!results ||
+      (!allowStaleEvidence && Object.keys(candidate).some(k => results[k] !== candidate[k])))) throw new Error("No matching run");
   if (!resume && previous?.target && !["PASS", "SMOKE"].includes(previous.verdict)) {
-    throw new Error("Existing run: use --resume or check-backlog");
+    throw new Error("Existing run: use --resume, check-backlog or clear-backlog");
   }
-  if (checkOnly) {
-    if (!allSubmitted(results)) throw new Error("Need 50 confirmed requests");
+
+  if (checkOnly || requesterCleanup) {
+    if (!allSubmitted(results)) throw new Error("Need all confirmed requests");
+    const now = Math.floor(Date.now() / 1000);
     const burns = await program.account.burnRequest.fetchMultiple(results.requests.map(p => new PublicKey(p)), "finalized");
-    if (burns.some(b => !b?.user.equals(drillUser.publicKey) || !b.lpVault.equals(vault) ||
-        b.wsxmrAmount.toString() !== String(amount) || b.status.slashed)) throw new Error("Unexpected burn state");
-    results.cleared = burns.filter(b => b.status.cancelled || b.status.completed).length;
-    if (results.cleared === N) {
+    const cleaner = requesterCleanup ? drillUser : admin;
+    // Legacy drill evidence predates the minimumAmount checkpoint field. Infer
+    // the uniform size from the permanent burn accounts rather than comparing
+    // those old requests against today's debt-dependent minimum.
+    const expectedMinimum = String(results.minimumAmount
+      || burns.find(burn => burn)?.wsxmrAmount?.toString() || amount);
+    let newlyCleared = 0;
+    for (const [i, burn] of burns.entries()) {
+      if (!burn?.user.equals(drillUser.publicKey) || !burn.lpVault.equals(vault) ||
+          burn.wsxmrAmount.toString() !== expectedMinimum) throw new Error("Unexpected burn state");
+      if (burn.status.cancelled || burn.status.completed || burn.status.slashed) continue;
+      if (!burn.status.requested) throw new Error(`burn ${results.requests[i]} is no longer unproposed — use an unserved drill vault`);
+      const deadline = Number(burn.deadline.toString());
+      const permissionlessAt = deadline + 86_400;
+      if (!requesterCleanup && now < permissionlessAt) {
+        throw new Error(`third-party cleanup not due until ${new Date(permissionlessAt * 1000).toISOString()}`);
+      }
+      if (requesterCleanup && now < deadline) {
+        throw new Error(`requester cleanup not due until ${new Date(deadline * 1000).toISOString()}`);
+      }
+      await abortSpamRequest(new PublicKey(results.requests[i]), vault, cleaner, `cleanup_abort_${i}`);
+      newlyCleared++;
+    }
+    const after = await program.account.burnRequest.fetchMultiple(results.requests.map(p => new PublicKey(p)), "finalized");
+    results.cleared = after.filter(b => b.status.cancelled || b.status.completed).length;
+    results.thirdPartyCleanup = !requesterCleanup;
+    results.cleanupCaller = cleaner.publicKey.toBase58();
+    if (results.cleared === results.target) {
       results.clearedAt ||= new Date().toISOString();
       results.verdict = "PASS";
     } else {
@@ -185,24 +281,56 @@ async function drillBurnSpam(checkOnly = false) {
       process.exitCode = 1;
     }
     record("burn-spam", results);
-    console.log(`Backlog cleared: ${results.cleared}/${N}`);
+    console.log(`Backlog cleared: ${results.cleared}/${results.target} (${newlyCleared} new)`);
     return;
   }
+
+  // Negative control first: one raw unit below the dynamic minimum must fail
+  // with BelowMinimumBurn. The transaction reverts, so no inventory is consumed.
+  const dust = amount - 1n;
+  const dustNonce = await nonce();
+  const dustId = burnRequestId(drillUser.publicKey, vault, dust, dustNonce);
+  const dustPda = L.findPda([L.BURN_REQUEST_SEED, drillUser.publicKey.toBuffer(), dustId]);
+  const dustSec = makeSecret();
+  await fundDrillUser(amount * BigInt(N), N);
+  const below = await rpcExpectFail("spam_below_minimum", program.methods.requestBurn(
+    new BN(dust.toString()), Array.from(dustSec.commitment), Array.from(dustSec.pubKey),
+    Array.from(dustSec.pubKey), Array.from(dustId), 0
+  ).accounts({
+    user: drillUser.publicKey, vault, globalState, marketPool, burnRequest: dustPda,
+    userPendingReturns: pendingOf(drillUser.publicKey), wsxmrMint,
+    userWsxmrAta: wsAta(drillUser.publicKey), tokenProgram: TOKEN_2022_PROGRAM_ID,
+    systemProgram: SystemProgram.programId,
+  }), [drillUser], "BelowMinimumBurn");
+  if (!below.failed) throw new Error("below-minimum burn was accepted");
+  results.belowMinimumRejected = below.error;
+  record("burn-spam", results);
+
   // Never rebroadcast an uncertain submission. Resolve its permanent PDA first.
   await recoverSubmission(results, async address => {
     const key = new PublicKey(address);
-    const burn = await program.account.burnRequest.fetch(key, "finalized");
+    let burn;
+    try {
+      burn = await program.account.burnRequest.fetch(key, "finalized");
+    } catch (e) {
+      if (e.message?.includes("Account does not exist")) return null;
+      throw e;
+    }
     if (!burn.user.equals(drillUser.publicKey) ||
         !burn.lpVault.equals(vault) || burn.wsxmrAmount.toString() !== String(amount)) {
       throw new Error("Unresolved submission; inspect before continuing");
     }
     return conn.getSignaturesForAddress(key, { limit: 100 }, "finalized");
   });
-  const remaining = N - results.txs.length;
+  // A resumed run keeps the original evidence target. Fresh capacity/inventory
+  // sizing applies only when the run starts; after partial submission the
+  // already-transferred inventory and newly added collateral may make the fresh
+  // calculation smaller (or zero) even though the original target is still valid.
+  const target = resume ? results.target : N;
+  const remaining = target - results.txs.length;
   if (!remaining && results.verdict !== "IN_PROGRESS") throw new Error("Already submitted; use check-backlog");
   record("burn-spam", results);
-  if (remaining > 0) await fundDrillUser(amount * BigInt(remaining), remaining);
-  for (let i = results.txs.length; i < N; i++) {
+  for (let i = results.txs.length; i < target; i++) {
     const n = await nonce();
     const id = burnRequestId(drillUser.publicKey, vault, amount, n);
     const pda = L.findPda([L.BURN_REQUEST_SEED, drillUser.publicKey.toBuffer(), id]);
@@ -227,16 +355,14 @@ async function drillBurnSpam(checkOnly = false) {
     delete results.pending;
     record("burn-spam", results);
   }
-  // Post-condition: vault account still parses and debt index is consistent.
   const v = await program.account.vault.fetch(vault);
   results.vaultDebtAfter = v.normalizedDebt.toString();
   results.elapsedSeconds = (Date.now() - Date.parse(results.startedAt)) / 1000;
   results.verdict = allSubmitted(results) ? "PENDING" : "SMOKE";
-  // NOTE: cleanup of the spammed requests happens through the ordinary LP
-  // daemon proposal path or natural expiry — the drill intentionally leaves
-  // them open so the soak validates LP behavior under request backlog.
+  // Burns never expire by themselves. The backlog deliberately remains open for
+  // 24h, after which check-backlog proves third-party abort_burn cleanup.
   record("burn-spam", results);
-  console.log(`drill burn-spam: ${results.txs.length}/${N} submitted; ${results.verdict}`);
+  console.log(`drill burn-spam: ${results.txs.length}/${results.target} submitted at minimum ${amount}; ${results.verdict}`);
 }
 
 // ── Drill 2: early confirm_monero_lock ─────────────────────────────────────
@@ -253,7 +379,10 @@ async function drillEarlyConfirm() {
   }
   const vault = seedVaultPda(seedLp.publicKey);
   const vaultEscrow = L.findPda([L.VAULT_COLLATERAL_SEED, vault.toBuffer()]);
-  const amount = BigInt(process.env.DRILL_BURN_RAW || "1500000"); // default 0.015 wsXMR — sized to available seed inventory
+  const vaultAccount = await program.account.vault.fetch(vault);
+  const minimum = await minimumBurnFor(vault, vaultAccount);
+  const configured = BigInt(process.env.DRILL_BURN_RAW || "1500000"); // default 0.015 wsXMR — sized to available seed inventory
+  const amount = configured > minimum ? configured : minimum;
   await fundDrillUser(amount);
   const n = await nonce();
   const id = burnRequestId(drillUser.publicKey, vault, amount, n);
@@ -318,16 +447,17 @@ async function drillLateReveal() {
 
 async function main() {
   const which = process.argv[2];
-  if (!["burn-spam", "check-backlog", "early-confirm", "late-reveal", "all"].includes(which) ||
+  if (!["burn-spam", "check-backlog", "clear-backlog", "early-confirm", "late-reveal", "all"].includes(which) ||
       (process.argv.length > 3 && !(which === "burn-spam" && process.argv.slice(3).join(" ") === "--resume"))) {
-    throw new Error("Choose burn-spam [--resume], check-backlog, early-confirm, late-reveal or all");
+    throw new Error("Choose burn-spam [--resume], check-backlog, clear-backlog, early-confirm, late-reveal or all");
   }
   candidate = await verifyDeployment();
-  seedLp = L.loadKeypair(path.join(L.KEY_DIR, "oracle-lp-1.json"));
-  drillUser = which === "check-backlog" || process.argv.includes("--resume")
+  seedLp = L.loadKeypair(path.join(L.KEY_DIR, process.env.DRILL_VAULT_KEY || "oracle-lp-1.json"));
+  drillUser = which === "check-backlog" || which === "clear-backlog" || process.argv.includes("--resume")
     ? L.loadKeypair(path.join(L.KEY_DIR, "drill-user.json")) : L.keypairOrNew("drill-user.json");
   console.log("adversarial drills against program", cfg.programId);
-  if (which === "check-backlog") await drillBurnSpam(true);
+  if (which === "check-backlog") await drillBurnSpam("check");
+  if (which === "clear-backlog") await drillBurnSpam("requester-cleanup");
   if (which === "burn-spam" || which === "all") await drillBurnSpam();
   if (which === "early-confirm" || which === "all") await drillEarlyConfirm();
   if (which === "late-reveal" || which === "all") await drillLateReveal();

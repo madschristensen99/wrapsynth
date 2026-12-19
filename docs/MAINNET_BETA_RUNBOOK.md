@@ -26,13 +26,19 @@ The tracked drill evidence file alone is excluded from the freeze dirty check.
 For an approved devnet rehearsal use the explicit modes of
 `solana/anchor-program/scripts/devnet-adversarial-drills.js` in this order:
 
-1. `burn-spam` submits 50 requests (0.5 wsXMR total plus SOL fees and rent).
-   A smaller `DRILL_SPAM_COUNT` is a smoke test only. Run one writer at a time.
-   `burn-spam --resume` uses the same count and candidate. If an uncertain
-   request cannot be resolved from its finalized PDA, stop and reconcile it
-   manually; do not retry with a fresh request ID.
-2. `check-backlog` reads finalized accounts and updates local evidence only.
-   Repeat after settlement/expiry until all 50 are cancelled or completed.
+1. `burn-spam` first proves a below-minimum burn fails with
+   `BelowMinimumBurn`, then submits as many minimum-size requests as drill
+   inventory and free burn slots allow (never more than the 50-slot cap).
+   Minimum size is the largest of 0.01 wsXMR, the vault minimum, and vault
+   debt ÷ 50. Run one writer at a time against an unserved drill vault
+   (`DRILL_VAULT_KEY`); a served LP will validly propose the burns and make
+   the abort drill impossible. `burn-spam --resume` uses the same count and
+   candidate. If an uncertain request cannot be resolved from its finalized
+   PDA, stop and reconcile it manually; do not retry with a fresh request ID.
+2. `check-backlog` reads finalized accounts and, once every request is 24h past
+   its deadline, clears them with `abort_burn` from a non-requester wallet.
+   Burns do not naturally expire: PASS requires every submitted request to be
+   cancelled/completed after that permissionless cleanup.
 3. `early-confirm` submits a separate burn after clearance. Only InvalidStatus
    followed by a completed normal burn qualifies. This is not a real XMR test.
    The `all` shortcut does not wait for clearance or prove post-backlog recovery.
@@ -48,7 +54,8 @@ each drill, not the entire evidence file. Only burn-spam supports resume.
       then run timeout cancel + kick→auction→bid settle at production timing,
       with evidence in `devnet/devnet-rehearsal-evidence.json`.
       The soak must include adversarial drills for early `confirm_monero_lock`
-      on every burn, 50-burn slot spam, LP restart with a wrong store key
+      on every burn, minimum-size burn-slot spam plus third-party cleanup,
+      LP restart with a wrong store key
       (must fail closed), static-mode kick → `redeem_par`, late mint reveal
       behavior, and a keeper with zero wsXMR sourcing a winning auction bid
       from Raydium.
@@ -88,7 +95,7 @@ each drill, not the entire evidence file. Only burn-spam supports resume.
 | ENDOGENOUS ratios | 150% mint / 120% liquidation | unchanged |
 | Vault caps | per-vault max_mint + authority-configured global/per-vault bootstrap debt caps | THE security bound while oracle inactive |
 | Interactive timeouts | mint/burn `86400` seconds | LP downtime must not become a same-day par-slash exploit |
-| Burn minimum | `0.1` wsXMR for initial vaults | raises the cost of occupying all 50 interactive burn slots |
+| Burn minimum | max(`0.01` wsXMR, vault minimum, vault debt ÷ 50) | dust cannot occupy all 50 interactive burn slots; holders below the per-vault share can use a DEX or a smaller vault |
 
 **Static floor decision (R4) — DECIDED 2026-12-15**: compile-time floor is
 **15 SOL/wsXMR** (MIN_THRESHOLD_COLLATERAL = 15_000_000_000 lamports per 1e8
@@ -363,6 +370,32 @@ verify the deployed static bundle hashes as documented in `docs/FTP_ACCESS.md`.
 | monerod (mainnet, local) | this machine | always |
 | rehearsal-style watchdog on own vaults | daily report | — |
 
+## 5b. Launch conditions for the AMM-priced burn exit
+
+`settle_declined_at_market` is only as strong as the program-owned pool. Its
+price input is the lowest fully usable 2h/6h/24h average of that pool, never
+spot or an external oracle. Arbitrage is what prevents a sustained manipulated
+print from becoming the settlement price; if a hostile LP holds the price down,
+the user's fallback is the wsXMR refund.
+
+Before public burns open on mainnet:
+
+1. The program-owned pool has been live with continuous usable liquidity for at
+   least 24 hours. Without a full long-window history the collateral exit is
+   unavailable (`MarketNotActive`) and only the wsXMR/par paths remain.
+2. The peg keeper is already running and funded before burns open, not merely
+   before oracle activation.
+3. `min_liquidity` is sized high enough for a meaningful pool. One vault can
+   hold at most 90% of it (`COLP_VAULT_SHARE_CAP_BPS`), so with a single LP an
+   excessively low value caps pool size. For a SOL side of `S` lamports at
+   about 7.35 SOL/wsXMR, use at least `S / 7.7`; for example, a 50 SOL side
+   needs roughly 6,500,000,000 shares. The previous devnet-scale value
+   80,000,000 is far too thin for mainnet.
+
+Accepted limit: a holder with less than 1/50 of a vault's debt cannot burn
+directly against that vault. They can sell on a DEX or burn against a smaller
+vault.
+
 ## 6. Incident-response criteria — pre-committed
 
 The protocol has no on-chain pause or kill switch (deliberate design decision —
@@ -425,15 +458,13 @@ and exit before backing erodes further.
    (b) the debt caps bound total exposure, not individual loss; (c) in an
    incident the only protections are the caps, the auction/liquidation machinery
    itself, and their own decision to burn/redeem and exit.
-7b. Terminal mint and burn request accounts can be closed by their owner after
-   completion/cancellation/final slash resolution, returning rent. Closing a
-   burn account also discards the on-chain revealed-secret recovery evidence, so
-   wallets must export/verify Monero recovery data before offering that action;
-   scan growth is bounded but historical evidence is no longer available
-   on-chain once users close accounts. Abandoned-proposal wsXMR claims remain
-   open for 30 days after the confirmation deadline; after that permissionless
-   expiry extinguishes the corresponding debt and the unclaimed wsXMR cannot be
-   restored, so the deadline must be shown wherever recovery is offered.
+7b. Terminal mint and burn request accounts are permanent protocol nullifiers:
+   they cannot be closed or reinitialized, preserving replay protection and
+   revealed-secret recovery evidence at the cost of scan growth. Abandoned-
+   proposal wsXMR claims remain open for 30 days after the confirmation
+   deadline; after that permissionless expiry extinguishes the corresponding
+   debt and the unclaimed wsXMR cannot be restored, so the deadline must be
+   shown wherever recovery is offered.
 8. P1 deferred for launch: the vault owner key and the LP hot
    operator key are not yet separate on-chain roles. The LP host therefore still
    controls withdrawals and vault-term changes for its own vault. This is

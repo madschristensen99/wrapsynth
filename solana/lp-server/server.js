@@ -212,7 +212,11 @@ async function startLpNode() {
     const allowAnyCertArgs = process.env.MONERO_DAEMON_SSL_ALLOW_ANY_CERT === 'true' ? ['--daemon-ssl-allow-any-cert'] : [];
     const daemonIsLocal = /^(127\.0\.0\.1|localhost)(:|$)/.test(daemonAddr);
     const trustedDaemonArgs = daemonIsLocal ? ['--trusted-daemon'] : [];
+    const networkArgs = ['stagenet', 'testnet'].includes(process.env.MONERO_NETWORK)
+      ? [`--${process.env.MONERO_NETWORK}`]
+      : [];
     const depositRpcProc = spawn('monero-wallet-rpc', [
+      ...networkArgs,
       '--wallet-dir', DEPOSIT_WALLET_DIR,
       '--rpc-bind-port', String(DEPOSIT_RPC_PORT),
       '--rpc-bind-ip', '127.0.0.1',
@@ -245,7 +249,7 @@ async function startLpNode() {
           try {
             const addrInfo = await moneroWallet.getAddresses(0);
             const fetchedAddr = addrInfo.primary;
-            if (fetchedAddr && fetchedAddr.startsWith('4')) {
+            if (fetchedAddr && /^[459]/.test(fetchedAddr)) {
               cfg.lpMoneroAddress = fetchedAddr;
               console.log(`[Startup] LP Monero address: ${fetchedAddr}`);
             }

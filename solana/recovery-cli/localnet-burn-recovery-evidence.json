@@ -1,0 +1,17 @@
+{
+  "verdict": "PASS",
+  "cluster": "localnet-test-lifecycle",
+  "finishedAt": "2026-12-19T16:16:37.421Z",
+  "vault": "8Rfd1fW5a5edFHqSx3gMh97NMVUM4HxK67HCWikt3uga",
+  "userA": "EXv4mFMGQP8Ffb8g6UoGdzrcawyPM9T41MDAn4ycWnEM",
+  "userB": "EMPpxTxsMigYgMhVga3MmNXP51Dst6XmKXLnmRi9NqhS",
+  "burns": {
+    "abort": "3qU8vhyZq8M98uixGv6smQv4Rkau4wN9wRGPrVnJR54d",
+    "resolveDeclined": "2EMNVjsqKnujQwkp6yRKbRmRKGXFKkULgkM8seQRhWPj",
+    "committedSlash": "HEH8Kwg1cWKiaHNR7VRoE252SFLHrVVtsSKE5CdwzM8v",
+    "forceSettle": "2jcLmVyw5njELBkU3SVpyqKV1aF8uetrvSUPkG1DvWvo",
+    "marketSettle": "4ZK6tJG14e2HCFAMkCPmthJozXtDXGn8wc769DyagVdn",
+    "abandonedLateClaim": "3Gxm6CJtDCPueKPU44S44Rf9yU56MEC4b7sr9NKpKnUw"
+  },
+  "note": "After the interactive setup the LP disappeared; recovery-cli settle executed abortBurn, forceSettleBurn, resolveDeclinedProposal, settleDeclinedAtMarket, claimSlashedCollateral, and the abandoned-burn late claim with secrets read only from files; collateral payouts were then withdrawn through the same CLI"
+}

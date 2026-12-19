@@ -273,6 +273,26 @@ pub mod wrapsynth_vault_manager {
         burn_flow::resolve_declined_proposal(ctx, user_secret)
     }
 
+    /// After an unconfirmed proposal expires, the requester may take collateral at the
+    /// AMM price instead of wsXMR, so an LP cannot block redemption by never paying.
+    pub fn settle_declined_at_market(
+        ctx: Context<SettleDeclinedAtMarket>,
+        user_secret: [u8; 32],
+    ) -> Result<()> {
+        burn_flow::settle_declined_at_market(ctx, user_secret)
+    }
+
+    /// Permissionless: free the slot of a committed burn whose LP never revealed,
+    /// keeping the requester's par claim reserved.
+    pub fn park_expired_commit(ctx: Context<CleanUpBurn>) -> Result<()> {
+        burn_flow::park_expired_commit(ctx)
+    }
+
+    /// Permissionless: return a long-unclaimed slash claim to the vault.
+    pub fn expire_slash_claim(ctx: Context<CleanUpBurn>) -> Result<()> {
+        burn_flow::expire_slash_claim(ctx)
+    }
+
     pub fn abandon_proposed_burn(ctx: Context<AbandonProposedBurn>) -> Result<()> {
         burn_flow::abandon_proposed_burn(ctx)
     }

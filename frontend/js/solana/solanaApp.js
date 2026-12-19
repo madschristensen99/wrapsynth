@@ -16,9 +16,9 @@ import {
     cfg, conn, program, attachWallet, walletTx, sendWalletTransaction, confirm, fetchRetry,
     vaultPda, pendingReturns, collateralAccounts, nextNonce, auctionPda, auctionBondEscrow, vaultCollateralAta,
     listVaults, pdas, accounts, secrets, secretRecovery, wsol,
-    accruePoolLocal, sampleWindowTwap, deployedBackingTwap, kickBacking as sharedKickBacking,
+    accruePoolLocal, sampleWindowTwap, minWindowPrice, deployedBackingTwap, kickBacking as sharedKickBacking,
     SECRET_REVEAL_SAFETY_MARGIN_SECONDS,
-} from './sdk.js?v=20';
+} from './sdk.js?v=21';
 import { computeDepositAddress, computeBurnAddress, validateMintLpKeyBinding } from '../moneroCrypto.js?v=3.98';
 import {
     initUI, showResumeBanner, hideResumeBanner,
@@ -361,8 +361,8 @@ function solanaUxState(kind, status) {
             secretRevealed: 'finalize',
             completed: 'completed',
             cancelled: 'cancelled',
-            keyCancelled: 'cancelled',
-            expiredReady: 'expired',
+            keyCancelled: 'recovery',
+            expiredReady: 'recovery',
         }[status] || 'initiated';
     }
     return {
@@ -532,8 +532,12 @@ function resolveSolanaSwap(swap) {
     const hasSecret = !!localStorage.getItem(key);
     const st = kind === 'mint' ? mintState[idHex] : burnState[idHex];
     const status = statusName(st?.req?.status);
-    const terminal = ['completed', 'cancelled', 'keyCancelled', 'expiredReady', 'slashed'].includes(status)
-        || ['completed', 'cancelled', 'expired'].includes(swap.state);
+    const chainTerminal = kind === 'mint'
+        ? ['completed', 'cancelled'].includes(status)
+        : status === 'completed'
+            || (status === 'cancelled' && !st?.req?.abandoned)
+            || (status === 'slashed' && burnAuctionClaimOf(st?.req) === 0n);
+    const terminal = chainTerminal || ['completed', 'cancelled', 'expired'].includes(swap.state);
     if (swap.dismissible || terminal || !hasSecret) {
         removeActiveSwap(swap.requestId);
         renderSolanaResumeBanner();
@@ -721,6 +725,10 @@ function buildWorkspace() {
             <div id="sol-mint-cancel-row" class="hidden" style="margin-top:10px;text-align:center">
               <button class="reset" id="sol-cancel-mint">↺ Cancel expired mint</button>
             </div>
+            <div id="sol-mint-refund-row" class="hidden" style="margin-top:10px;padding:12px;border:1px solid var(--warning-border);border-radius:8px;background:var(--warning-bg);text-align:center">
+              <div id="sol-mint-refund-note" style="font-size:12.5px;color:var(--muted);line-height:1.45;margin-bottom:10px"></div>
+              <button class="cta ghost" id="sol-claim-mint-refund" style="width:100%">Claim LP failure refund</button>
+            </div>
             <div id="sol-mint-claim-panel" class="hidden" style="margin-top:12px;padding:14px;border:1px solid var(--line-2);border-radius:10px;background:var(--input)"></div>
             <button class="reset" id="sol-reset-mint">↺ Hide local panel</button>
             <button class="reset" id="sol-export-mint" style="margin-left:8px">Export recovery data</button>
@@ -788,6 +796,7 @@ function buildWorkspace() {
               <div id="sol-burn-recovery-note" style="font-size:12.5px;color:var(--muted);line-height:1.45;margin-bottom:10px"></div>
               <div style="display:flex;flex-direction:column;gap:8px">
                 <button class="cta ghost hidden" id="sol-force-settle-burn" style="width:100%">Force-settle for collateral</button>
+                <button class="cta ghost hidden" id="sol-market-settle-burn" style="width:100%">Take SOL at the pool price</button>
                 <button class="cta ghost hidden" id="sol-claim-slashed-burn" style="width:100%">Claim slashed collateral</button>
                 <button class="cta ghost hidden" id="sol-reclaim-abandoned-burn" style="width:100%">Reclaim wsXMR from abandoned burn</button>
               </div>
@@ -1135,7 +1144,7 @@ async function refreshVault() {
     const riskBacking = fmtColl(cap.backing.backing);
     set('sol-mint-backing', coverage != null ? `${riskBacking} risk-adj collateral · ${coverage.toFixed(0)}% debt coverage` : `${riskBacking} risk-adj collateral`);
     set('sol-burn-reward', `${rwd}%`);
-    set('sol-burn-min', `${fmtWsxmr(v.minBurnAmount)} wsXMR`);
+    set('sol-burn-min', `${fmtWsxmr(minimumBurnAtomic(v))} wsXMR`);
     set('sol-burn-timeout', fmtTimeout(v.burnTimeoutSeconds));
     // LP detail block
     const lpColl = $('sol-lp-collateral'); if (lpColl) lpColl.textContent = `${coll} collateral`;
@@ -1492,15 +1501,66 @@ function promptRecoveryBackup(kind, idHex) {
 }
 
 function mintTerminal(status) {
-    return ['completed', 'cancelled', 'keyCancelled', 'expiredReady'].includes(status);
+    // keyCancelled/expiredReady are recovery states, not terminal states: the
+    // LP can still publish its secret during the claim window, and afterwards
+    // the user must reclaim the parked collateral before the request becomes
+    // cancelled. Keep tracking both until the canonical terminal transition.
+    return ['completed', 'cancelled'].includes(status);
 }
 
 function mintUiPriority(st) {
     const status = statusName(st.req?.status);
-    if (status === 'ready' || status === 'secretRevealed') return 0;
-    if (status === 'keyProvided') return 1;
-    if (status === 'pending') return 2;
+    if (status === 'keyCancelled' || status === 'expiredReady') return 0;
+    if (status === 'ready' || status === 'secretRevealed') return 1;
+    if (status === 'keyProvided') return 2;
+    if (status === 'pending') return 3;
     return 9;
+}
+
+const SECRET_RACE_GRACE_SECONDS = 900;
+
+function fmtWait(seconds) {
+    const s = Math.max(0, Number(seconds) || 0);
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+    return h ? `${h}h ${m}m ${sec}s` : `${m}m ${sec}s`;
+}
+
+function mintRefundState(req, now = Math.floor(Date.now() / 1000)) {
+    const status = statusName(req?.status);
+    if (!['keyCancelled', 'expiredReady'].includes(status)) return null;
+    const timeout = Number(req?.timeout?.toString?.() ?? req?.timeout ?? 0);
+    const openAt = timeout + SECRET_RACE_GRACE_SECONDS;
+    return {
+        status,
+        timeout,
+        openAt,
+        open: !!timeout && now >= openAt,
+        remaining: Math.max(0, openAt - now),
+        amount: toBig(req?.lockedCollateral),
+        method: status === 'keyCancelled' ? 'reclaimParkedDeposit' : 'sweepUnclaimedExpiredMint',
+    };
+}
+
+function updateMintRefundUi(idHex, req) {
+    const row = $('sol-mint-refund-row');
+    if (!row) return;
+    const refund = mintRefundState(req);
+    row.classList.toggle('hidden', !refund);
+    if (!refund) return;
+    const amount = `${fmtColl(refund.amount)} ${collSymbol()}`;
+    const note = $('sol-mint-refund-note');
+    const btn = $('sol-claim-mint-refund');
+    if (btn) {
+        btn.disabled = !refund.open;
+        btn.textContent = refund.open
+            ? `LP didn't respond: claim ${amount}`
+            : `LP refund available in ${fmtWait(refund.remaining)}`;
+    }
+    if (note) {
+        note.textContent = refund.open
+            ? `The LP did not publish its secret in time. Claim ${amount} into pending returns, then withdraw using the pending-returns button. If the LP secret appears, the XMR recovery-key path below remains available.`
+            : `The mint is in the LP secret-claim window. If the LP stays silent, you can claim ${amount} in ${fmtWait(refund.remaining)}; the countdown includes the secret-reveal race grace.`;
+    }
 }
 
 function selectActiveMint() {
@@ -1523,7 +1583,7 @@ async function trackMint(idHex) {
     // otherwise fires all account fetches in the same 3-second tick and trips
     // the public devnet RPC rate limit on page load.
     await sleep(400 + (parseInt(idHex.slice(0, 6), 16) % 2600));
-    for (let i = 0; i < 1200; i++) {
+    for (;;) {
         await sleep(8000);
         let req = null;
         try { req = await program.account.mintRequest.fetch(st.pda); } catch {}
@@ -1599,6 +1659,7 @@ async function trackMint(idHex) {
             : (status === 'keyProvided' || status === 'pending') ? 1 : 0;
         setStep('sol-mint', stepIdx, `${status || '?'}${addr ? ` · deposit → ${short(addr, 10)}` : ''}`);
         setStatus(status || '?');
+        updateMintRefundUi(idHex, req);
 
         // Deadline countdown from the on-chain timeout.
         const dl = $('sol-mint-deadline');
@@ -1614,8 +1675,12 @@ async function trackMint(idHex) {
             }
             // Cancel becomes available once the request has timed out —
             // but never on terminal states (completed/cancelled).
-            const terminal = ['completed', 'cancelled', 'keyCancelled', 'expiredReady'].includes(status);
-            $('sol-mint-cancel-row')?.classList.toggle('hidden', remain > 0 || terminal);
+            const cancelClosed = ['completed', 'cancelled', 'keyCancelled', 'expiredReady'].includes(status);
+            const cancelAvailableAt = status === 'ready'
+                ? Number(req.timeout.toString()) + SECRET_RACE_GRACE_SECONDS
+                : Number(req.timeout.toString());
+            $('sol-mint-cancel-row')?.classList.toggle('hidden',
+                Math.floor(Date.now() / 1000) < cancelAvailableAt || cancelClosed);
         }
 
         // Deposit panel: address + QR once the LP posts keys.
@@ -1690,19 +1755,30 @@ async function trackMint(idHex) {
             await refreshAll();
             return;
         }
-        if (['cancelled', 'keyCancelled', 'expiredReady'].includes(status)) {
+        if (status === 'cancelled') {
             stopSolMintTxTracker();
             markSolRequestTerminal('mint', idHex, status);
             $('sol-mint-claim-row')?.classList.add('hidden');
-            setStep('sol-mint', status === 'expiredReady' ? 3 : 2, 'Resolved: ' + status);
-            setStatus('resolved: ' + status);
-            log(`mint ${idHex.slice(0, 8)} resolved as ${status}`);
-            if (status === 'keyCancelled' || status === 'expiredReady') {
-                maybeShowSolMintRecovery(idHex, req).catch(() => {});
-            }
+            $('sol-mint-refund-row')?.classList.add('hidden');
+            setStep('sol-mint', 2, 'Resolved: cancelled');
+            setStatus('resolved: cancelled');
+            log(`mint ${idHex.slice(0, 8)} resolved as cancelled`);
             retireSolanaSwap('mint', idHex, st);
-            const recoveryOutstanding = ['keyCancelled', 'expiredReady'].includes(status) && !st.mintRecoveryShown;
-            if (!recoveryOutstanding) return;
+            return;
+        }
+        if (['keyCancelled', 'expiredReady'].includes(status)) {
+            stopSolMintTxTracker();
+            $('sol-mint-claim-row')?.classList.add('hidden');
+            const refund = mintRefundState(req);
+            setStep('sol-mint', status === 'expiredReady' ? 3 : 2, refund?.open
+                ? 'LP did not respond — collateral refund available'
+                : 'Waiting out the LP secret-claim window');
+            setStatus(refund?.open ? 'LP refund available' : 'LP refund pending');
+            if (!st.mintRecoveryNoticeLogged) {
+                st.mintRecoveryNoticeLogged = true;
+                log(`mint ${idHex.slice(0, 8)} entered ${status}; watching for LP-secret publication and the refund deadline`);
+            }
+            maybeShowSolMintRecovery(idHex, req).catch(() => {});
         }
     }
 }
@@ -1714,7 +1790,7 @@ buildWorkspace();
 
 // Permissionless cancel — only valid after request.timeout (see cancel_mint).
 $('sol-cancel-mint')?.addEventListener('click', async () => {
-    const active = Object.entries(mintState).find(([, st]) => st.req && !['completed', 'cancelled', 'keyCancelled', 'expiredReady'].includes(statusName(st.req.status)));
+    const active = Object.entries(mintState).find(([, st]) => st.req && !mintTerminal(statusName(st.req.status)) && !['keyCancelled', 'expiredReady'].includes(statusName(st.req.status)));
     if (!active || !wallet || !myVault) return;
     const [idHex, st] = active;
     try {
@@ -1737,6 +1813,43 @@ $('sol-cancel-mint')?.addEventListener('click', async () => {
         }), wallet).then(() => log(`mint ${idHex.slice(0, 8)} cancelled`))
           .catch((e) => log('cancel failed: ' + e.message));
     } catch (e) { log('cancel error: ' + e.message); }
+});
+
+$('sol-claim-mint-refund')?.addEventListener('click', async () => {
+    if (!wallet) return log('connect Phantom first');
+    const now = Math.floor(Date.now() / 1000);
+    const selectedId = selectActiveMint();
+    const active = selectedId && mintState[selectedId]?.req && mintRefundState(mintState[selectedId].req, now)?.open
+        ? [selectedId, mintState[selectedId]]
+        : null;
+    if (!active) return log('that LP refund is not currently available');
+    const [idHex, st] = active;
+    const req = st.req;
+    const refund = mintRefundState(req, now);
+    try {
+        const method = refund.method === 'reclaimParkedDeposit'
+            ? program.methods.reclaimParkedDeposit()
+            : program.methods.sweepUnclaimedExpiredMint();
+        await walletTx(method.accounts({
+            caller: wallet.publicKey,
+            vault: req.lpVault,
+            globalState: cfg.globalState,
+            mintRequest: st.pda,
+            initiatorReturns: pendingReturns(req.initiator),
+            ...collateralAccounts(req.lpVault),
+            collateralTokenProgram: TOKEN_PROGRAM_ID,
+            tokenProgram: TOKEN_2022_PROGRAM_ID,
+            systemProgram: SystemProgram.programId,
+        }), wallet);
+        log(`mint ${idHex.slice(0, 8)} LP-failure refund claimed — use pending returns withdrawal to receive ${fmtColl(refund.amount)} ${collSymbol()}`);
+        const updated = await program.account.mintRequest.fetch(st.pda).catch(() => null);
+        if (updated) st.req = updated;
+        updateMintRefundUi(idHex, st.req);
+        setWithdrawReturnsVisible(true);
+        refreshAll().catch(() => {});
+    } catch (e) {
+        log(`mint refund failed: ${e.message}`);
+    }
 });
 
 // EVM parity (_doFinalize): revealSecret and finalizeMint are separate user
@@ -1859,12 +1972,13 @@ $('sol-mint-claim')?.addEventListener('click', async () => {
 });
 
 $('sol-reset-mint')?.addEventListener('click', () => {
-    const hasActive = Object.values(mintState).some((st) => st.req && !['completed', 'cancelled', 'keyCancelled', 'expiredReady'].includes(statusName(st.req.status)));
+    const hasActive = Object.values(mintState).some((st) => st.req && !['completed', 'cancelled'].includes(statusName(st.req.status)));
     if (hasActive && !window.confirm('This only hides the local panel. It does NOT cancel the on-chain mint or recover XMR. Export recovery data first if needed. Continue?')) return;
     hideStep('sol-mint');
     $('sol-mint-deposit')?.classList.add('hidden');
     $('sol-mint-deadline')?.classList.add('hidden');
     $('sol-mint-cancel-row')?.classList.add('hidden');
+    $('sol-mint-refund-row')?.classList.add('hidden');
     $('sol-mint-claim-row')?.classList.add('hidden');
     setStatus('—');
 });
@@ -2519,6 +2633,26 @@ $('sol-export-burn')?.addEventListener('click', () => {
 });
 
 // ── Burn flow ───────────────────────────────────────────────────────────────
+function actualVaultDebtAtomic(v) {
+    return toBig(v?.normalizedDebt) * globalDebtIndex / DEBT_INDEX_PRECISION;
+}
+
+function minimumBurnAtomic(v) {
+    let min = MIN_BURN_ATOMIC;
+    const configured = toBig(v?.minBurnAmount);
+    if (configured > min) min = configured;
+    const share = actualVaultDebtAtomic(v) / MAX_BURN_REQUESTS_PER_VAULT;
+    if (share > min) min = share;
+    return min;
+}
+
+async function warnIfMarketExitUnavailable() {
+    if (!marketPoolState) return true;
+    const price = ammSettlementPriceNow();
+    if (price) return true;
+    return window.confirm('The pool has no usable 24h average price yet. If the LP does not pay this burn, the SOL-at-pool-price exit will NOT be available; your fallback will be the wsXMR refund (or par only if the LP never proposes). Continue with the burn?');
+}
+
 async function doBurn() {
     if (burnInFlight) return log('burn submission already in progress');
     burnInFlight = true;
@@ -2532,11 +2666,10 @@ async function doBurn() {
 async function doBurnInner() {
     const wsxmrAmt = BigInt(Math.round(parseFloat($('sol-burn-amount').value) * 1e8));
     if (wsxmrAmt <= 0n) return;
-    const minBurn = BigInt(myVault?.account?.minBurnAmount?.toString?.() ?? myVault?.account?.minBurnAmount ?? 0);
-    if (minBurn > 0n && wsxmrAmt < minBurn) {
-        log(`below vault minimum: ${fmtWsxmr(minBurn)} wsXMR`); return;
+    const minBurn = minimumBurnAtomic(myVault?.account);
+    if (wsxmrAmt < minBurn) {
+        log(`below minimum burn: ${fmtWsxmr(minBurn)} wsXMR (largest of protocol minimum, vault minimum, and vault debt ÷ 50)`); return;
     }
-    if (wsxmrAmt < 1_000_000n) { log('below protocol minimum: 0.01 wsXMR'); return; }
     // One account read is enough here: a missing wsXMR ATA is definitionally a
     // zero balance, so there is no reason to create it before rejecting the burn.
     // The old tokenBal()+ensureAta() pair doubled the RPC pressure exactly when
@@ -2587,6 +2720,12 @@ async function doBurnInner() {
             hideStep('sol-burn');
             log('par redemption failed: ' + e.message);
         }
+        return;
+    }
+
+    if (!(await warnIfMarketExitUnavailable())) {
+        setStatus('burn cancelled');
+        log('burn cancelled before signing — pool-price SOL exit is unavailable');
         return;
     }
 
@@ -2918,23 +3057,58 @@ async function startBurnVerifier(idHex) {
 }
 
 const BURN_FINALIZE_GRACE_SECONDS = 600;
+const BURN_CHOICE_WINDOW_SECONDS = 86400;
+const SLASH_CLAIM_EXPIRY_SECONDS = 180 * 86400;
 const ABANDONED_CLAIM_WINDOW_SECONDS = 30 * 86400;
+const MIN_BURN_ATOMIC = 1_000_000n;
+const MAX_BURN_REQUESTS_PER_VAULT = 50n;
 const burnDeadlineOf = (req) => Number(req?.deadline?.toString?.() ?? req?.deadline ?? 0);
 const burnAuctionClaimOf = (req) => toBig(req?.auctionSlashClaim ?? req?.auction_slash_claim ?? 0);
+
+function ammSettlementPriceNow() {
+    if (!marketPoolState) return 0n;
+    const now = Math.floor(Date.now() / 1000);
+    try {
+        const accrued = accruePoolLocal(marketPoolState, now);
+        return minWindowPrice(accrued, now);
+    } catch {
+        return 0n;
+    }
+}
+
+function marketSettlementQuote(req) {
+    const requestPrice = toBig(req?.ammPriceAtRequest ?? req?.amm_price_at_request ?? 0);
+    if (!requestPrice) return null;
+    const currentPrice = ammSettlementPriceNow();
+    const price = currentPrice && currentPrice < requestPrice ? currentPrice : requestPrice;
+    const amount = toBig(req?.wsxmrAmount);
+    const atMarket = amount * price / WSXMR_UNIT * 9_900n / BPS_DENOMINATOR;
+    const parCap = amount * toBig(req?.thresholdAtRequest ?? req?.threshold_at_request ?? 0) / WSXMR_UNIT;
+    return {
+        requestPrice,
+        currentPrice,
+        price,
+        payout: atMarket < parCap ? atMarket : parCap,
+    };
+}
 
 function burnRecoveryFlags(req, now = Math.floor(Date.now() / 1000)) {
     const status = statusName(req?.status);
     const deadline = burnDeadlineOf(req);
     const expired = !!deadline && now >= deadline;
     const slashClaim = burnAuctionClaimOf(req);
+    const quote = marketSettlementQuote(req);
     return {
         status,
         deadline,
         expired,
         forceSettle: status === 'requested' && expired,
         resolveProposal: status === 'proposed' && expired,
-        claimSlashed: (status === 'committed' && expired && now >= deadline + BURN_FINALIZE_GRACE_SECONDS)
-            || (status === 'slashed' && slashClaim > 0n),
+        marketSettle: status === 'proposed' && expired && !!quote && now < deadline + BURN_CHOICE_WINDOW_SECONDS,
+        marketQuote: quote,
+        marketChoiceDeadline: deadline ? deadline + BURN_CHOICE_WINDOW_SECONDS : 0,
+        claimSlashed: ((status === 'committed' && expired && now >= deadline + BURN_FINALIZE_GRACE_SECONDS)
+            || (status === 'slashed' && slashClaim > 0n)) && now < deadline + SLASH_CLAIM_EXPIRY_SECONDS,
         reclaimAbandoned: status === 'cancelled' && !!req?.abandoned && expired && now < deadline + ABANDONED_CLAIM_WINDOW_SECONDS,
         auctionSlashClaim: slashClaim,
     };
@@ -2955,6 +3129,10 @@ function burnRecoveryCopy(flags) {
     if (flags.claimSlashed) {
         return 'The LP did not finalize this burn. Claiming pays the par collateral amount to your pending returns and reveals your key half so the LP can sweep the shared XMR output back.';
     }
+    if (flags.marketSettle) {
+        const q = flags.marketQuote;
+        return `The LP proposal was never confirmed. You can either take back wsXMR or claim about ${fmtColl(q?.payout || 0n)} ${collSymbol()} at the pool's weakest average price (1% discount, capped at par). The collateral choice is only offered for 24h after the confirmation deadline; after that the LP may abandon and the wsXMR refund is the remaining exit.`;
+    }
     if (flags.forceSettle) {
         return 'The LP never proposed this burn before the deadline. You may either abort to re-mint wsXMR or force-settle for par collateral in pending returns.';
     }
@@ -2967,11 +3145,12 @@ function selectedBurnRecovery(kind = null) {
         force: 'forceSettle',
         slash: 'claimSlashed',
         abandoned: 'reclaimAbandoned',
+        market: 'marketSettle',
     }[kind];
     return Object.entries(burnState).find(([, st]) => {
         if (!st?.req) return false;
         const f = burnRecoveryFlags(st.req, now);
-        return flagFor ? f[flagFor] : (f.forceSettle || f.resolveProposal || f.claimSlashed || f.reclaimAbandoned);
+        return flagFor ? f[flagFor] : (f.forceSettle || f.resolveProposal || f.marketSettle || f.claimSlashed || f.reclaimAbandoned);
     }) || null;
 }
 
@@ -3023,9 +3202,31 @@ async function runBurnRecovery(idHex, st, kind) {
                 systemProgram: SystemProgram.programId,
             }), wallet, {
                 secretBearing: true,
-                secretDeadlineUnix: Number(req.deadline?.toString?.() ?? req.deadline ?? 0) + BURN_FINALIZE_GRACE_SECONDS,
+                secretDeadlineUnix: Number(req.deadline?.toString?.() ?? req.deadline ?? 0) + SLASH_CLAIM_EXPIRY_SECONDS,
             });
             log(`burn ${idHex.slice(0, 8)} slashed collateral claimed — withdraw it from pending returns`);
+        } else if (kind === 'market') {
+            const secret = burnSecretBytes(st);
+            if (!secret || secret.length !== 32) throw new Error('missing burn secret in this browser — export/recover first');
+            const flags = burnRecoveryFlags(req);
+            const quote = flags.marketQuote;
+            if (!flags.marketSettle || !quote) throw new Error('pool-price settlement is not available for this burn');
+            if (!window.confirm(`Taking collateral at the pool price credits about ${fmtColl(quote.payout)} ${collSymbol()} to pending returns and reveals your burn key half so the LP can sweep any shared XMR output back. Continue?`)) return;
+            await walletTx(program.methods.settleDeclinedAtMarket(Array.from(secret)).accounts({
+                user: wallet.publicKey,
+                vault: req.lpVault,
+                globalState: cfg.globalState,
+                burnRequest: st.pda,
+                marketPool: cfg.marketPool,
+                userPendingReturns: pendingReturns(wallet.publicKey),
+                ...collateralAccounts(req.lpVault),
+                collateralTokenProgram: TOKEN_PROGRAM_ID,
+                systemProgram: SystemProgram.programId,
+            }), wallet, {
+                secretBearing: true,
+                secretDeadlineUnix: Number(req.deadline?.toString?.() ?? req.deadline ?? 0) + BURN_CHOICE_WINDOW_SECONDS,
+            });
+            log(`burn ${idHex.slice(0, 8)} settled at the pool price — withdraw the collateral from pending returns`);
         } else if (kind === 'abandoned') {
             const secret = burnSecretBytes(st);
             if (!secret || secret.length !== 32) throw new Error('missing burn secret in this browser — export/recover first');
@@ -3046,6 +3247,8 @@ async function runBurnRecovery(idHex, st, kind) {
             });
             log(`burn ${idHex.slice(0, 8)} abandoned claim recovered — wsXMR re-minted to your wallet`);
         }
+        const updated = await program.account.burnRequest.fetch(st.pda).catch(() => null);
+        if (updated) st.req = updated;
         refreshAll().catch(() => {});
     } catch (e) {
         log(`burn recovery failed: ${e.message}`);
@@ -3104,7 +3307,7 @@ async function trackBurn(idHex) {
             return;
         }
 
-        const recoveryAvailable = recovery.forceSettle || recovery.resolveProposal || recovery.claimSlashed || recovery.reclaimAbandoned;
+        const recoveryAvailable = recovery.forceSettle || recovery.resolveProposal || recovery.marketSettle || recovery.claimSlashed || recovery.reclaimAbandoned;
         setStatus(recoveryAvailable ? 'recovery available' : (status || '?'));
         syncSolanaSwap('burn', idHex, st, recoveryAvailable ? {
             state: 'recovery',
@@ -3119,7 +3322,9 @@ async function trackBurn(idHex) {
                 ? 'LP deadline expired — abort to restore wsXMR, or force-settle for collateral below.'
                 : 'Waiting for the LP to send XMR…',
             proposed: recovery.resolveProposal
-                ? 'Confirmation deadline expired — resolve the proposal below to restore wsXMR.'
+                ? recovery.marketSettle
+                    ? 'Confirmation deadline expired — choose wsXMR back or collateral at the pool price below.'
+                    : 'Confirmation deadline expired — resolve the proposal below to restore wsXMR.'
                 : 'LP posted the XMR tx — verify receipt, then confirm below.',
             committed: recovery.claimSlashed
                 ? 'LP finalize deadline expired — claim slashed collateral below.'
@@ -3164,7 +3369,9 @@ async function trackBurn(idHex) {
                     tr.textContent = status === 'requested'
                         ? 'LP deadline expired — abort to restore wsXMR, or force-settle for collateral.'
                         : status === 'proposed'
-                            ? 'Confirmation deadline expired — you can resolve the proposal and restore wsXMR. This reveals your key half so the LP can sweep the shared XMR back.'
+                            ? recovery.marketSettle
+                                ? `Confirmation deadline expired — choose within ${fmtWait(recovery.marketChoiceDeadline - burnNow)}: wsXMR back, or collateral at the pool price. Either reveals your key half.`
+                                : 'Confirmation deadline expired — you can resolve the proposal and restore wsXMR. This reveals your key half so the LP can sweep the shared XMR back.'
                             : 'LP finalize deadline expired — slashing/recovery may be available.';
                 }
             }
@@ -3174,12 +3381,19 @@ async function trackBurn(idHex) {
         const canAbort = recovery.forceSettle;
         const canResolve = recovery.resolveProposal;
         $('sol-burn-abort-row')?.classList.toggle('hidden', !(canAbort || canResolve));
-        if (burnAction) burnAction.textContent = canResolve ? '↺ Resolve expired proposal' : '↺ Abort burn request';
+        if (burnAction) burnAction.textContent = canResolve ? '↺ Get wsXMR back' : '↺ Abort burn request';
 
         const recoveryRow = $('sol-burn-recovery-row');
-        const showRecoveryRow = recovery.forceSettle || recovery.claimSlashed || recovery.reclaimAbandoned;
+        const showRecoveryRow = recovery.forceSettle || recovery.marketSettle || recovery.claimSlashed || recovery.reclaimAbandoned;
         recoveryRow?.classList.toggle('hidden', !showRecoveryRow);
         $('sol-force-settle-burn')?.classList.toggle('hidden', !recovery.forceSettle);
+        const marketButton = $('sol-market-settle-burn');
+        if (marketButton) {
+            marketButton.classList.toggle('hidden', !recovery.marketSettle);
+            if (recovery.marketSettle && recovery.marketQuote) {
+                marketButton.textContent = `Take ${fmtColl(recovery.marketQuote.payout)} ${collSymbol()} at the pool price`;
+            }
+        }
         $('sol-claim-slashed-burn')?.classList.toggle('hidden', !recovery.claimSlashed);
         $('sol-reclaim-abandoned-burn')?.classList.toggle('hidden', !recovery.reclaimAbandoned);
         const recoveryNote = $('sol-burn-recovery-note');
@@ -3282,7 +3496,7 @@ $('sol-abort-burn')?.addEventListener('click', async () => {
             if (!secret || secret.length !== 32) throw new Error('missing burn secret in this browser — export/recover first');
             await walletTx(program.methods.resolveDeclinedProposal(Array.from(secret)).accounts(accounts), wallet, {
                 secretBearing: true,
-                secretDeadlineUnix: Number(st.req.deadline?.toString?.() ?? st.req.deadline ?? 0) + ABANDONED_CLAIM_WINDOW_SECONDS,
+                secretDeadlineUnix: Number(st.req.deadline?.toString?.() ?? st.req.deadline ?? 0) + BURN_CHOICE_WINDOW_SECONDS,
             })
                 .then(() => log(`burn ${idHex.slice(0, 8)} expired proposal resolved`))
                 .catch((e) => log('proposal resolution failed: ' + e.message));
@@ -3299,6 +3513,7 @@ const bindBurnRecoveryButton = (id, kind) => {
     });
 };
 bindBurnRecoveryButton('sol-force-settle-burn', 'force');
+bindBurnRecoveryButton('sol-market-settle-burn', 'market');
 bindBurnRecoveryButton('sol-claim-slashed-burn', 'slash');
 bindBurnRecoveryButton('sol-reclaim-abandoned-burn', 'abandoned');
 

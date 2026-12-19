@@ -13,7 +13,8 @@ export const MINT_EVENT_ACTIONS = Object.freeze({
 export const BURN_EVENT_ACTIONS = Object.freeze({
   1: 'requested', 2: 'proposed', 3: 'committed', 4: 'secretRevealed',
   5: 'completed', 6: 'slashed', 7: 'cancelled', 8: 'proposalDeclined',
-  9: 'abandoned', 10: 'forceSettled',
+  9: 'abandoned', 10: 'forceSettled', 11: 'abandonedExpired',
+  12: 'marketSettled', 13: 'commitParked', 14: 'slashClaimExpired',
 });
 
 const parsers = new WeakMap();

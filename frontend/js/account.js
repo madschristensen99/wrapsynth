@@ -201,7 +201,7 @@ async function initSolanaAccount() {
 
   let sdk;
   try {
-    sdk = await import('./solana/sdk.js?v=20');
+    sdk = await import('./solana/sdk.js?v=21');
     activeSolanaSdk = sdk;
   } catch (e) {
     console.error('Solana SDK load failed:', e);

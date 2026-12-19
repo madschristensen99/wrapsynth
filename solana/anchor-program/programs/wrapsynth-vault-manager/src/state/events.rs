@@ -29,6 +29,9 @@ pub const BURN_EVENT_PROPOSAL_DECLINED: u8 = 8;
 pub const BURN_EVENT_ABANDONED: u8 = 9;
 pub const BURN_EVENT_FORCE_SETTLED: u8 = 10;
 pub const BURN_EVENT_ABANDONED_EXPIRED: u8 = 11;
+pub const BURN_EVENT_MARKET_SETTLED: u8 = 12;
+pub const BURN_EVENT_COMMIT_PARKED: u8 = 13;
+pub const BURN_EVENT_SLASH_CLAIM_EXPIRED: u8 = 14;
 
 #[event]
 pub struct MintLifecycleEvent {

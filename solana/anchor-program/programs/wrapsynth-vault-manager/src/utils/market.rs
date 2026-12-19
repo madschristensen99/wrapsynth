@@ -225,6 +225,25 @@ pub fn sample_window(pool: &MarketPool, window: u32) -> (u128, u128) {
     (price, liquidity)
 }
 
+/// Price (collateral base units per 1e8 wsXMR) for settling a burn out of vault
+/// collateral, read only from the program-owned AMM's own history. It is the lowest
+/// of the short/medium/long time-weighted averages, so moving it up means holding
+/// the pool up for the whole long window. `None` when any window has not fully
+/// elapsed or overlaps meaningful empty-pool time. Independent of `oracle_enabled`:
+/// that flag governs mint/liquidation terms, not this exit.
+pub fn amm_settlement_price(pool: &mut MarketPool) -> Result<Option<u128>> {
+    accrue_market(pool)?;
+    let mut lowest = u128::MAX;
+    for window in pool.twap_windows {
+        let (price, liquidity) = sample_window(pool, window);
+        if price == 0 || liquidity < MIN_POOL_SHARES {
+            return Ok(None);
+        }
+        lowest = lowest.min(price);
+    }
+    Ok(Some(lowest))
+}
+
 /// Shared anti-sandwich evaluation. The pool must already be accrued to the
 /// current transaction clock. Empty bootstrap liquidity is allowed because there
 /// is no market price to band. `require_mature_history` is strict for user

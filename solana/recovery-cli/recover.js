@@ -15,13 +15,20 @@
 //       persists — the export is your offline pre-reveal secret record.
 //   node recover.js withdraw <keypair.json>
 //       Claim pending SOL + collateral returns to the owner wallet.
+//   node recover.js settle   <keypair.json> [--take-collateral] [--burn-secret-file path]
+//       Execute every mint/burn exit currently due for the owner. Burn secrets
+//       are read only from the file — never from command-line arguments.
 //
 // Env: DEVNET_CONFIG (cluster config path) · GPA_URL · SOLANA_RPC_URL override
 // No telemetry, no external services, no private key material leaves the machine.
 
 import fs from 'fs';
 import { Connection, PublicKey } from '@solana/web3.js';
-import { WrapSynthClient, accounts, wsol, TOKEN_PROGRAM_ID, SystemProgram } from '../client/client.js';
+import {
+  createAssociatedTokenAccountIdempotentInstruction,
+  getAssociatedTokenAddressSync,
+} from '@solana/spl-token';
+import { WrapSynthClient, accounts, wsol, TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID, SystemProgram } from '../client/client.js';
 import { loadKeypair } from '../client/config.js';
 
 const bi = (x) => BigInt(x?.toString?.() ?? x ?? 0);
@@ -33,10 +40,14 @@ const [,, cmd, target, ...rest] = process.argv;
 const outFlag = rest.indexOf('--out');
 const outPath = outFlag >= 0 ? rest[outFlag + 1] : null;
 const JSON_OUT = rest.includes('--json');
+const TAKE_COLLATERAL = rest.includes('--take-collateral');
+const secretFlag = rest.indexOf('--burn-secret-file');
+const burnSecretPath = secretFlag >= 0 ? rest[secretFlag + 1] : null;
 
-if (!cmd || !target || !['inspect', 'export', 'withdraw'].includes(cmd)) {
+if (!cmd || !target || !['inspect', 'export', 'withdraw', 'settle'].includes(cmd)) {
   console.error('usage: node recover.js inspect|export <ownerBase58|keypair.json> [--json] [--out file]');
   console.error('       node recover.js withdraw <keypair.json>');
+  console.error('       node recover.js settle <keypair.json> [--take-collateral] [--burn-secret-file path]');
   process.exit(64);
 }
 
@@ -68,11 +79,27 @@ c.conn.getProgramAccounts = async (...args) => {
 
 // MintStatus: invalid/pending/keyProvided/ready/secretRevealed/completed/cancelled/keyCancelled/expiredReady
 // (expiredReady is NON-terminal: a ready mint whose timeout lapsed, still resolving)
-const TERMINAL_MINT = new Set(['completed', 'cancelled', 'keyCancelled']);
+const TERMINAL_MINT = new Set(['completed', 'cancelled']);
 // BurnStatus: invalid/requested/proposed/committed/completed/slashed/cancelled
 const TERMINAL_BURN = new Set(['completed', 'slashed', 'cancelled']);
 const fmt = (x, dec) => (Number(x) / 10 ** dec).toFixed(dec);
 const ts = (unix) => unix > 0 ? new Date(unix * 1000).toISOString() : '—';
+// Production values; test-lifecycle localnet drills may override them without
+// weakening the defaults users get against devnet/mainnet.
+const SECRET_RACE_GRACE_SECONDS = Number(process.env.SECRET_RACE_GRACE_SECONDS || 900);
+const BURN_FINALIZE_GRACE_SECONDS = Number(process.env.BURN_FINALIZE_GRACE_SECONDS || 600);
+
+function ataToken2022(mint, ownerKey) {
+  return getAssociatedTokenAddressSync(mint, ownerKey, true, TOKEN_2022_PROGRAM_ID);
+}
+function ataCollateral(mint, ownerKey) {
+  return getAssociatedTokenAddressSync(mint, ownerKey, true, TOKEN_PROGRAM_ID);
+}
+function ensureToken2022AtaIx(payer, mint, ownerKey) {
+  return createAssociatedTokenAccountIdempotentInstruction(
+    payer, ataToken2022(mint, ownerKey), ownerKey, mint, TOKEN_2022_PROGRAM_ID,
+  );
+}
 
 // ── Scan ────────────────────────────────────────────────────────────────────
 async function scanOwner() {
@@ -103,11 +130,16 @@ async function scanOwner() {
       const status = statusName(a.status);
       const timeout = Number(a.timeout?.toString?.() ?? 0);
       const expired = timeout > 0 && timeout <= now && !TERMINAL_MINT.has(status);
+      const refundOpen = timeout > 0 && now >= timeout + SECRET_RACE_GRACE_SECONDS;
       const actions = [];
       if (!TERMINAL_MINT.has(status)) {
-        if (expired || ['pending', 'keyCancelled'].includes(status)) actions.push('cancelMint — reclaim griefing deposit + release locked collateral');
-        if (status === 'ready') actions.push('finalizeMint — complete the mint with your secret before the timeout');
-        if (['secretRevealed', 'expiredReady'].includes(status)) actions.push('mint secret revealed — finalize or cancel before expiry; secret is on-chain (see export)');
+        if (['pending', 'keyProvided'].includes(status) && expired) actions.push('cancelMint — reclaim griefing deposit + release locked collateral');
+        if (status === 'ready' && refundOpen) actions.push('cancelMint — ready-mint timeout plus secret-race grace has passed');
+        if (status === 'ready' && !expired) actions.push('finalizeMint — complete the mint with your secret before the timeout');
+        if (status === 'secretRevealed') actions.push('finalizeMint — your secret is already on-chain; complete the mint');
+        if (status === 'keyCancelled' && refundOpen) actions.push('reclaimParkedDeposit — LP never revealed; claim the parked collateral refund');
+        if (status === 'expiredReady' && refundOpen) actions.push('sweepUnclaimedExpiredMint — LP never revealed; claim the expired-ready collateral refund');
+        if (['keyCancelled', 'expiredReady'].includes(status) && !refundOpen) actions.push(`LP secret-claim window open until ${ts(timeout + SECRET_RACE_GRACE_SECONDS)}; refund opens afterward`);
       }
       return {
         pda: r.publicKey.toBase58(), status, expired,
@@ -133,21 +165,20 @@ async function scanOwner() {
       const expired = deadline > 0 && deadline <= now && !TERMINAL_BURN.has(status);
       const vault = vaultByPda[a.lpVault.toBase58()];
       const actions = [];
-      const BURN_FINALIZE_GRACE_SECONDS = 600;
       const ABANDONED_CLAIM_WINDOW_SECONDS = 30 * 86400;
       const slashClaim = bi(a.auction_slash_claim ?? a.auctionSlashClaim ?? 0);
       const graceElapsed = expired && now >= deadline + BURN_FINALIZE_GRACE_SECONDS;
       const abandonedWindowOpen = expired && now < deadline + ABANDONED_CLAIM_WINDOW_SECONDS;
       if (!TERMINAL_BURN.has(status)) {
         if (status === 'requested' && expired) actions.push('abortBurn (re-mint wsXMR) or forceSettleBurn (par collateral) — LP never proposed before the deadline');
-        if (status === 'proposed' && expired) actions.push('resolveDeclinedProposal — LP proposal lapsed; requires your burn secret (see export/recovery backup)');
-        if (status === 'committed' && graceElapsed) actions.push('claimSlashedBurn — LP never finalized; slash claim pays par collateral to pending returns');
+        if (status === 'proposed' && expired) actions.push('resolveDeclinedProposal (wsXMR refund) or settleDeclinedAtMarket (pool-price collateral with --take-collateral); both require your burn secret');
+        if (status === 'committed' && graceElapsed) actions.push('claimSlashedCollateral — LP never finalized; slash claim pays par collateral to pending returns');
         if (a.abandoned) actions.push('abandoned burn — late claim or permissionless expiry path applies');
         if (vault?.kickActive) actions.push('vault kicked — burn obligations settle through auction/slash paths; see docs/AUCTION_LIQUIDATION.md');
       } else {
         // Terminal status does NOT mean terminal recovery rights:
-        if (status === 'slashed' && slashClaim > 0n) actions.push('claimSlashedBurn — auction slash claim still outstanding');
-        if (status === 'cancelled' && a.abandoned && abandonedWindowOpen) actions.push('reclaimAbandonedBurn — re-mint wsXMR (reveals your key half; LP can sweep the shared XMR back); expires 30 days after the deadline');
+        if (status === 'slashed' && slashClaim > 0n) actions.push('claimSlashedCollateral — auction slash claim still outstanding');
+        if (status === 'cancelled' && a.abandoned && abandonedWindowOpen) actions.push('resolveDeclinedProposal — re-mint wsXMR (reveals your key half; LP can sweep the shared XMR back); expires 30 days after the deadline');
       }
       return {
         pda: r.publicKey.toBase58(), status, expired, abandoned: !!a.abandoned,
@@ -279,4 +310,199 @@ if (cmd === 'withdraw') {
     console.log(`withdrew collateral returns: ${sig}`);
   }
   process.exit(0);
+}
+
+if (cmd === 'settle') {
+  if (!keypair) { console.error('settle requires a keypair JSON path'); process.exit(64); }
+
+  function parseHexSecret(value) {
+    if (Array.isArray(value)) value = Buffer.from(value).toString('hex');
+    if (typeof value !== 'string') return null;
+    const clean = value.trim().replace(/^0x/i, '');
+    if (!/^[0-9a-fA-F]{64}$/.test(clean)) return null;
+    return Buffer.from(clean, 'hex');
+  }
+
+  function readBurnSecrets(file) {
+    if (!file) return { byRequest: new Map(), fallback: null };
+    let parsed;
+    const text = fs.readFileSync(file, 'utf8').trim();
+    const direct = parseHexSecret(text);
+    if (direct) return { byRequest: new Map(), fallback: direct };
+    try { parsed = JSON.parse(text); } catch {
+      throw new Error('burn secret file must be raw 64-char hex or recovery JSON');
+    }
+    const entries = [];
+    const pushEntry = (entry) => { if (entry && typeof entry === 'object') entries.push(entry); };
+    if (Array.isArray(parsed)) parsed.forEach(pushEntry);
+    else if (Array.isArray(parsed.requests)) parsed.requests.forEach(pushEntry);
+    else pushEntry(parsed);
+    const byRequest = new Map();
+    let fallback = null;
+    for (const entry of entries) {
+      const secret = parseHexSecret(
+        entry.userSecretHexLittleEndian ?? entry.userSecretHex ?? entry.secretHex ?? entry.secret ?? entry.userSecret,
+      );
+      if (!secret) continue;
+      fallback ||= secret;
+      for (const key of [entry.requestId, entry.requestIdHex, entry.pda, entry.burnRequestPda]) {
+        if (typeof key === 'string' && key) byRequest.set(key.replace(/^0x/i, '').toLowerCase(), secret);
+      }
+    }
+    if (!byRequest.size && !fallback) {
+      throw new Error('no usable burn secret found; encrypted frontend exports must be decrypted first');
+    }
+    return { byRequest, fallback: entries.length === 1 ? fallback : null };
+  }
+
+  const secretsFile = readBurnSecrets(burnSecretPath);
+  const secretForBurn = (pda, account) => secretsFile.byRequest.get(pda.toBase58().toLowerCase())
+    || secretsFile.byRequest.get(hex(account.requestId).toLowerCase())
+    || secretsFile.fallback;
+
+  const now = Math.floor(Date.now() / 1000);
+  const [mintRows, burnRows, vaultRows] = await Promise.all([
+    c.program.account.mintRequest.all(),
+    c.program.account.burnRequest.all(),
+    c.program.account.vault.all(),
+  ]);
+  const mine = (key) => key?.toBase58?.() === owner.toBase58();
+  const vaultByPda = new Map(vaultRows.map((r) => [r.publicKey.toBase58(), r.account]));
+  const mints = mintRows.filter((r) => mine(r.account.initiator) || mine(r.account.recipient));
+  const burns = burnRows.filter((r) => mine(r.account.user));
+  const vaultCollateralEscrow = (vault) => c.vaultCollateralEscrow(vault);
+  const mintAccounts = (a, pda) => {
+    const vaultAcc = vaultByPda.get(a.lpVault.toBase58());
+    if (!vaultAcc) throw new Error(`vault account missing for mint ${pda.toBase58()}`);
+    return {
+      caller: owner,
+      vault: a.lpVault,
+      globalState: c.globalState,
+      marketPool: c.marketPool,
+      mintRequest: pda,
+      initiatorReturns: c.pendingReturns(a.initiator),
+      wsxmrMint: c.wsxmrMint,
+      recipientWsxmrAta: ataToken2022(c.wsxmrMint, a.recipient),
+      lpWsxmrAta: ataToken2022(c.wsxmrMint, vaultAcc.lpAddress),
+      pendingReturns: c.pendingReturns(a.initiator),
+      collateralMint: c.collateralMint,
+      vaultCollateralEscrow: vaultCollateralEscrow(a.lpVault),
+      collateralEscrow: c.programCollateralVault,
+      collateralTokenProgram: TOKEN_PROGRAM_ID,
+      tokenProgram: TOKEN_2022_PROGRAM_ID,
+      systemProgram: SystemProgram.programId,
+    };
+  };
+  const burnBaseAccounts = (a, pda) => ({
+    caller: owner,
+    user: owner,
+    vault: a.lpVault,
+    globalState: c.globalState,
+    burnRequest: pda,
+    wsxmrMint: c.wsxmrMint,
+    userWsxmrAta: ataToken2022(c.wsxmrMint, owner),
+    userPendingReturns: c.pendingReturns(owner),
+    marketPool: c.marketPool,
+    collateralMint: c.collateralMint,
+    vaultCollateralEscrow: vaultCollateralEscrow(a.lpVault),
+    collateralEscrow: c.programCollateralVault,
+    collateralTokenProgram: TOKEN_PROGRAM_ID,
+    tokenProgram: TOKEN_2022_PROGRAM_ID,
+    systemProgram: SystemProgram.programId,
+  });
+
+  const planned = [];
+  const plan = (kind, label, send) => planned.push({ kind, label, send });
+
+  for (const row of mints) {
+    const a = row.account;
+    const status = statusName(a.status);
+    const timeout = Number(a.timeout?.toString?.() ?? 0);
+    const refundOpen = timeout > 0 && now >= timeout + SECRET_RACE_GRACE_SECONDS;
+    const accs = mintAccounts(a, row.publicKey);
+    const label = `mint ${row.publicKey.toBase58()} (${status})`;
+    if (['pending', 'keyProvided'].includes(status) && timeout > 0 && now >= timeout) {
+      plan('mint', `${label}: cancelMint`, () => c.rpcIx(c.program.methods.cancelMint().accounts(accs), []));
+    } else if (status === 'ready' && refundOpen) {
+      plan('mint', `${label}: cancelMint`, () => c.rpcIx(c.program.methods.cancelMint().accounts(accs), []));
+    } else if (status === 'secretRevealed') {
+      const pre = [
+        ensureToken2022AtaIx(owner, c.wsxmrMint, a.recipient),
+        ensureToken2022AtaIx(owner, c.wsxmrMint, vaultByPda.get(a.lpVault.toBase58()).lpAddress),
+      ];
+      plan('mint', `${label}: finalizeMint`, () => c.rpcIx(c.program.methods.finalizeMint().accounts(accs).preInstructions(pre), []));
+    } else if (status === 'keyCancelled' && refundOpen) {
+      plan('mint', `${label}: reclaimParkedDeposit`, () => c.rpcIx(c.program.methods.reclaimParkedDeposit().accounts(accs), []));
+    } else if (status === 'expiredReady' && refundOpen) {
+      plan('mint', `${label}: sweepUnclaimedExpiredMint`, () => c.rpcIx(c.program.methods.sweepUnclaimedExpiredMint().accounts(accs), []));
+    }
+  }
+
+  for (const row of burns) {
+    const a = row.account;
+    const status = statusName(a.status);
+    const deadline = Number(a.deadline?.toString?.() ?? 0);
+    const expired = deadline > 0 && now >= deadline;
+    const slashClaim = bi(a.auctionSlashClaim ?? a.auction_slash_claim ?? 0);
+    const accs = burnBaseAccounts(a, row.publicKey);
+    const label = `burn ${row.publicKey.toBase58()} (${status})`;
+    const secret = () => secretForBurn(row.publicKey, a);
+    const requireSecret = () => {
+      const value = secret();
+      if (!value) throw new Error(`${label}: missing burn secret — pass --burn-secret-file`);
+      return Array.from(value);
+    };
+    if (status === 'requested' && expired) {
+      if (TAKE_COLLATERAL) {
+        plan('burn', `${label}: forceSettleBurn (par collateral)`, () => c.rpcIx(c.program.methods.forceSettleBurn().accounts(accs), []));
+      } else {
+        const pre = [ensureToken2022AtaIx(owner, c.wsxmrMint, owner)];
+        plan('burn', `${label}: abortBurn (wsXMR refund)`, () => c.rpcIx(c.program.methods.abortBurn().accounts(accs).preInstructions(pre), []));
+      }
+    } else if (status === 'proposed' && expired) {
+      if (TAKE_COLLATERAL) {
+        plan('burn', `${label}: settleDeclinedAtMarket (pool-price collateral)`, () => c.rpcIx(
+          c.program.methods.settleDeclinedAtMarket(requireSecret()).accounts(accs), [],
+        ));
+      } else {
+        const pre = [ensureToken2022AtaIx(owner, c.wsxmrMint, owner)];
+        plan('burn', `${label}: resolveDeclinedProposal (wsXMR refund)`, () => c.rpcIx(
+          c.program.methods.resolveDeclinedProposal(requireSecret()).accounts(accs).preInstructions(pre), [],
+        ));
+      }
+    } else if (status === 'cancelled' && a.abandoned && expired && now < deadline + 30 * 86400) {
+      const pre = [ensureToken2022AtaIx(owner, c.wsxmrMint, owner)];
+      plan('burn', `${label}: resolveDeclinedProposal (abandoned-burn wsXMR refund)`, () => c.rpcIx(
+        c.program.methods.resolveDeclinedProposal(requireSecret()).accounts(accs).preInstructions(pre), [],
+      ));
+    } else if ((status === 'committed' && expired && now >= deadline + BURN_FINALIZE_GRACE_SECONDS)
+        || (status === 'slashed' && slashClaim > 0n)) {
+      const vaultAcc = vaultByPda.get(a.lpVault.toBase58());
+      if (!vaultAcc) throw new Error(`vault account missing for burn ${row.publicKey.toBase58()}`);
+      plan('burn', `${label}: claimSlashedCollateral (par collateral)`, () => c.rpcIx(
+        c.program.methods.claimSlashedCollateral(requireSecret()).accounts({
+          ...accs,
+          vaultLp: vaultAcc.lpAddress,
+        }), [],
+      ));
+    }
+  }
+
+  if (!planned.length) {
+    console.log('no due mint or burn exits for this owner');
+    process.exit(0);
+  }
+  console.log(`settling ${planned.length} due exit(s) for ${owner.toBase58()}:`);
+  for (const item of planned) console.log(`  - ${item.label}`);
+  let failures = 0;
+  for (const item of planned) {
+    try {
+      const sig = await item.send();
+      console.log(`OK   ${item.label}: ${sig}`);
+    } catch (e) {
+      failures += 1;
+      console.error(`FAIL ${item.label}: ${e.message}`);
+    }
+  }
+  process.exit(failures ? 1 : 0);
 }

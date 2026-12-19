@@ -205,7 +205,7 @@ await rpcIx(c.program.methods.requestBurn(
   new BN(BURN_WSXMR.toString()), Array.from(userBurn.commitment),
   Array.from(userBurn.pubKey), Array.from(userBurn.pubKey), Array.from(burnId), 0)
   .accounts({
-    user: user.publicKey, vault: vaultPda, globalState: c.globalState, burnRequest: burnPda, userPendingReturns: c.pendingReturns(user.publicKey),
+    user: user.publicKey, vault: vaultPda, globalState: c.globalState, marketPool: c.marketPool, burnRequest: burnPda, userPendingReturns: c.pendingReturns(user.publicKey),
     wsxmrMint: c.wsxmrMint, userWsxmrAta,
     tokenProgram: TOKEN_2022_PROGRAM_ID, systemProgram: SystemProgram.programId,
   }), [user]);

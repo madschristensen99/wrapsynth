@@ -694,8 +694,16 @@ pub fn cancel_mint(ctx: Context<CancelMint>) -> Result<()> {
     );
 
     let clock = Clock::get()?;
+    // A READY mint may have a user reveal in flight. Cancelling at the exact
+    // timeout would make that reveal revert with the user's secret public while
+    // the LP still holds its own half, so give it time to land or expire.
+    let cancel_after = if request.status == MintStatus::Ready {
+        request.timeout + SECRET_RACE_GRACE
+    } else {
+        request.timeout
+    };
     require!(
-        clock.unix_timestamp >= request.timeout,
+        clock.unix_timestamp >= cancel_after,
         WrapSynthError::TimeoutNotReached
     );
 
@@ -815,8 +823,9 @@ pub fn abandon_key_provided_mint(
     } else {
         // KEY_CANCELLED — must claim within the parked-deposit window. cancel_mint
         // already released both the vault and global pending reservations.
+        // Accepted until reclaim_parked_deposit opens: sign before `timeout`.
         require!(
-            clock.unix_timestamp < request.timeout,
+            clock.unix_timestamp < request.timeout + SECRET_RACE_GRACE,
             WrapSynthError::DeadlineExpired
         );
     }
@@ -865,8 +874,9 @@ pub fn reclaim_parked_deposit(ctx: Context<ReclaimParkedDeposit>) -> Result<()> 
     );
 
     let clock = Clock::get()?;
+    // Leave room for an LP secret reveal signed just inside the claim window.
     require!(
-        clock.unix_timestamp >= request.timeout,
+        clock.unix_timestamp >= request.timeout + SECRET_RACE_GRACE,
         WrapSynthError::TimeoutNotReached
     );
 
@@ -952,7 +962,7 @@ pub fn claim_griefing_deposit(
 
     let clock = Clock::get()?;
     require!(
-        clock.unix_timestamp < request.timeout,
+        clock.unix_timestamp < request.timeout + SECRET_RACE_GRACE,
         WrapSynthError::DeadlineExpired
     );
 
@@ -1004,8 +1014,9 @@ pub fn sweep_unclaimed_expired_mint(ctx: Context<SweepUnclaimedExpiredMint>) -> 
     );
 
     let clock = Clock::get()?;
+    // Leave room for an LP secret reveal signed just inside the claim window.
     require!(
-        clock.unix_timestamp >= request.timeout,
+        clock.unix_timestamp >= request.timeout + SECRET_RACE_GRACE,
         WrapSynthError::TimeoutNotReached
     );
 

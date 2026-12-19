@@ -81,7 +81,8 @@ export function capitalPlan(globalCap, vaultCap, reference, fee = 2500n, slippag
 export function burnWindow(v, debt, threshold) {
   const reserved = toBig(v.pendingBurnDebt) + toBig(v.abandonedBurnDebt);
   const availableDebt = positive(debt - reserved);
-  const minimum = max(1_000_000n, toBig(v.minBurnAmount));
+  // request_burn also requires 1/MAX_BURN_REQUESTS_PER_VAULT of the vault debt.
+  const minimum = max(max(1_000_000n, toBig(v.minBurnAmount)), debt / 50n);
   const idle = positive(toBig(v.collateralAmount) - toBig(v.lockedCollateral));
   const mintReserve = toBig(v.pendingDebt) * threshold / UNIT;
   const lock = amount => {

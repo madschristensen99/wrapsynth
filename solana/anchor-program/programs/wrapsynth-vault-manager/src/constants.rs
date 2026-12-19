@@ -77,6 +77,9 @@ pub const STATIC_LIQUIDATION_BPS: u64 = 8_000;
 /// Permissionless expiry window for abandoned burn proposals. After this window
 /// the unclaimed wsXMR restoration is closed and the corresponding vault debt is
 /// extinguished, bounding the declined-proposal griefing vector.
+#[cfg(feature = "test-lifecycle")]
+pub const ABANDONED_CLAIM_WINDOW: i64 = 120;
+#[cfg(not(feature = "test-lifecycle"))]
 pub const ABANDONED_CLAIM_WINDOW: i64 = 30 * 86_400;
 
 // Timeouts (seconds)
@@ -100,6 +103,33 @@ pub const BURN_FINALIZE_GRACE: i64 = 600;
 pub const GRACE_PERIOD: i64 = 10;
 #[cfg(not(feature = "test-lifecycle"))]
 pub const GRACE_PERIOD: i64 = 900;
+
+/// Gap between the last moment a secret-bearing transaction should be signed and
+/// the first moment the competing branch can execute. Without it, a reveal that
+/// lands one slot late fails on-chain with its secret already public. It only has
+/// to outlive a blockhash (~90s); 15 minutes also covers cluster clock drift.
+#[cfg(feature = "test-lifecycle")]
+pub const SECRET_RACE_GRACE: i64 = 2;
+#[cfg(not(feature = "test-lifecycle"))]
+pub const SECRET_RACE_GRACE: i64 = 900;
+/// After a burn misses a deadline, the requester alone chooses how it resolves for
+/// this long. Afterwards the LP may abandon a proposal, and anyone may refund an
+/// unproposed burn or park a committed one, so an absent requester cannot hold a
+/// burn slot and the LP's lock forever.
+#[cfg(feature = "test-lifecycle")]
+pub const BURN_CHOICE_WINDOW: i64 = 10;
+#[cfg(not(feature = "test-lifecycle"))]
+pub const BURN_CHOICE_WINDOW: i64 = 86_400;
+/// Discount on the AMM price when a proposed-but-unconfirmed burn settles in
+/// collateral. The chain cannot tell whether the LP never paid or the user never
+/// confirmed, so this exit must not be profitable for either side.
+pub const DECLINED_SETTLEMENT_HAIRCUT_BPS: u64 = 100;
+/// An unclaimed slash claim returns to the vault after this long (from the commit
+/// deadline), so a requester who lost their key cannot lock LP collateral forever.
+#[cfg(feature = "test-lifecycle")]
+pub const SLASH_CLAIM_EXPIRY: i64 = 60;
+#[cfg(not(feature = "test-lifecycle"))]
+pub const SLASH_CLAIM_EXPIRY: i64 = 180 * 86_400;
 
 // Per-vault timeout configuration
 #[cfg(feature = "test-lifecycle")]

@@ -97,7 +97,9 @@ sequenceDiagram
     participant LP as LP Server
 
     U->>H: requestBurn(lpVault, wsxmrAmount, xmrAmount, secretHash, claimCommitment, pubs)
+    H->>H: reject non-canonical/non-prime-order payout keys and burns below max(0.01, vault minimum, debt/50)
     H->>H: thresholdAtRequest = effective coverage threshold at request time
+    H->>H: ammPriceAtRequest = lowest usable program-pool 2h/6h/24h average (zero if unavailable)
     H->>H: lock ∝ par collateral (~1.3 × free × wsxmr/debt cap) + reward
     H->>H: burn user's wsXMR
 
@@ -198,27 +200,54 @@ sequenceDiagram
 
     note over U,H: Mint — LP keyed but never setMintReady
     U->>H: cancelMint(requestId) after timeout → KEY_CANCELLED
-    alt LP reveals lpSecret within claim window
-        LP->>H: claimGriefingDeposit(requestId, lpSecret)
+    alt LP reveals lpSecret within claim window + SECRET_RACE_GRACE
+        LP->>H: abandonKeyProvidedMint(requestId, lpSecret)
         H-->>LP: griefing deposit (and user recovers XMR)
-    else window expires
+    else window + grace expires
         U->>H: reclaimParkedDeposit(requestId)
         H-->>U: deposit + key bond slashed at thresholdAtReady par
     end
 
-    note over U,H: Mint — READY but user never finalizes → EXPIRED_READY
-    alt LP claims in window (reveals lpSecret)
+    note over U,H: Mint — READY but user never finalizes
+    note over H: cancelMint opens only at timeout + SECRET_RACE_GRACE so a late reveal cannot be invalidated with its secret public
+    U->>H: cancelMint(requestId) → EXPIRED_READY
+    alt LP claims in window + SECRET_RACE_GRACE (reveals lpSecret)
         LP->>H: claimGriefingDeposit → deposit to LP, bond released
     else
         U->>H: sweepUnclaimedExpiredMint(requestId)
         H-->>U: deposit + key bond slashed at par
     end
 
+    note over U,H: Burn — LP proposed but user never confirmed
+    note over H: for BURN_CHOICE_WINDOW after deadline only the requester chooses the exit
+    alt user chooses wsXMR refund
+        U->>H: resolveDeclinedProposal(requestId, userSecret)
+        H-->>U: re-mint wsXMR; userSecret stored for LP sweep-back
+    else user chooses collateral at market
+        U->>H: settleDeclinedAtMarket(requestId, userSecret)
+        H->>H: price = min(ammPriceAtRequest, current lowest usable 2h/6h/24h pool average)
+        H-->>U: amount × price × 0.99 collateral (capped at par) → pendingReturns
+    else choice window expires
+        LP->>H: abandonProposedBurn(requestId)
+    end
+
     note over U,H: Burn — LP committed but never finalizes
-    U->>H: claimSlashedCollateral(requestId) after deadline
+    U->>H: claimSlashedCollateral(requestId) after deadline + finalize grace
     H-->>U: locked collateral at thresholdAtRequest par (wsXMR stays burned)
+    alt user absent after choice window
+        Anyone->>H: parkExpiredCommit(requestId)
+        H->>H: free slot/excess lock; keep par claim reserved
+    end
+    alt claim uncollected for SLASH_CLAIM_EXPIRY + SECRET_RACE_GRACE
+        Anyone->>H: expireSlashClaim(requestId)
+        H->>H: unclaimed reservation returns to vault
+    end
 
     note over U,H: Burn — LP never proposes
     U->>H: forceSettleBurn(requestId) after timeout
     H-->>U: par collateral at thresholdAtRequest (no reward)
+    alt requester absent after BURN_CHOICE_WINDOW
+        Anyone->>H: abortBurn(requestId)
+        H-->>U: wsXMR re-minted to the original requester
+    end
 ```

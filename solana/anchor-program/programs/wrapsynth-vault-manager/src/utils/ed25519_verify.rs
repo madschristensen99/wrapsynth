@@ -125,9 +125,74 @@ pub fn verify_public_key(secret: &[u8; 32], public_key: &[u8; 32]) -> bool {
     }
 }
 
+/// L - 1, little-endian (L = order of the prime-order Ed25519 subgroup).
+const ED25519_L_MINUS_ONE: [u8; 32] = [
+    0xec, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde, 0x14,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10,
+];
+
+/// Compute `compress(scalar * P)` for a caller-supplied compressed point.
+#[cfg(target_os = "solana")]
+fn point_mul(scalar: &[u8; 32], point: &[u8; 32]) -> Option<[u8; 32]> {
+    use anchor_lang::solana_program::syscalls::sol_curve_multiscalar_mul;
+    const CURVE25519_EDWARDS: u64 = 0;
+    let mut out = [0u8; 32];
+    let rc = unsafe {
+        sol_curve_multiscalar_mul(
+            CURVE25519_EDWARDS,
+            scalar.as_ptr(),
+            point.as_ptr(),
+            1,
+            out.as_mut_ptr(),
+        )
+    };
+    (rc == 0).then_some(out)
+}
+
+#[cfg(not(target_os = "solana"))]
+fn point_mul(scalar: &[u8; 32], point: &[u8; 32]) -> Option<[u8; 32]> {
+    let scalar: Option<Scalar> = Scalar::from_canonical_bytes(*scalar).into();
+    let point = curve25519_dalek::edwards::CompressedEdwardsY(*point).decompress()?;
+    Some((point * scalar?).compress().to_bytes())
+}
+
+/// True iff `point` is a canonical encoding of a non-identity point in the
+/// prime-order subgroup, i.e. a key some secret can actually open.
+///
+/// For such a point (L-1)*P = -P, whose encoding is P with the sign bit flipped.
+/// Off-curve input fails to decompress; non-canonical encodings fail because the
+/// result is always canonical; torsion and the identity fail because L*T != 0 or
+/// because -0 = 0.
+pub fn is_valid_public_key(point: &[u8; 32]) -> bool {
+    let mut negated = *point;
+    negated[31] ^= 0x80;
+    point_mul(&ED25519_L_MINUS_ONE, point) == Some(negated)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_key_validation_matches_lp_server_rules() {
+        use curve25519_dalek::constants::EIGHT_TORSION;
+        for n in [1u64, 2, 7, 0xdead_beef] {
+            let p = ED25519_BASEPOINT_POINT * Scalar::from(n);
+            assert!(is_valid_public_key(&p.compress().to_bytes()));
+            assert!(is_valid_public_key(&(-p).compress().to_bytes()));
+            for t in &EIGHT_TORSION[1..] {
+                assert!(!is_valid_public_key(&(p + t).compress().to_bytes()), "torsioned key");
+            }
+        }
+        for t in &EIGHT_TORSION {
+            assert!(!is_valid_public_key(&t.compress().to_bytes()), "small-order key");
+        }
+        let mut off_curve = [0u8; 32];
+        off_curve[0] = 2;
+        assert!(!is_valid_public_key(&off_curve));
+        assert!(!is_valid_public_key(&[0u8; 32]));
+        assert!(!is_valid_public_key(&[0xff; 32]), "non-canonical encoding");
+    }
 
     #[test]
     fn test_vector_matches() {
