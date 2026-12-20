@@ -5,20 +5,20 @@
       "binarySha256": "a0e8dd0e6ec66531c3238b4c68cb7366bceefe3e3f217be6e12d9acbaaa91f01",
       "deploymentSlot": "534807586",
       "idlSha256": "25d4965c481efd01326aede13c288432c63df324d0f1cad05ea453ec6e541596",
-      "commit": "9fb21821e14e597b815a121d9eac59c6c1f137e4",
-      "startedAt": "2026-12-20T16:03:09.070Z",
+      "commit": "4dac19615495c0a714dce6227aba8b3b6e5b904c",
+      "startedAt": "2026-12-20T16:25:19.380Z",
       "verdict": "PASS",
       "txs": [
-        "661qX5fK1MymzMokA4LvafviWmJkaUnBMzCMYXykLzfvWDsTmhsZhCqUJYpmvPaf5je2FQUiQWPhdfhHBuPMnDne",
-        "3UTP4XzQJ8DHnynHqy5nNBmv63vWnKQEzaEV3mY4Zixe99b9G74hwJZzFmZJGr8VKn5sX9DPmwvoSn3AGSgeaaNC",
-        "5euZyX6N6uc2tKzffjMqjbCfsR4C3Doq93QGQbFKXE5GAgzYyrzQ33dZxGVMHCTXQPSxR3eL9mzo7FHjtPrEkM5h",
-        "2qXzVtR8hgsW6vo1oXDDnX9T9XVHpgJQf84rEEBkM7fD4hgA5yxF2KXqGskMYoVGGs1SyfeZz2GoLYb5B9PiD9to"
+        "2XrLxRcUKizbLvpoYsZjZUDgqdEbSYN7epGMMkw5Tjyd8Vwj344teTz7zuNxHabXZ1sEau1NR8efDiY9KZJcittF",
+        "64cj1f6jVVSnPQbdmtMdfyUmK6DCXojwJDJ8BzuYmDziqeNizTmXdWhwv968HFV6rnKSiDj3AAqfe9TkG6KhyrgN",
+        "2nQ2nUe4Jy68JC5W5Fdp7zaDbkVXmLBzxPQLctVwAXQvWTnr5tcFpMTJxAFmoQkmqUe3U33qHPc8v6CyiiRnC8fj",
+        "2tAdXXLVxNc3qViMS84ecFbiUKmV25tvRgt2wQn5ryLYUssvkyeoi3iAXw74VSuFu4vJ84gJWAAcxmoyaLXmhVr3"
       ],
       "completed": true,
-      "request": "43kzBzy1AXL8ALAHzPGmpZrFuwqhrjKxNkdFyoC616TV",
+      "request": "EZAdQi2ewHsjt2Si1YjW2iegZWkYwb1onZoDWFMEqBi1",
       "rejectionEvidence": "InvalidStatus",
       "note": "premature confirm rejected; burn completed normally afterward",
-      "updatedAt": "2026-12-20T16:03:42.250Z"
+      "updatedAt": "2026-12-20T16:25:33.019Z"
     },
     "late-reveal": {
       "programId": "monerozbuBBb9c5dQMQUmtSMBGzPuFPgErGwwVA5vNc",
