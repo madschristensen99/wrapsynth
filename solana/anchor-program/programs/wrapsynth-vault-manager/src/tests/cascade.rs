@@ -9,47 +9,58 @@ use crate::state::{
     BurnRequest, BurnStatus, CoLPPosition, GlobalState, MarketPool, RiskBucket, Vault,
     RISK_BUCKET_COUNT,
 };
-use crate::utils::market::{colp_direct_open_spot_twap_band_ok, colp_spot_twap_band_ok, increment_fee_index, input_fee_amount, market_liquidation_coverage_ok, position_fee_entitlement, proportional_collateral, rate_limited_price_integral, sample_window};
+use crate::utils::market::{accrue_market_at, colp_direct_open_spot_twap_band_ok, colp_spot_twap_band_ok, increment_fee_index, input_fee_amount, market_liquidation_coverage_ok, position_fee_entitlement, proportional_collateral, rate_limited_price_integral, rate_limited_price_integral_upto, sample_window};
 use crate::utils::math::*;
 
-/// Simulate the core state mutations of `bid` on a single vault — whole-debt
-/// clear for X(t)% of the offered collateral, without CPIs or account context.
-/// Mirrors auction.rs bid() exactly.
+/// Simulate the core state mutations of `bid` on a single vault — a tranche
+/// of the remaining debt clears for X(t)% of its pro-rata offered collateral,
+/// without CPIs or account context. Mirrors auction.rs bid() exactly.
 fn simulate_bid(
     vault: &mut Vault,
     global: &mut GlobalState,
     offered_collateral: u64,
     x_bps: u64,
+    tranche: u64,
 ) -> (u64, u64, u64) {
-    let debt = get_actual_debt(vault.normalized_debt, global.global_debt_index);
-    if debt == 0 {
+    let total_debt = get_actual_debt(vault.normalized_debt, global.global_debt_index);
+    let debt = total_debt.saturating_sub(vault.abandoned_burn_debt);
+    if debt == 0 || tranche == 0 {
         return (0, 0, 0);
     }
+    let tranche = tranche.min(debt);
 
-    let bidder_payout = ((offered_collateral as u128)
+    let tranche_offered = (((offered_collateral as u128)
+        .checked_mul(tranche as u128)
+        .unwrap_or(0))
+        / (total_debt as u128).max(1))
+        .min(u64::MAX as u128) as u64;
+    let bidder_payout = ((tranche_offered as u128)
         .checked_mul(x_bps as u128)
         .unwrap_or(0)
         / BPS_DENOMINATOR as u128) as u64;
-    let surplus = offered_collateral.saturating_sub(bidder_payout);
+    let surplus = tranche_offered.saturating_sub(bidder_payout);
     let chip = ((surplus as u128).checked_mul(CHIP_BPS as u128).unwrap_or(0)
         / BPS_DENOMINATOR as u128) as u64;
 
     let total_out = bidder_payout.saturating_add(chip);
     vault.collateral_amount = vault.collateral_amount.saturating_sub(total_out);
 
-    vault.normalized_debt = 0;
-    global.global_total_debt = global.global_total_debt.saturating_sub(debt);
-    let par_obligation = par_lamports(debt, vault.threshold_lamports_per_wsxmr);
+    let normalized_cleared = normalize_debt(tranche, global.global_debt_index).min(vault.normalized_debt);
+    vault.normalized_debt = vault.normalized_debt.saturating_sub(normalized_cleared);
+    global.global_total_debt = global
+        .global_total_debt
+        .saturating_sub(get_actual_debt(normalized_cleared, global.global_debt_index));
+    let par_obligation = par_lamports(tranche, vault.threshold_lamports_per_wsxmr);
     global.global_bad_debt = global
         .global_bad_debt
-        .saturating_add(par_obligation.saturating_sub(offered_collateral));
+        .saturating_add(par_obligation.saturating_sub(tranche_offered));
 
     vault.liquidation_nonce += 1;
     vault.mint_nonce += 1;
     // pending_debt is NOT zeroed (EVM parity) — invalidated requests release
     // their own reservations on cancel/finalize.
 
-    (debt, bidder_payout, chip)
+    (tranche, bidder_payout, chip)
 }
 
 fn make_global() -> GlobalState {
@@ -372,6 +383,50 @@ fn oracle_input_rate_limiter_blunts_short_spikes() {
 }
 
 #[test]
+fn accrue_market_preserves_windowed_price_path_after_long_gap() {
+    // Regression for the long-inactive-gap oracle bug: the newest ring buckets
+    // must integrate the same rate-limited path over their own offsets, not copy
+    // one whole-gap average into every bucket.
+    let mut pool = empty_market_pool();
+    pool.created_at = 0;
+    pool.last_update = 0;
+    pool.bucket_width = 696; // floor(21600 / 31)
+    pool.twap_windows = [21_600, 21_600, 21_600];
+    pool.total_shares = 1_000_000;
+    pool.collateral_reserve = 100_000_000;
+    pool.wsxmr_reserve = 1_000_000;
+    pool.oracle_price_reference = 1_000_000_000;
+
+    let now = 100_000i64;
+    let elapsed = 100_000u64;
+    let window = (pool.bucket_width * 31) as u32; // newest useful span
+    accrue_market_at(&mut pool, now).unwrap();
+
+    let reference = 1_000_000_000u128;
+    let target = 10_000_000_000u128;
+    let start_offset = elapsed - window as u64;
+    let expected_integral = rate_limited_price_integral_upto(reference, target, elapsed, elapsed)
+        .saturating_sub(rate_limited_price_integral_upto(
+            reference,
+            target,
+            elapsed,
+            start_offset,
+        ));
+    let expected = expected_integral / window as u128;
+
+    let (sampled, _liquidity) = sample_window(&pool, window);
+    assert_eq!(sampled, expected, "windowed buckets must integrate the local path segment");
+
+    let (whole_integral, whole_end) = rate_limited_price_integral(reference, target, elapsed);
+    assert_eq!(pool.oracle_price_reference, whole_end);
+    let whole_average = whole_integral / elapsed as u128;
+    assert!(
+        sampled > whole_average,
+        "newest-window average ({sampled}) must exceed whole-gap average ({whole_average})"
+    );
+}
+
+#[test]
 fn twap_sampler_is_unbiased_at_constant_price() {
     // M2 regression: a constant price must read back exactly, including the
     // partial newest bucket which the old width-proration double-discounted.
@@ -479,7 +534,8 @@ fn cascade_bid_math_commutative() {
     for &idx in &settle_order {
         let v = &mut vaults[idx];
         let offered = v.collateral_amount.saturating_sub(v.locked_collateral);
-        let (cleared, payout, chip) = simulate_bid(v, &mut global, offered, 9_000);
+        let tranche = get_actual_debt(v.normalized_debt, global.global_debt_index);
+        let (cleared, payout, chip) = simulate_bid(v, &mut global, offered, 9_000, tranche);
         total_cleared += cleared;
         total_paid += payout + chip;
     }
@@ -545,7 +601,7 @@ fn liquidation_shortfall_is_recorded_as_global_bad_debt() {
     vault.threshold_lamports_per_wsxmr = 1_500_000_000;
     global.global_total_debt = debt;
     let offered = 600_000_000u64;
-    let (cleared, payout, chip) = simulate_bid(&mut vault, &mut global, offered, 5_000);
+    let (cleared, payout, chip) = simulate_bid(&mut vault, &mut global, offered, 5_000, debt);
     assert_eq!(cleared, debt);
     let total_out = payout + chip;
     assert!(total_out < 1_500_000_000);
@@ -609,7 +665,7 @@ fn bid_on_drained_vault_does_not_underflow() {
     global.global_total_debt = 1_000_000;
 
     let offered = vault.collateral_amount;
-    let (cleared, payout, chip) = simulate_bid(&mut vault, &mut global, offered, 9_000);
+    let (cleared, payout, chip) = simulate_bid(&mut vault, &mut global, offered, 9_000, 1_000_000);
 
     assert_eq!(cleared, 1_000_000, "full debt must clear");
     assert_eq!(vault.normalized_debt, 0);
@@ -619,6 +675,52 @@ fn bid_on_drained_vault_does_not_underflow() {
         "payouts exceed offered collateral"
     );
     assert_eq!(vault.collateral_amount, offered - payout - chip);
+}
+
+#[test]
+fn partial_bids_conserve_debt_and_collateral() {
+    // Two tranches at different X(t): debt fully clears across bids, each
+    // tranche prices at its pro-rata share of the CURRENT offered/total ratio,
+    // and collateral outflow is exactly the sum of tranche payouts + chips.
+    let mut global = make_global();
+    let debt = 2 * WSXMR_DECIMALS;
+    let mut vault = make_vault(3_000_000_000, debt, global.global_debt_index);
+    vault.threshold_lamports_per_wsxmr = 1_500_000_000;
+    global.global_total_debt = debt;
+    let mut offered = 3_000_000_000u64;
+    let collateral_start = vault.collateral_amount;
+
+    let tranche1 = debt / 2;
+    let total_now = get_actual_debt(vault.normalized_debt, global.global_debt_index);
+    let offered1 = ((offered as u128 * tranche1 as u128) / total_now as u128) as u64;
+    let (c1, p1, ch1) = simulate_bid(&mut vault, &mut global, offered, 5_000, tranche1);
+    offered -= offered1;
+    assert_eq!(c1, tranche1);
+    assert!(
+        get_actual_debt(vault.normalized_debt, global.global_debt_index) > 0,
+        "partial tranche must leave debt outstanding"
+    );
+
+    let total_now2 = get_actual_debt(vault.normalized_debt, global.global_debt_index);
+    let tranche2 = total_now2; // clear the remainder
+    let offered2 = ((offered as u128 * tranche2 as u128) / total_now2 as u128) as u64;
+    let (c2, p2, ch2) = simulate_bid(&mut vault, &mut global, offered, 9_000, tranche2);
+    offered -= offered2;
+
+    assert_eq!(c1 + c2, debt, "tranches must sum to the full debt");
+    assert_eq!(get_actual_debt(vault.normalized_debt, global.global_debt_index), 0);
+    assert_eq!(global.global_total_debt, 0);
+    assert_eq!(
+        vault.collateral_amount,
+        collateral_start - (p1 + ch1 + p2 + ch2),
+        "collateral outflow must equal tranche payouts + chips only"
+    );
+    // The (1 - X) discounts stayed in the vault: gross tranche collateral
+    // exceeded actual outflow, leaving the discounts as vault equity.
+    assert!(
+        offered1 + offered2 > p1 + ch1 + p2 + ch2,
+        "Dutch discounts must remain as vault equity"
+    );
 }
 
 #[test]

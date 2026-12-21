@@ -22,6 +22,7 @@
 //   BID_REF_PRICE_RAW         optional fixed collateral-base-units per 1 wsXMR override
 //   BID_ALLOW_UNPROFITABLE=1  bypass profitability guard (devnet rehearsals only)
 //
+import anchor from '@coral-xyz/anchor';
 import { Keypair, SystemProgram } from '@solana/web3.js';
 import {
   TOKEN_PROGRAM_ID,
@@ -467,7 +468,9 @@ async function pass() {
 
       if (phase !== 'ACTIVE' || !auction.auctionOpened) continue;
 
-      // ACTIVE + opened: bid only when profitable AND our wsXMR covers circulating debt.
+      // ACTIVE + opened: bid a tranche up to the full auctionable debt. Partial
+      // bids are first-class on-chain: clear what our wsXMR inventory covers
+      // instead of skipping the auction when we cannot source the whole debt.
       const abandonedDebt = BigInt(v.abandonedBurnDebt?.toString() || 0);
       const bidDebt = debt > abandonedDebt ? debt - abandonedDebt : 0n;
       if (bidDebt === 0n) continue;
@@ -475,25 +478,32 @@ async function pass() {
       try {
         bidPool = await c.fetchRetry(() => c.program.account.marketPool.fetch(c.marketPool));
       } catch {}
-      const effectiveAuction = bidDebt < debt
-        ? {
-            ...auction,
-            offeredCollateral: (BigInt(auction.offeredCollateral.toString()) * bidDebt) / debt,
-          }
-        : auction;
-      const prof = await evaluateBidProfitability(effectiveAuction, bidDebt, bidPool, now);
+      const ata = getAssociatedTokenAddressSync(
+        c.wsxmrMint, me.publicKey, true, TOKEN_2022_PROGRAM_ID
+      );
+      const { amount: wsxmrBal } = await getAccount(c.conn, ata, undefined, TOKEN_2022_PROGRAM_ID).catch(() => ({ amount: 0n }));
+      // On-chain tranche pricing: offered_collateral * tranche / total_debt,
+      // then X(t)% of that to the bidder. SOURCE mode still attempts the full
+      // debt through external sourcing; inventory mode bids what we hold.
+      const tranche = SOURCE ? bidDebt : (bidDebt < wsxmrBal ? bidDebt : wsxmrBal);
+      if (tranche === 0n) {
+        console.log(`    active auction needs wsXMR — have ${wsxmrBal}, debt ${bidDebt}`);
+        continue;
+      }
+      const effectiveAuction = {
+        ...auction,
+        offeredCollateral: (BigInt(auction.offeredCollateral.toString()) * tranche) / debt,
+      };
+      const prof = await evaluateBidProfitability(effectiveAuction, tranche, bidPool, now);
       if (!prof.ok) {
         console.log(
           `    skip bid (${prof.reason}): X=${prof.xBps}bps payout=${prof.payout} < minPayout=${prof.minPayout} (debtCost=${prof.debtCost}, margin=${BID_MIN_PROFIT_BPS}bps)`
         );
         continue;
       }
-      const ata = getAssociatedTokenAddressSync(
-        c.wsxmrMint, me.publicKey, true, TOKEN_2022_PROGRAM_ID
-      );
+      const bidderCollAta = getAssociatedTokenAddressSync(c.collateralMint, me.publicKey, true, TOKEN_PROGRAM_ID);
       try {
-        const bidderCollAta = getAssociatedTokenAddressSync(c.collateralMint, me.publicKey, true, TOKEN_PROGRAM_ID);
-        const bid = c.program.methods.bid().accounts({
+        const bid = c.program.methods.bid(new anchor.BN(tranche.toString())).accounts({
           bidder: me.publicKey,
           vault: vaultKey,
           auction: aucKey,
@@ -512,18 +522,13 @@ async function pass() {
         if (SOURCE) {
           if (!prof.externalPrice) throw new Error('Independent reference required for sourcing');
           const market = await readCpmm(c);
-          if (market.ws.balance >= bidDebt) {
-            console.log('    inventory covers debt; no external sourcing needed');
+          if (market.ws.balance >= tranche) {
+            console.log('    inventory covers tranche; no external sourcing needed');
             continue;
           }
-          const plan = sourceBid(market, bidDebt, prof.payout, prof.refPrice,
+          const plan = sourceBid(market, tranche, prof.payout, prof.refPrice,
             BID_MIN_PROFIT_BPS, sourcePolicy, await bid.instruction());
           await executeExternal(c, market, plan, sourcePolicy);
-          continue;
-        }
-        const { amount: bal } = await getAccount(c.conn, ata, undefined, TOKEN_2022_PROGRAM_ID);
-        if (bal < bidDebt) {
-          console.log(`    active auction profitable at X=${prof.xBps}bps, need ${bidDebt} wsXMR — have ${bal}`);
           continue;
         }
         const pre = await ataCreations([
@@ -531,7 +536,7 @@ async function pass() {
         ]);
         const post = wsol.unwrapSolInstructions(me.publicKey, c.collateralMint);
         const sig = await c.rpcIx(bid.preInstructions(pre).postInstructions(post), []);
-        console.log(`    BID — cleared ${bidDebt} debt at X=${prof.xBps}bps (payout ${prof.payout} >= min ${prof.minPayout}) — ${sig}`);
+        console.log(`    BID — cleared ${tranche} of ${bidDebt} debt at X=${prof.xBps}bps (payout ${prof.payout} >= min ${prof.minPayout}) — ${sig}`);
       } catch (e) {
         console.log(`    bid failed: ${e.message?.slice(0, 120)}`);
       }

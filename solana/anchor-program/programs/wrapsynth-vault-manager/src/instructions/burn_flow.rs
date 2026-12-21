@@ -487,7 +487,7 @@ pub fn reveal_burn_secret(ctx: Context<RevealBurnSecret>, secret: [u8; 32]) -> R
 
     let clock = Clock::get()?;
     require!(
-        clock.unix_timestamp < request.deadline + BURN_FINALIZE_GRACE,
+        clock.unix_timestamp < request.deadline + BURN_FINALIZE_GRACE + SECRET_RACE_GRACE,
         WrapSynthError::DeadlineExpired
     );
 
@@ -551,7 +551,7 @@ pub fn finalize_burn(ctx: Context<FinalizeBurn>, secret: [u8; 32]) -> Result<()>
 
     let clock = Clock::get()?;
     require!(
-        clock.unix_timestamp < request.deadline + BURN_FINALIZE_GRACE,
+        clock.unix_timestamp < request.deadline + BURN_FINALIZE_GRACE + SECRET_RACE_GRACE,
         WrapSynthError::DeadlineExpired
     );
 
@@ -692,7 +692,7 @@ pub fn claim_slashed_collateral(
     let clock = Clock::get()?;
     if !auction_claim {
         require!(
-            clock.unix_timestamp >= request.deadline + BURN_FINALIZE_GRACE,
+            clock.unix_timestamp >= request.deadline + BURN_FINALIZE_GRACE + SECRET_RACE_GRACE,
             WrapSynthError::DeadlineNotExpired
         );
     }
@@ -1347,7 +1347,7 @@ pub fn expire_abandoned_burn(ctx: Context<ExpireAbandonedBurn>) -> Result<()> {
     );
     let now = Clock::get()?.unix_timestamp;
     require!(
-        now >= request.deadline + ABANDONED_CLAIM_WINDOW,
+        now >= request.deadline + ABANDONED_CLAIM_WINDOW + SECRET_RACE_GRACE,
         WrapSynthError::DeadlineNotExpired
     );
 
