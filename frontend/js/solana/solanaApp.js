@@ -18,7 +18,7 @@ import {
     listVaults, pdas, accounts, secrets, secretRecovery, wsol,
     accruePoolLocal, sampleWindowTwap, minWindowPrice, deployedBackingTwap, kickBacking as sharedKickBacking,
     SECRET_REVEAL_SAFETY_MARGIN_SECONDS,
-} from './sdk.js?v=22';
+} from './sdk.js?v=23';
 import { computeDepositAddress, computeBurnAddress, validateMintLpKeyBinding } from '../moneroCrypto.js?v=3.98';
 import {
     initUI, showResumeBanner, hideResumeBanner,

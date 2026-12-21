@@ -2094,7 +2094,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
       await program.methods
         .abandonProposedBurn()
         .accounts({
-          lp: lp.publicKey,
+          caller: lp.publicKey,
           vault,
           globalState,
           burnRequest: req,
@@ -2447,7 +2447,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
       await waitChainTime(conn, deadline + 1);
       await expectReject(
         program.methods.abandonProposedBurn().accounts({
-          lp: lp.publicKey,
+          caller: lp.publicKey,
           vault,
           globalState,
           burnRequest: req,
@@ -4526,7 +4526,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
     await waitChainTime(conn, Number(bReqProposed.deadline.toString()) + 11);
     await rpcWithCu(
       program.methods.abandonProposedBurn().accounts({
-        lp: lpAb.publicKey,
+        caller: lpAb.publicKey,
         vault: vaultAb,
         globalState,
         burnRequest: bReq,
@@ -4951,7 +4951,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
     const proposed = await program.account.burnRequest.fetch(burn.req);
     await waitChainTime(conn, Number(proposed.deadline.toString()) + 11);
     await rpcWithCu(program.methods.abandonProposedBurn().accounts({
-      lp: fx.lpKp.publicKey,
+      caller: fx.lpKp.publicKey,
       vault: fx.vault,
       globalState,
       burnRequest: burn.req,
@@ -5026,7 +5026,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
 
     // After the test-lifecycle claim window, permissionless expiry extinguishes
     // the abandoned debt. Since it is the last debt, the freeze must lift.
-    await waitChainTime(conn, Number(proposed.deadline.toString()) + ABANDONED_WINDOW + 1);
+    await waitChainTime(conn, Number(proposed.deadline.toString()) + ABANDONED_WINDOW + 5);
     await rpcWithCu(program.methods.expireAbandonedBurn().accounts({
       caller: keeper.publicKey,
       vault: fx.vault,
@@ -5060,6 +5060,130 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
     const done = await program.account.vault.fetch(fx.vault);
     assert.isFalse(done.active, "wound-down vault must deactivate");
     assert.equal(done.collateralAmount.toString(), "0");
+  });
+
+
+  it("regression: permissionless abandon unblocks a kick stuck on a dead-user proposed burn", async function () {
+    this.timeout(300000);
+    const fx = await setupIsolatedVault(40n * COLLATERAL_UNIT, 10);
+    await runMint(fx.vault, fx.lpKp, fx.holder, fx.holder, WSXMR_UNIT / 2n, newRequestNonce());
+
+    // LP proposes; user never confirms or resolves — the burn is stuck Proposed.
+    const burnAmount = WSXMR_UNIT / 10n;
+    const burn = await requestIsolatedBurn(fx, burnAmount);
+    await proposeIsolatedBurn(fx, burn.req);
+    const proposed = await program.account.burnRequest.fetch(burn.req);
+    const totalLock = BigInt(proposed.lockedCollateral.toString()) + BigInt(proposed.rewardCollateral.toString());
+    const lockedAtKick = BigInt((await program.account.vault.fetch(fx.vault)).lockedCollateral.toString());
+    assert.equal(lockedAtKick, totalLock, "only the burn lock is outstanding");
+
+    // Make the vault objectively underbacked and kick it. The nonce bump means
+    // resolve_burn_for_auction can never clear the pre-kick burn.
+    await program.methods.setThreshold(new BN((1_000_000n * COLLATERAL_UNIT).toString()))
+      .accounts({ lp: fx.lpKp.publicKey, vault: fx.vault }).signers([fx.lpKp]).rpc();
+    const auc = auctionOf(fx.vault);
+    await rpcWithCu(program.methods.kick().accounts({
+      kicker: keeper.publicKey,
+      vault: fx.vault,
+      auction: auc,
+      collateralMint,
+      kickerCollateralAta: keeperCollAta,
+      kickerPendingReturns: pendingOf(keeper.publicKey),
+      bondEscrow: bondOf(fx.vault),
+      globalState,
+      marketPool,
+      collateralTokenProgram: TOKEN_PROGRAM_ID,
+      systemProgram: SystemProgram.programId,
+    }), [keeper]);
+
+    // A stranger — neither LP nor burn requester — abandons after the choice window.
+    const stranger = Keypair.generate();
+    await airdrop(stranger.publicKey, 1);
+    await waitChainTime(conn, Number(proposed.deadline.toString()) + 11);
+    await rpcWithCu(program.methods.abandonProposedBurn().accounts({
+      caller: stranger.publicKey,
+      vault: fx.vault,
+      globalState,
+      burnRequest: burn.req,
+      systemProgram: SystemProgram.programId,
+    }), [stranger]);
+    const vAfter = await program.account.vault.fetch(fx.vault);
+    assert.equal(vAfter.activeBurnCount.toString(), "0", "permissionless abandon must clear the slot");
+    assert.equal(vAfter.lockedCollateral.toString(), "0", "lock must release despite the nonce bump");
+    const brAfter = await program.account.burnRequest.fetch(burn.req);
+    assert.isTrue(brAfter.abandoned, "burn must be marked abandoned");
+    assert.equal(Object.keys(brAfter.status)[0], "cancelled");
+
+    // The kick is unblocked: after grace the auction can open.
+    const kicked = await program.account.auction.fetch(auc);
+    await waitChainTime(conn, Number(kicked.kickTime.toString()) + 16);
+    await rpcWithCu(program.methods.openAuction().accounts({
+      caller: keeper.publicKey,
+      vault: fx.vault,
+      auction: auc,
+    }), [keeper]);
+    const opened = await program.account.auction.fetch(auc);
+    assert.isTrue(opened.auctionOpened, "auction must open once the stuck burn is cleared");
+  });
+
+  it("regression: abort of a pre-kick burn during the kick grace fully releases the lock", async function () {
+    this.timeout(240000);
+    const fx = await setupIsolatedVault(40n * COLLATERAL_UNIT, 10);
+    await runMint(fx.vault, fx.lpKp, fx.holder, fx.holder, WSXMR_UNIT / 2n, newRequestNonce());
+
+    // A burn that stays Requested (never proposed).
+    const burnAmount = WSXMR_UNIT / 10n;
+    const burn = await requestIsolatedBurn(fx, burnAmount);
+    const req0 = await program.account.burnRequest.fetch(burn.req);
+    const totalLock = BigInt(req0.lockedCollateral.toString()) + BigInt(req0.rewardCollateral.toString());
+    assert.equal(
+      (await program.account.vault.fetch(fx.vault)).lockedCollateral.toString(),
+      totalLock.toString(),
+      "only the burn lock is outstanding"
+    );
+
+    // Kick: the liquidation nonce does NOT bump here (it bumps at open_auction,
+    // which requires active_burn_count == 0 — so a live burn can never sit on
+    // a stale nonce). The refund path must still release the lock in full.
+    await program.methods.setThreshold(new BN((1_000_000n * COLLATERAL_UNIT).toString()))
+      .accounts({ lp: fx.lpKp.publicKey, vault: fx.vault }).signers([fx.lpKp]).rpc();
+    const auc = auctionOf(fx.vault);
+    await rpcWithCu(program.methods.kick().accounts({
+      kicker: keeper.publicKey,
+      vault: fx.vault,
+      auction: auc,
+      collateralMint,
+      kickerCollateralAta: keeperCollAta,
+      kickerPendingReturns: pendingOf(keeper.publicKey),
+      bondEscrow: bondOf(fx.vault),
+      globalState,
+      marketPool,
+      collateralTokenProgram: TOKEN_PROGRAM_ID,
+      systemProgram: SystemProgram.programId,
+    }), [keeper]);
+    const vKicked = await program.account.vault.fetch(fx.vault);
+    assert.equal(
+      vKicked.liquidationNonce.toString(),
+      req0.vaultLiquidationNonce.toString(),
+      "kick itself must not bump the nonce — only open_auction/absorb do"
+    );
+
+    // The requester aborts mid-kick: wsXMR refund AND full lock release.
+    await waitChainTime(conn, Number(req0.deadline.toString()) + 1);
+    await rpcWithCu(program.methods.abortBurn().accounts({
+      caller: fx.holder.publicKey,
+      vault: fx.vault,
+      globalState,
+      burnRequest: burn.req,
+      wsxmrMint,
+      userWsxmrAta: fx.holderWs,
+      tokenProgram: TOKEN_2022_PROGRAM_ID,
+      systemProgram: SystemProgram.programId,
+    }), [fx.holder]);
+    const vAfter = await program.account.vault.fetch(fx.vault);
+    assert.equal(vAfter.lockedCollateral.toString(), "0", "locked collateral must fully release");
+    assert.equal(vAfter.burnLockedCollateral.toString(), "0", "burn-lock tracker must fully release");
+    assert.equal(vAfter.activeBurnCount.toString(), "0");
   });
 
 });

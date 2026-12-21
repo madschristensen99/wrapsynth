@@ -47527,7 +47527,10 @@ var idl_default = {
       ],
       accounts: [
         {
-          name: "lp",
+          name: "caller",
+          docs: [
+            "Permissionless after the requester's choice window; pays only transaction fees."
+          ],
           signer: true
         },
         {
@@ -47547,7 +47550,8 @@ var idl_default = {
               },
               {
                 kind: "account",
-                path: "lp"
+                path: "vault.lp_address",
+                account: "Vault"
               }
             ]
           }

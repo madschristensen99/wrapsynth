@@ -860,16 +860,16 @@ pub fn abort_burn(ctx: Context<AbortBurn>) -> Result<()> {
     );
 
     let vault = &mut ctx.accounts.vault;
-    // If the vault was liquidated since the burn was requested, the locked
-    // collateral is not released (it was already handled by liquidation).
-    if request.vault_liquidation_nonce == vault.liquidation_nonce {
-        let total_lock = request.locked_collateral + request.reward_collateral;
-        if vault.locked_collateral < total_lock {
-            return err!(WrapSynthError::InsufficientCollateral);
-        }
-        vault.locked_collateral -= total_lock;
-        crate::utils::math::release_burn_lock(vault, total_lock);
+    // No liquidation-nonce gate: a live Requested burn's lock can never have
+    // been consumed by liquidation (open_auction requires active_burn_count ==
+    // 0 and resolve_burn_for_auction requires a nonce match), so skipping the
+    // release after a nonce bump would strand the collateral permanently.
+    let total_lock = request.locked_collateral + request.reward_collateral;
+    if vault.locked_collateral < total_lock {
+        return err!(WrapSynthError::InsufficientCollateral);
     }
+    vault.locked_collateral -= total_lock;
+    crate::utils::math::release_burn_lock(vault, total_lock);
 
     // Scope the zero-copy mutable borrow: the same GlobalState account is the
     // mint authority in the CPI below and must not still be borrowed there.
@@ -1056,14 +1056,15 @@ pub fn resolve_declined_proposal(
 
     if !late_claim {
         let vault = &mut ctx.accounts.vault;
-        if request.vault_liquidation_nonce == vault.liquidation_nonce {
-            let total_lock = request.locked_collateral + request.reward_collateral;
-            if vault.locked_collateral < total_lock {
-                return err!(WrapSynthError::InsufficientCollateral);
-            }
-            vault.locked_collateral -= total_lock;
-            crate::utils::math::release_burn_lock(vault, total_lock);
+        // No liquidation-nonce gate (same reasoning as abort_burn): the lock
+        // of a live Proposed burn is never consumed by liquidation, so the
+        // release must always run or it strands collateral permanently.
+        let total_lock = request.locked_collateral + request.reward_collateral;
+        if vault.locked_collateral < total_lock {
+            return err!(WrapSynthError::InsufficientCollateral);
         }
+        vault.locked_collateral -= total_lock;
+        crate::utils::math::release_burn_lock(vault, total_lock);
 
         let global = &mut ctx.accounts.global_state.load_mut()?;
         if global.global_pending_burn_debt < request.wsxmr_amount {
@@ -1285,26 +1286,31 @@ pub fn abandon_proposed_burn(ctx: Context<AbandonProposedBurn>) -> Result<()> {
         request.status == BurnStatus::Proposed,
         WrapSynthError::InvalidStatus
     );
-    require!(
-        ctx.accounts.lp.key() == ctx.accounts.vault.lp_address,
-        WrapSynthError::Unauthorized
-    );
 
     let clock = Clock::get()?;
+    // Permissionless after the requester's exclusive choice window, mirroring
+    // third-party abort_burn: without it a Proposed burn with a vanished user
+    // AND a vanished LP could never clear active_burn_count, permanently
+    // blocking open_auction/resolve_kick/backstop and bricking the vault's
+    // liquidation. The reveal requirement on the user's reclaim (see
+    // resolve_declined_proposal) already protects an LP that paid XMR, so the
+    // caller identity carries no economic consequence.
     require!(
         clock.unix_timestamp >= request.deadline + BURN_CHOICE_WINDOW,
         WrapSynthError::DeadlineNotExpired
     );
 
     let vault = &mut ctx.accounts.vault;
-    if request.vault_liquidation_nonce == vault.liquidation_nonce {
-        let total_lock = request.locked_collateral + request.reward_collateral;
-        if vault.locked_collateral < total_lock {
-            return err!(WrapSynthError::InsufficientCollateral);
-        }
-        vault.locked_collateral -= total_lock;
-        crate::utils::math::release_burn_lock(vault, total_lock);
+    // No liquidation-nonce gate: a live Proposed burn's lock can never have
+    // been consumed by liquidation (open_auction requires active_burn_count ==
+    // 0 and resolve_burn_for_auction requires a nonce match), so skipping the
+    // release would strand the collateral permanently.
+    let total_lock = request.locked_collateral + request.reward_collateral;
+    if vault.locked_collateral < total_lock {
+        return err!(WrapSynthError::InsufficientCollateral);
     }
+    vault.locked_collateral -= total_lock;
+    crate::utils::math::release_burn_lock(vault, total_lock);
 
     let global = &mut ctx.accounts.global_state.load_mut()?;
     if global.global_pending_burn_debt < request.wsxmr_amount {
@@ -1947,11 +1953,12 @@ pub struct ExpireAbandonedBurn<'info> {
 
 #[derive(Accounts)]
 pub struct AbandonProposedBurn<'info> {
-    pub lp: Signer<'info>,
+    /// Permissionless after the requester's choice window; pays only transaction fees.
+    pub caller: Signer<'info>,
 
     #[account(
         mut,
-        seeds = [VAULT_SEED, lp.key().as_ref()],
+        seeds = [VAULT_SEED, vault.lp_address.as_ref()],
         bump = vault.bump,
     )]
     pub vault: Box<Account<'info, Vault>>,

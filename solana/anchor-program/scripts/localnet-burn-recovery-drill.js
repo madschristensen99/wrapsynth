@@ -408,7 +408,7 @@ function writeKeypair(file, kp) {
   writeSecrets(secretsA, { abandoned });
   await waitChainTime(abandoned.deadline + 11); // deadline + test BURN_CHOICE_WINDOW + margin
   await rpc(program.methods.abandonProposedBurn().accounts({
-    lp: lp.publicKey,
+    caller: lp.publicKey,
     vault,
     globalState,
     burnRequest: abandoned.pda,
