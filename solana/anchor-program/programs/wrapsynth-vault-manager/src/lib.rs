@@ -333,10 +333,12 @@ pub mod wrapsynth_vault_manager {
         auction::open_auction(ctx)
     }
 
-    /// Bid — burn the vault's FULL actual debt in wsXMR for X(t)% of the
-    /// offered collateral. Whole-debt bids only. (EVM bid parity.)
-    pub fn bid(ctx: Context<Bid>) -> Result<()> {
-        auction::bid(ctx)
+    /// Bid — burn up to the vault's remaining actual debt in wsXMR for
+    /// X(t)% of the pro-rata offered collateral. Partial bids are allowed and
+    /// repeatable while the auction is ACTIVE; the auction settles once the
+    /// circulating debt reaches zero. (EVM bid parity, tranche-extended.)
+    pub fn bid(ctx: Context<Bid>, wsxmr_amount: u64) -> Result<()> {
+        auction::bid(ctx, wsxmr_amount)
     }
 
     /// Resolve a no-bid auction — freeze the vault. Inconclusive auctions

@@ -28,6 +28,84 @@ pub fn spot_price(pool: &MarketPool) -> u128 {
         / pool.wsxmr_reserve as u128
 }
 
+fn rate_limited_price_end(reference: u128, target: u128, elapsed_seconds: u64) -> u128 {
+    if elapsed_seconds == 0 {
+        return reference;
+    }
+    if reference == 0 || reference == target {
+        return target;
+    }
+    let rate = reference
+        .saturating_mul(ORACLE_MAX_PRICE_CHANGE_BPS_PER_SECOND as u128)
+        / BPS_DENOMINATOR as u128;
+    if rate == 0 {
+        return reference;
+    }
+    let up = target > reference;
+    let diff = if up { target - reference } else { reference - target };
+    let max_move = rate.saturating_mul(elapsed_seconds as u128);
+    if diff >= max_move {
+        if up {
+            reference.saturating_add(max_move)
+        } else {
+            reference.saturating_sub(max_move)
+        }
+    } else {
+        target
+    }
+}
+
+/// Integral of the rate-limited oracle-input price path over `[0, t_seconds]`.
+/// Splitting the integral at bucket boundaries preserves the same single-path
+/// rate limit; recomputing the limiter per bucket would compound the clamp.
+pub(crate) fn rate_limited_price_integral_upto(
+    reference: u128,
+    target: u128,
+    elapsed_seconds: u64,
+    t_seconds: u64,
+) -> u128 {
+    if elapsed_seconds == 0 || t_seconds == 0 {
+        return 0;
+    }
+    let elapsed = elapsed_seconds as u128;
+    let t = (t_seconds as u128).min(elapsed);
+    if reference == 0 || reference == target {
+        return target.saturating_mul(t);
+    }
+    let rate = reference
+        .saturating_mul(ORACLE_MAX_PRICE_CHANGE_BPS_PER_SECOND as u128)
+        / BPS_DENOMINATOR as u128;
+    if rate == 0 {
+        return reference.saturating_mul(t);
+    }
+    let up = target > reference;
+    let diff = if up { target - reference } else { reference - target };
+
+    // While t*rate <= diff the path is still on the initial linear ramp.
+    if t.saturating_mul(rate) <= diff {
+        let ramp = rate.saturating_mul(t).saturating_mul(t) / 2;
+        let base = reference.saturating_mul(t);
+        return if up {
+            base.saturating_add(ramp)
+        } else {
+            base.saturating_sub(ramp)
+        };
+    }
+
+    // After the target is reached the path is flat; relative to a flat target
+    // integral only the triangular catch-up area differs. Saturating extreme
+    // values fails closed rather than wrapping.
+    let triangle = diff
+        .saturating_mul(diff)
+        / rate.saturating_mul(2).max(1);
+    let flat = target.saturating_mul(t);
+    if up {
+        flat.saturating_sub(triangle)
+    } else {
+        flat.saturating_add(triangle)
+    }
+}
+
 /// Integral and endpoint of a linearly rate-limited oracle-input price path.
 /// `reference` is the previously accepted input price and `target` is the raw
 /// pool price held constant over `elapsed_seconds`. Returns
@@ -42,52 +120,10 @@ pub(crate) fn rate_limited_price_integral(
     if elapsed_seconds == 0 {
         return (0, reference);
     }
-    let elapsed = elapsed_seconds as u128;
-    if reference == 0 {
-        // There is no meaningful prior endogenous price at first liquidity. The
-        // user-facing co-LP gate independently requires mature continuous history,
-        // so accepting the bootstrap print here cannot sandwich a third party.
-        return (target.saturating_mul(elapsed), target);
-    }
-    if reference == target {
-        return (target.saturating_mul(elapsed), target);
-    }
-    let rate = reference
-        .saturating_mul(ORACLE_MAX_PRICE_CHANGE_BPS_PER_SECOND as u128)
-        / BPS_DENOMINATOR as u128;
-    if rate == 0 {
-        return (reference.saturating_mul(elapsed), reference);
-    }
-    let up = target > reference;
-    let diff = if up { target - reference } else { reference - target };
-    let max_move = rate.saturating_mul(elapsed);
-    if diff >= max_move {
-        let end = if up {
-            reference.saturating_add(max_move)
-        } else {
-            reference.saturating_sub(max_move)
-        };
-        let integral = reference
-            .saturating_add(end)
-            .saturating_mul(elapsed)
-            / 2;
-        return (integral, end);
-    }
-
-    // The target is reached inside the interval. Relative to a flat target
-    // integral, only the triangular catch-up area differs:
-    //   triangle = diff² / (2 × rate)
-    // Saturating extreme values fails closed rather than wrapping.
-    let triangle = diff
-        .saturating_mul(diff)
-        / rate.saturating_mul(2).max(1);
-    let flat = target.saturating_mul(elapsed);
-    let integral = if up {
-        flat.saturating_sub(triangle)
-    } else {
-        flat.saturating_add(triangle)
-    };
-    (integral, target)
+    (
+        rate_limited_price_integral_upto(reference, target, elapsed_seconds, elapsed_seconds),
+        rate_limited_price_end(reference, target, elapsed_seconds),
+    )
 }
 
 /// Accrue the unchanged pre-transition state into fixed-width buckets.
@@ -95,7 +131,10 @@ pub(crate) fn rate_limited_price_integral(
 /// exact: state is constant between instructions, so elapsed time can be split
 /// across historical buckets even when no crank transaction occurred.
 pub fn accrue_market(pool: &mut MarketPool) -> Result<()> {
-    let now = Clock::get()?.unix_timestamp;
+    accrue_market_at(pool, Clock::get()?.unix_timestamp)
+}
+
+pub(crate) fn accrue_market_at(pool: &mut MarketPool, now: i64) -> Result<()> {
     if pool.bucket_width <= 0 {
         return err!(WrapSynthError::InvalidMarketPool);
     }
@@ -107,16 +146,6 @@ pub fn accrue_market(pool: &mut MarketPool) -> Result<()> {
     let shares = pool.total_shares;
     let empty_or_one_sided = shares == 0 || pool.collateral_reserve == 0 || pool.wsxmr_reserve == 0;
     let elapsed_total = now.saturating_sub(pool.last_update) as u64;
-    let mut oracle_input_price = price;
-    if !empty_or_one_sided && price > 0 {
-        let (clamped_integral, ending_reference) = rate_limited_price_integral(
-            pool.oracle_price_reference,
-            price,
-            elapsed_total,
-        );
-        pool.oracle_price_reference = ending_reference;
-        oracle_input_price = clamped_integral / (elapsed_total as u128).max(1);
-    }
     let width = pool.bucket_width;
     let mut ts = pool.last_update;
 
@@ -128,6 +157,14 @@ pub fn accrue_market(pool: &mut MarketPool) -> Result<()> {
     if now.saturating_sub(ts) > useful_span {
         ts = now.saturating_sub(useful_span);
     }
+
+    let path_active = !empty_or_one_sided && price > 0;
+    let reference = pool.oracle_price_reference;
+    let ending_reference = if path_active {
+        rate_limited_price_end(reference, price, elapsed_total)
+    } else {
+        reference
+    };
 
     while ts < now {
         let idx = ts.div_euclid(width);
@@ -146,10 +183,27 @@ pub fn accrue_market(pool: &mut MarketPool) -> Result<()> {
             bucket.filled_seconds = 0;
         }
 
-        if !empty_or_one_sided && price > 0 {
+        if path_active {
+            // Integrate the same rate-limited path over this bucket's absolute
+            // offset from last_update. Using one whole-gap average here erased
+            // the short/medium/long window distinction after inactive periods.
+            let start_offset = ts.saturating_sub(pool.last_update) as u64;
+            let end_offset = start_offset.saturating_add(step as u64);
+            let integral_end = rate_limited_price_integral_upto(
+                reference,
+                price,
+                elapsed_total,
+                end_offset,
+            );
+            let integral_start = rate_limited_price_integral_upto(
+                reference,
+                price,
+                elapsed_total,
+                start_offset,
+            );
             bucket.price_integral = bucket
                 .price_integral
-                .saturating_add(oracle_input_price.saturating_mul(step as u128));
+                .saturating_add(integral_end.saturating_sub(integral_start));
             let inv = (step as u128).saturating_mul(Q64) / shares.max(1);
             bucket.inverse_liquidity_integral_q64 =
                 bucket.inverse_liquidity_integral_q64.saturating_add(inv);
@@ -166,6 +220,9 @@ pub fn accrue_market(pool: &mut MarketPool) -> Result<()> {
         ts = ts.saturating_add(step);
     }
 
+    if path_active {
+        pool.oracle_price_reference = ending_reference;
+    }
     pool.last_update = now;
     Ok(())
 }

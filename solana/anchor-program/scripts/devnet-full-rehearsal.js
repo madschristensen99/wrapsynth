@@ -387,7 +387,9 @@ async function phaseBid() {
   const v = await program.account.vault.fetch(vault);
   const g = await program.account.globalState.fetch(globalState);
   const idx = BigInt(g.globalDebtIndex.toString());
-  const debt = (BigInt(v.normalizedDebt.toString()) * idx) / 10n ** 18n + 10n;
+  const auctionDebt = (BigInt(v.normalizedDebt.toString()) * idx) / 10n ** 18n -
+    BigInt(v.abandonedBurnDebt?.toString() || "0");
+  const debt = auctionDebt + 10n;
   // Fund bidder (admin) with the user's wsXMR if needed.
   const adminBal = (await getAccount(conn, wsAta(admin.publicKey), undefined, TOKEN_2022_PROGRAM_ID)).amount;
   if (adminBal < debt) {
@@ -396,7 +398,7 @@ async function phaseBid() {
       wsAta(user.publicKey), wsAta(admin.publicKey), user.publicKey, need, [], TOKEN_2022_PROGRAM_ID
     )), [user]);
   }
-  await rpc("bid", program.methods.bid().accounts({
+  await rpc("bid", program.methods.bid(new BN(auctionDebt.toString())).accounts({
     bidder: admin.publicKey, vault, auction: auctionOf(vault), collateralMint,
     bidderCollateralAta: collAta(admin.publicKey),
     kickerPendingReturns: pendingOf(admin.publicKey), programCollateralPool: programCollateralVault,

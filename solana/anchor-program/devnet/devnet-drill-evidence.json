@@ -5,20 +5,20 @@
       "binarySha256": "a0e8dd0e6ec66531c3238b4c68cb7366bceefe3e3f217be6e12d9acbaaa91f01",
       "deploymentSlot": "534807586",
       "idlSha256": "25d4965c481efd01326aede13c288432c63df324d0f1cad05ea453ec6e541596",
-      "commit": "fd5882bf7ccc4e719a294d8510f4c9de63757d3b",
-      "startedAt": "2026-12-19T14:24:28.877Z",
+      "commit": "4dac19615495c0a714dce6227aba8b3b6e5b904c",
+      "startedAt": "2026-12-20T16:25:19.380Z",
       "verdict": "PASS",
       "txs": [
-        "26ZyNuzvx8W67kAeqq3Tq8F4qoaSbCbP5vopUKNYePoUHVxSsBpbYLaTJwA7hkaj1NE9xNR29U3fzG1bpt8pNo8Y",
-        "3x4PxsQ42TboJy9hG6ZgaAQDFWEuKBadDwASwtW6uWfUxkC3FhcYzixbFM99tFaQUPsdjGMVsRoW8ao3zQvaxVYA",
-        "9YvhdGBKjusAKADRH7C9SbNJvKEz6Ukuf68v6LbA4UpogsjAS8CG3RHTztGLqiYLFxgBsVp1nXeD72ksnLPLM4G",
-        "25BnuZgUcm1Y3HUFMCyyGBv7jHnM8DuRKiMCB58QTLtmFi1N5WSoNi35HUrjSK6uf6tnT7CxPwkWg22gYZY3NwAd"
+        "2XrLxRcUKizbLvpoYsZjZUDgqdEbSYN7epGMMkw5Tjyd8Vwj344teTz7zuNxHabXZ1sEau1NR8efDiY9KZJcittF",
+        "64cj1f6jVVSnPQbdmtMdfyUmK6DCXojwJDJ8BzuYmDziqeNizTmXdWhwv968HFV6rnKSiDj3AAqfe9TkG6KhyrgN",
+        "2nQ2nUe4Jy68JC5W5Fdp7zaDbkVXmLBzxPQLctVwAXQvWTnr5tcFpMTJxAFmoQkmqUe3U33qHPc8v6CyiiRnC8fj",
+        "2tAdXXLVxNc3qViMS84ecFbiUKmV25tvRgt2wQn5ryLYUssvkyeoi3iAXw74VSuFu4vJ84gJWAAcxmoyaLXmhVr3"
       ],
       "completed": true,
-      "request": "Hj6ZXBS7hL8cifT5e715wyCB1qipLiCdvAF49n3Ss7Q7",
+      "request": "EZAdQi2ewHsjt2Si1YjW2iegZWkYwb1onZoDWFMEqBi1",
       "rejectionEvidence": "InvalidStatus",
       "note": "premature confirm rejected; burn completed normally afterward",
-      "updatedAt": "2026-12-19T14:25:06.785Z"
+      "updatedAt": "2026-12-20T16:25:33.019Z"
     },
     "late-reveal": {
       "programId": "monerozbuBBb9c5dQMQUmtSMBGzPuFPgErGwwVA5vNc",
@@ -85,9 +85,9 @@
         "DKX8GE9nMRCRLfxVXeUHezxGmy3whuQQJuFWzHW9XLqZ"
       ],
       "startedAt": "2026-12-19T14:26:36.816Z",
-      "verdict": "PENDING",
+      "verdict": "PASS",
       "belowMinimumRejected": "BelowMinimumBurn",
-      "updatedAt": "2026-12-19T14:53:07.003Z",
+      "updatedAt": "2026-12-20T15:58:09.126Z",
       "capacityNote": "initial submission was interrupted at 16/21 because pre-existing stale locks left only 16 additional burn-lock capacity; 0.9 WSOL was added to drill-vault collateral, three more burns landed, and the next request correctly hit BurnExceedsVaultDebt while stale requests still reserved debt; after those three stale requests reached their deadlines and were aborted by the requester, the original inventory-sized target was completed at 21/21 rather than re-scoped",
       "vaultDebtAfter": "23500000",
       "elapsedSeconds": 1590.186,
@@ -96,7 +96,11 @@
         "2EELFSbsvrWhbCGK8P4ZniNZ6zvny2mhz6HxeQP8GqcqkrnBEpXgnBwbeqor2gY7vfRVCrez3AFnSFH61qEsMVHK",
         "5ZgKUxRxawcBhfUDMC4UsBLauCuvCdr1BHNbBCZPeaimFT5beKYYrUsF5KQpZScDWJaz9ZsgfBvVoWxsmMcPkTLP",
         "4iiiDfAfoQtbo5UtUvaSQNKQMxD1m4G3VCNCNqbrLkX96Ug6b8GuijVcoLMjnjWPnBG2ebDnkxHFjZw88ssdSFxn"
-      ]
+      ],
+      "cleared": 21,
+      "thirdPartyCleanup": true,
+      "cleanupCaller": "7FvX1WSggPmLNVsoQSWkYabEFHGSzetYJGfbz4vwyowU",
+      "clearedAt": "2026-12-20T15:58:09.125Z"
     }
   },
   "startedAt": "2026-12-16T00:15:54.160Z"

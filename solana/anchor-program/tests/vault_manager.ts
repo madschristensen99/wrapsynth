@@ -4143,7 +4143,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
     );
     await expectReject(
       program.methods
-        .bid()
+        .bid(new BN("1"))
         .accounts({
           bidder: bidder.publicKey,
           vault,
@@ -4168,8 +4168,16 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
     const kickerPrBeforeBid = BigInt(
       (await program.account.pendingReturns.fetch(pendingOf(keeper.publicKey))).collateralAmount.toString()
     );
+    // Full clear: bid the entire auctionable (non-abandoned) debt in one tranche.
+    const vForFullBid = await program.account.vault.fetch(vault);
+    const gsForFullBid = await program.account.globalState.fetch(globalState);
+    const fullBidDebt =
+      (BigInt(vForFullBid.normalizedDebt.toString()) *
+        BigInt(gsForFullBid.globalDebtIndex.toString())) /
+        1_000_000_000_000_000_000n -
+      BigInt(vForFullBid.abandonedBurnDebt?.toString() || "0");
     await rpcWithCu(
-      program.methods.bid().accounts({
+      program.methods.bid(new BN(fullBidDebt.toString())).accounts({
         bidder: bidder.publicKey,
         vault,
         auction: auctionOf(vault),
@@ -4578,7 +4586,7 @@ describe("WrapSynth VaultManager — SPL collateral + endogenous market", () => 
     // Pre-F2 this deadlocked with InsufficientFunds; post-F2 bid() clears the 0.1 circulating
     // share and leaves the 0.1 abandoned liability + pro-rata collateral intact on vaultAb.
     await rpcWithCu(
-      program.methods.bid().accounts({
+      program.methods.bid(new BN(burnHalf.toString())).accounts({
         bidder: holderAb.publicKey,
         vault: vaultAb,
         auction: aucAb,

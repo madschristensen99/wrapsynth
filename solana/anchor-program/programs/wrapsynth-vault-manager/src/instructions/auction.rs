@@ -341,7 +341,7 @@ pub fn resolve_burn_for_auction(ctx: Context<ResolveBurnForAuction>) -> Result<(
             // time because the user can already spend the shared output.
             if !lp_revealed {
                 require!(
-                    now >= request.deadline + BURN_FINALIZE_GRACE,
+                    now >= request.deadline + BURN_FINALIZE_GRACE + SECRET_RACE_GRACE,
                     WrapSynthError::DeadlineNotExpired
                 );
             }
@@ -450,7 +450,7 @@ pub fn open_auction(ctx: Context<OpenAuction>) -> Result<()> {
     Ok(())
 }
 
-pub fn bid(ctx: Context<Bid>) -> Result<()> {
+pub fn bid(ctx: Context<Bid>, wsxmr_amount: u64) -> Result<()> {
     let vault_account_info = ctx.accounts.vault.to_account_info();
     let vault = &mut ctx.accounts.vault;
     let auction = &mut ctx.accounts.auction;
@@ -493,19 +493,30 @@ pub fn bid(ctx: Context<Bid>) -> Result<()> {
         return Ok(());
     }
 
-    let effective_offered = if debt < total_debt {
-        (((auction.offered_collateral as u128).saturating_mul(debt as u128)) / (total_debt as u128))
-            .min(u64::MAX as u128) as u64
-    } else {
-        auction.offered_collateral
-    };
+    require!(wsxmr_amount > 0, WrapSynthError::ZeroAmount);
+    require!(wsxmr_amount <= debt, WrapSynthError::BurnExceedsVaultDebt);
+    let tranche = wsxmr_amount;
+
+    // Tranche pricing: every unit of total vault debt (including abandoned burn
+    // liability) carries offered_collateral/total_debt of the auction offering,
+    // so clearing `tranche` units costs exactly that pro-rata share. The
+    // (1 - X(t)) discount stays in the vault and accrues to the remaining
+    // debt; successive tranches keep a constant collateral-per-debt ratio.
+    let tranche_offered = (((auction.offered_collateral as u128)
+        .checked_mul(tranche as u128)
+        .unwrap_or(0))
+        / (total_debt as u128).max(1))
+        .min(u64::MAX as u128) as u64;
+    require!(tranche_offered > 0, WrapSynthError::InsufficientCollateral);
+    auction.offered_collateral = auction.offered_collateral.saturating_sub(tranche_offered);
+
     let x_bps = current_x_bps(auction);
-    let bidder_payout = (((effective_offered as u128)
+    let bidder_payout = (((tranche_offered as u128)
         .checked_mul(x_bps as u128)
         .unwrap_or(0))
         / BPS_DENOMINATOR as u128)
         .min(u64::MAX as u128) as u64;
-    let surplus = effective_offered.saturating_sub(bidder_payout);
+    let surplus = tranche_offered.saturating_sub(bidder_payout);
     let chip = (((surplus as u128).checked_mul(CHIP_BPS as u128).unwrap_or(0))
         / BPS_DENOMINATOR as u128) as u64;
     let total_out = bidder_payout.saturating_add(chip);
@@ -514,27 +525,35 @@ pub fn bid(ctx: Context<Bid>) -> Result<()> {
         .checked_sub(total_out)
         .ok_or(WrapSynthError::InsufficientCollateral)?;
 
+    let normalized_cleared = normalize_debt(tranche, global_debt_index).min(vault.normalized_debt);
+    vault.normalized_debt = vault.normalized_debt.saturating_sub(normalized_cleared);
+    let remaining = get_actual_debt(vault.normalized_debt, global_debt_index)
+        .saturating_sub(vault.abandoned_burn_debt);
+    let final_clear = remaining == 0;
+
     // Kick is objectively coverage-gated. A bid therefore resolves a kick that
     // already proved undercoverage at kick time, regardless of how small the
     // clearing collateral fraction is: at beta's high static par floor, correct
     // liquidations are expected to clear far below the old fixed 80% "sane"
-    // bound. Refund the bond + chip via PendingReturns on every bid so a closed
-    // kicker WSOL ATA can never block liquidation; only an inconclusive freeze
-    // remains costly to the kicker.
-    let kicker_credit = auction
-        .bond
-        .checked_add(chip)
-        .ok_or(WrapSynthError::MathOverflow)?;
-    if auction.bond > 0 {
-        move_bond_collateral(
-            &auction.vault,
-            auction,
-            &ctx.accounts.bond_escrow.to_account_info(),
-            &ctx.accounts.collateral_mint.to_account_info(),
-            &ctx.accounts.program_collateral_pool.to_account_info(),
-            &ctx.accounts.collateral_token_program,
-            auction.bond,
-        )?;
+    // bound. The bond is refunded only when this tranche clears the last of the
+    // circulating debt; partial tranches pay their chip immediately and leave
+    // the auction (and bond) open for the remainder.
+    let mut kicker_credit = chip;
+    if final_clear {
+        kicker_credit = kicker_credit
+            .checked_add(auction.bond)
+            .ok_or(WrapSynthError::MathOverflow)?;
+        if auction.bond > 0 {
+            move_bond_collateral(
+                &auction.vault,
+                auction,
+                &ctx.accounts.bond_escrow.to_account_info(),
+                &ctx.accounts.collateral_mint.to_account_info(),
+                &ctx.accounts.program_collateral_pool.to_account_info(),
+                &ctx.accounts.collateral_token_program,
+                auction.bond,
+            )?;
+        }
     }
 
     if chip > 0 {
@@ -566,12 +585,6 @@ pub fn bid(ctx: Context<Bid>) -> Result<()> {
         bidder_payout,
     )?;
 
-    let normalized_cleared = if debt < total_debt {
-        normalize_debt(debt, global_debt_index).min(vault.normalized_debt)
-    } else {
-        vault.normalized_debt
-    };
-    vault.normalized_debt = vault.normalized_debt.saturating_sub(normalized_cleared);
     {
         let global = &mut ctx.accounts.global_state.load_mut()?;
         if kicker_credit > 0 {
@@ -588,16 +601,18 @@ pub fn bid(ctx: Context<Bid>) -> Result<()> {
         // The Dutch clearing discount itself is NOT bad debt: unpurchased
         // surplus remains in vault collateral. This cumulative audit
         // signal is not a repayable obligation.
-        let par_obligation = par_lamports(debt, vault.threshold_lamports_per_wsxmr);
+        let par_obligation = par_lamports(tranche, vault.threshold_lamports_per_wsxmr);
         global.global_bad_debt = global
             .global_bad_debt
-            .saturating_add(par_obligation.saturating_sub(effective_offered));
+            .saturating_add(par_obligation.saturating_sub(tranche_offered));
     }
-    vault.last_kick_resolved = Clock::get()?.unix_timestamp;
-    vault.kick_active = false;
-    auction.active = false;
-    auction.bond = 0;
-    auction.offered_collateral = 0;
+    if final_clear {
+        vault.last_kick_resolved = Clock::get()?.unix_timestamp;
+        vault.kick_active = false;
+        auction.active = false;
+        auction.bond = 0;
+        auction.offered_collateral = 0;
+    }
 
     burn_tokens(
         CpiContext::new(
@@ -608,13 +623,14 @@ pub fn bid(ctx: Context<Bid>) -> Result<()> {
                 authority: ctx.accounts.bidder.to_account_info(),
             },
         ),
-        debt,
+        tranche,
     )?;
     msg!(
-        "Auction settled: debt {}, X {}bps, payout {}",
-        debt,
+        "Auction tranche settled: debt {}, X {}bps, payout {}, final {}",
+        tranche,
         x_bps,
-        bidder_payout
+        bidder_payout,
+        final_clear
     );
     Ok(())
 }
