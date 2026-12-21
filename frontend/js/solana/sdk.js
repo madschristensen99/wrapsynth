@@ -48101,8 +48101,10 @@ var idl_default = {
     {
       name: "bid",
       docs: [
-        "Bid \u2014 burn the vault's FULL actual debt in wsXMR for X(t)% of the",
-        "offered collateral. Whole-debt bids only. (EVM bid parity.)"
+        "Bid \u2014 burn up to the vault's remaining actual debt in wsXMR for",
+        "X(t)% of the pro-rata offered collateral. Partial bids are allowed and",
+        "repeatable while the auction is ACTIVE; the auction settles once the",
+        "circulating debt reaches zero. (EVM bid parity, tranche-extended.)"
       ],
       discriminator: [
         199,
@@ -48347,7 +48349,12 @@ var idl_default = {
           address: "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
         }
       ],
-      args: []
+      args: [
+        {
+          name: "wsxmr_amount",
+          type: "u64"
+        }
+      ]
     },
     {
       name: "build_profile",
@@ -57377,12 +57384,11 @@ var idl_default = {
         "3. During `AUCTION_OPEN_DELAY_SECONDS` bids still revert \u2014 the LP may",
         "repay debt in full to cancel outright (bond \u2192 vault).",
         "4. ACTIVE: `X(t)` ascends linearly from `HAIRCUT_FLOOR_BPS` (5%) to",
-        "`HAIRCUT_START_BPS` (100%) over `AUCTION_DURATION_SECONDS`. First bid",
-        "wins: bidder burns the vault's full actual debt in wsXMR and receives",
-        "`X(t)%` of `offered_collateral`. Kicker receives `CHIP_BPS` of the",
-        "surplus and their bond back: kicks are objectively coverage-gated, so",
-        "a low clearing fraction is a consequence of beta's high par floor",
-        "rather than evidence of a wrongful kick.",
+        "`HAIRCUT_START_BPS` (100%) over `AUCTION_DURATION_SECONDS`. Bids may",
+        "clear any tranche of the remaining debt: a bidder burns `wsxmr_amount`",
+        "and receives `X(t)%` of that tranche's pro-rata share of",
+        "`offered_collateral`. Tranches repeat until the circulating debt",
+        "reaches zero (bond + final chip settle then) or the auction ends.",
         "5. ENDED with no bid \u2192 `resolve_kick()` freezes the vault and forfeits the",
         "bond to the vault. `reauction()` retries discovery once; `backstop_vault()`",
         "lets a healthy LP absorb a frozen vault's debt and free collateral."
