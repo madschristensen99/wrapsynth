@@ -120,15 +120,19 @@ Actual production intermediate states are richer than the model.
 
 ### 4.4 Auctions and liquidation actors
 
-The model enforces the whole-debt bid requirement, finite liquidator inventory,
-finite external sourcing liquidity, explicit sourcing cost, auction timing and a
-clearing fraction rising from 5% to 100%. It does not yet implement every cure,
-chip distribution, reauction, backstop-vault or in-flight-burn resolution edge
-case. Auction keeper operational latency is represented only coarsely.
+The model mirrors the on-chain tranche `bid(wsxmr_amount)`: each tick the
+liquidator clears as much auctionable debt as it can fund from finite
+inventory, external sourcing liquidity and explicit sourcing cost, offered
+collateral shrinks pro-rata per tranche, and the kicker bond refunds only on
+the tranche that zeroes circulating debt. It does not yet implement every
+cure, reauction, backstop-vault or in-flight-burn resolution edge case.
+Auction keeper operational latency is represented only coarsely.
 
-An auction may legitimately receive no bid. In particular, once external debt
-value approaches or exceeds total offered collateral, a whole-debt bid cannot be
-profitable. This is an economic finding, not automatically an accounting bug.
+An auction may legitimately receive no bid, or settle only partially before
+its deadline. In particular, once external debt value approaches or exceeds
+total offered collateral, even a tranche bid cannot be profitable at the
+current clearing fraction. This is an economic finding, not automatically an
+accounting bug.
 
 ### 4.5 Markets and external liquidity
 

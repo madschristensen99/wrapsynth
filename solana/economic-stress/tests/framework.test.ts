@@ -12,6 +12,8 @@ import { runSimulation } from '../src/engine/simulation.js';
 import { combinedShockScenario, bankRunScenario, applycationNoop } from './helpers.js';
 import { parseHistoricalCsv } from '../src/scenarios/historical.js';
 import { runMonteCarlo } from '../src/analysis.js';
+import { ProtocolModel } from '../src/models/protocol.js';
+import { auctionStressScenario } from '../src/scenarios/catalog.js';
 
 const baseFile = path.resolve('configs', 'beta-static.json');
 function base() { return loadConfig(baseFile); }
@@ -100,6 +102,35 @@ test('historical replay aligns candles to simulated time rather than consuming o
   assert.ok(at1800 && at3600);
   assert.equal(at1800.solUsd, 100, 'halfway through first hourly candle must use latest completed observation');
   assert.equal(at3600.solUsd, 50, 'at second candle timestamp the second observation is active');
+});
+
+test('auction tranches settle partial debt progressively and keep the auction open', () => {
+  const cfg = auctionStressScenario('full').apply(base());
+  cfg.profile = 'oracle-active';
+  cfg.durationDays = 1;
+  cfg.users.dailyMintVolumeWsXmr = '0';
+  cfg.users.dailyBurnVolumeWsXmr = '0';
+  cfg.users.dailyTradeVolumeWsXmr = '0';
+  const p = new ProtocolModel(cfg);
+  const v = p.vaults[0];
+  const excess = p.ledger.get(`vault:${v.id}`, 'wsol') - wsol('9');
+  p.ledger.transfer(`vault:${v.id}`, 'lp0', 'wsol', excess);
+  v.collateralAmount = wsol('9');
+  v.lockedCollateral = 0n;
+  v.burnLockedCollateral = 0n;
+  // Starve the OTC float so each tick can only fund a partial tranche.
+  const usersWs = p.ledger.get('users', 'wsxmr');
+  p.ledger.transfer('users', 'lp0', 'wsxmr', usersWs - wsxmr('0.1'));
+  for (let t = 900; t <= 95000; t += 900) p.tick(t, 900, 8);
+  const settlements = p.events.filter(e => e.type === 'auction_tranche_settled' || e.type === 'auction_settled');
+  assert.ok(settlements.length >= 1, 'expected at least one auction settlement');
+  const first = settlements[0] as any;
+  assert.equal(first.finalClear, false, 'first settlement should be a partial tranche');
+  assert.ok(Number(first.debtWsXmr) > 0, 'tranche must clear a positive debt amount');
+  assert.ok(v.debt < wsxmr('0.8'), 'tranche must reduce vault debt');
+  const auction = p.auctions.find(a => a.vaultId === v.id)!;
+  assert.ok(auction.offeredCollateral < wsol('9.4'), 'offered collateral must shrink with each tranche');
+  p.checkInvariants(95000).forEach(vio => { throw new Error(`invariant ${vio.code}: ${vio.message}`); });
 });
 
 test('monte carlo completes valid deterministic paths and reports invalid count explicitly', () => {

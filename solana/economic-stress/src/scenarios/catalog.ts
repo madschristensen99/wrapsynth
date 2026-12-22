@@ -143,8 +143,10 @@ export function auctionStressScenario(funding: 'partial'|'full'|'none' = 'partia
         // Concentrate most already-issued wsXMR in the fully funded bidder while
         // preserving exact total supply and leaving small finite user/pool floats.
         // Use two half-size vaults. This is essential: with one vault representing
-        // the entire wsXMR supply, exact whole-debt settlement requires acquiring
-        // literally every outstanding unit, including irreducible AMM pool dust.
+        // the entire wsXMR supply, clearing all circulating debt still requires
+        // acquiring nearly every outstanding unit, including irreducible AMM
+        // pool dust. Tranche bids let the liquidator clear what it can fund per
+        // tick instead of requiring the whole debt in one bid.
         x.liquidityProvider.count = 2;
         x.liquidityProvider.initialDebtWsXmr = '0.8';
         x.liquidityProvider.initialIdleCollateralSol = '9.6';

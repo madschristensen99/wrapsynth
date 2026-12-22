@@ -7,7 +7,7 @@ import { KeeperAgent } from './keeper.js';
 import { LiquidatorAgent } from './liquidator.js';
 import { RedemptionRequest } from './redemption.js';
 import { AuctionState, auctionBps } from './auction.js';
-import { AUCTION_DURATION_SECONDS_PLACEHOLDER, AUCTION_OPEN_DELAY_SECONDS, DEFAULT_BURN_TIMEOUT_SECONDS, DEFAULT_MINT_TIMEOUT_SECONDS, KICK_GRACE_SECONDS } from './protocolConstants.js';
+import { AUCTION_DURATION_SECONDS_PLACEHOLDER, AUCTION_OPEN_DELAY_SECONDS, CHIP_BPS, DEFAULT_BURN_TIMEOUT_SECONDS, DEFAULT_MINT_TIMEOUT_SECONDS, KICK_GRACE_SECONDS } from './protocolConstants.js';
 import { burnLockFor, createVault, freeCollateral, kickBackingStatic, mintCapacity, parLockFor, proRataRedemptionPayout, requiredCollateral, staticLiquidationThreshold, totalBackingStatic, VaultState } from './vault.js';
 import { BPS_DENOMINATOR, COLLATERAL_DECIMALS, KICK_BOND_BPS, KICK_BOND_MIN_COLLATERAL, STATIC_LIQUIDATION_BPS, WSXMR_DECIMALS, integerSqrt, wsol, wsolFloat, wsxmr, wsxmrFloat, xmr, XMR_TO_WSXMR_DIVISOR } from './units.js';
 
@@ -701,56 +701,116 @@ export class ProtocolModel {
       }
       const maxDebt = wsxmr(liquidator.config.maxVaultDebtWsXmr);
       if (v.debt > maxDebt) { liquidator.skippedNoFunding++; continue; }
+      // Tranche liquidation parity with on-chain bid(wsxmr_amount): each tick
+      // the liquidator clears as much auctionable debt as it can fund. The
+      // auction (and the escrowed kicker bond) stays open until a tranche
+      // zeroes the circulating debt; partial tranches pay out immediately.
+      const auctionable = v.debt > v.abandonedBurnDebt ? v.debt - v.abandonedBurnDebt : 0n;
+      if (auctionable <= 0n) {
+        // Only abandoned burn liability (or zero debt) remains — a cure
+        // outcome, so the kicker bond refunds exactly like a grace cure.
+        this.ledger.transfer(`auction:${v.id}`, 'liquidator0', 'wsol', a.bond);
+        a.phase = 'settled'; a.active = false; a.settledAt = now; a.clearingBps = 10_000n;
+        a.offeredCollateral = 0n;
+        v.kickActive = false;
+        this.record('auction_settled', now, { vault: v.id, debtWsXmr: 0, payoutSol: 0, clearingBps: 10_000, trancheWsXmr: 0, finalClear: true, cure: true });
+        continue;
+      }
       const bps = auctionBps(now, a.openTime, AUCTION_OPEN_DELAY_SECONDS, AUCTION_DURATION_SECONDS_PLACEHOLDER);
-      const payout = a.offeredCollateral * bps / 10_000n;
-      const debtNeed = v.debt;
       const inventory = this.ledger.get('liquidator0', 'wsxmr');
-      const missing = debtNeed > inventory ? debtNeed - inventory : 0n;
-      let sourcingCost = 0n;
+      const fullMissing = auctionable > inventory ? auctionable - inventory : 0n;
+      let tranche = auctionable;
+      let need = fullMissing;
       let externalNeed = 0n;
       let internalNeed = 0n;
-      if (missing) {
+      let otcPlanned = 0n;
+      if (fullMissing) {
         // Source from finite external and internal executable liquidity. This is
         // deliberately conservative: no unlimited reference-price market exists.
-        externalNeed = this.externalMarket.present ? missing / 20n : 0n;
+        externalNeed = this.externalMarket.present ? fullMissing / 20n : 0n;
         const extCap = this.externalMarket.present ? this.externalMarket.wsxmrReserve / 10n : 0n;
         if (externalNeed > extCap) externalNeed = extCap;
-        internalNeed = missing - externalNeed;
+        internalNeed = fullMissing - externalNeed;
         const intCap = this.internalMarket.wsxmrReserve / 10n;
         if (internalNeed > intCap) internalNeed = intCap;
-        const otcNeed = missing - externalNeed - internalNeed;
+        const otcNeed = fullMissing - externalNeed - internalNeed;
         const userFloat = this.ledger.get('users', 'wsxmr') + this.ledger.get('keeper0', 'wsxmr') + this.ledger.get('external-arbitrageur', 'wsxmr');
-        if (otcNeed > userFloat) {
+        otcPlanned = otcNeed < userFloat ? otcNeed : userFloat;
+        const sourceable = externalNeed + internalNeed + otcPlanned;
+        if (sourceable === 0n) {
           liquidator.skippedNoFunding++;
-          this.record('auction_bid_skipped', now, { vault: v.id, reason: 'insufficient executable/user-float wsXMR liquidity', missingWsXmr: wsxmrFloat(missing), otcNeedWsXmr: wsxmrFloat(otcNeed), userFloatWsXmr: wsxmrFloat(userFloat) });
+          this.record('auction_bid_skipped', now, { vault: v.id, reason: 'insufficient executable/user-float wsXMR liquidity', missingWsXmr: wsxmrFloat(fullMissing), userFloatWsXmr: wsxmrFloat(userFloat) });
           continue;
         }
+        // Bid only what this tick can fund: inventory plus the sourceable
+        // slice. The unsold remainder stays auctionable on later ticks.
+        need = sourceable;
+        tranche = inventory + need;
+      }
+      // Fit the sourcing plan to the liquidator's WSOL budget. Tranche bids
+      // exist precisely so a budget-constrained liquidator can still clear a
+      // slice instead of skipping the whole auction; inventory-only tranches
+      // remain possible when the budget cannot fund any sourcing.
+      if (need) {
+        const budget = this.ledger.get('liquidator0', 'wsol');
+        for (let iter = 0; iter < 4; iter++) {
+          const ec = externalNeed ? this.externalMarket.executableCollateralCostForWsXmr(externalNeed) : 0n;
+          const ic = internalNeed ? this.internalMarket.executableCollateralCostForWsXmr(internalNeed) : 0n;
+          if (ec == null || ic == null) break;
+          const oc = otcPlanned ? BigInt(Math.ceil(Number(otcPlanned) * referenceSolPerXmr * 10 * 1.01)) : 0n;
+          const planCost = (ec ?? 0n) + (ic ?? 0n) + oc;
+          if (planCost <= budget || planCost === 0n) break;
+          const f = Number(budget) / Number(planCost) * 0.9;
+          externalNeed = BigInt(Math.floor(Number(externalNeed) * f));
+          internalNeed = BigInt(Math.floor(Number(internalNeed) * f));
+          otcPlanned = BigInt(Math.floor(Number(otcPlanned) * f));
+          if (externalNeed + internalNeed + otcPlanned === 0n) break;
+        }
+        need = externalNeed + internalNeed + otcPlanned;
+        tranche = inventory + need;
+      }
+      // On-chain pricing: tranche_offered = offered_collateral * tranche /
+      // total_debt, where total_debt includes abandoned burn liability so the
+      // exclusion is preserved. The (1 - X(t)) discount remains in the vault
+      // and accrues to remaining debt; successive tranches keep a constant
+      // collateral-per-debt ratio.
+      const trancheOffered = a.offeredCollateral * tranche / v.debt;
+      if (trancheOffered === 0n) { liquidator.skippedNoFunding++; continue; }
+      const bidderPayout = trancheOffered * bps / 10_000n;
+      const surplus = trancheOffered > bidderPayout ? trancheOffered - bidderPayout : 0n;
+      const chip = surplus * BigInt(CHIP_BPS) / 10_000n;
+      const totalOut = bidderPayout + chip;
+      let sourcingCost = 0n;
+      if (need) {
         const extCost = externalNeed ? this.externalMarket.executableCollateralCostForWsXmr(externalNeed) ?? null : 0n;
         const intCost = internalNeed ? this.internalMarket.executableCollateralCostForWsXmr(internalNeed) ?? null : 0n;
         // Residual acquisition is a finite OTC purchase from outstanding user
         // float at reference plus a 1% stress premium. It never creates wsXMR
         // and remains capped by actual user balances.
-        const otcCost = otcNeed ? BigInt(Math.ceil(Number(otcNeed) * referenceSolPerXmr * 10 * 1.01)) : 0n;
+        const otcCost = otcPlanned ? BigInt(Math.ceil(Number(otcPlanned) * referenceSolPerXmr * 10 * 1.01)) : 0n;
         if (extCost == null || intCost == null) {
           liquidator.skippedNoFunding++;
-          this.record('auction_bid_skipped', now, { vault: v.id, reason: 'inverse AMM sourcing quote unavailable', missingWsXmr: wsxmrFloat(missing), externalNeedWsXmr: wsxmrFloat(externalNeed), internalNeedWsXmr: wsxmrFloat(internalNeed), extQuoteNull: extCost == null, intQuoteNull: intCost == null });
+          this.record('auction_bid_skipped', now, { vault: v.id, reason: 'inverse AMM sourcing quote unavailable', missingWsXmr: wsxmrFloat(fullMissing), externalNeedWsXmr: wsxmrFloat(externalNeed), internalNeedWsXmr: wsxmrFloat(internalNeed), extQuoteNull: extCost == null, intQuoteNull: intCost == null });
           continue;
         }
         if (this.ledger.get('liquidator0', 'wsol') < extCost + intCost + otcCost) {
           liquidator.skippedNoFunding++;
-          this.record('auction_bid_skipped', now, { vault: v.id, reason: 'liquidator lacks WSOL sourcing budget', missingWsXmr: wsxmrFloat(missing), estimatedCostSol: wsolFloat(extCost + intCost + otcCost), liquidatorWsol: wsolFloat(this.ledger.get('liquidator0', 'wsol')) });
+          this.record('auction_bid_skipped', now, { vault: v.id, reason: 'liquidator lacks WSOL sourcing budget', missingWsXmr: wsxmrFloat(fullMissing), estimatedCostSol: wsolFloat(extCost + intCost + otcCost), liquidatorWsol: wsolFloat(this.ledger.get('liquidator0', 'wsol')) });
           continue;
         }
         sourcingCost = extCost + intCost + otcCost;
       }
-      const payoutSol = wsolFloat(payout);
-      const costSol = wsolFloat(sourcingCost) + wsxmrFloat(inventory < debtNeed ? inventory : debtNeed) * referenceSolPerXmr;
+      const payoutSol = wsolFloat(totalOut);
+      // Cost = actual sourcing spend for the acquired slice + reference value
+      // of the pre-held inventory slice (matches the previous whole-debt model).
+      const inventorySlice = inventory < tranche ? inventory : tranche;
+      const costSol = wsolFloat(sourcingCost) + wsxmrFloat(inventorySlice) * referenceSolPerXmr;
       const profitMargin = costSol > 0 ? (payoutSol / costSol - 1) * 10_000 : Infinity;
       if (profitMargin < liquidator.config.minProfitBps) {
         liquidator.skippedUnprofitable++;
         continue;
       }
-      if (missing) {
+      if (need) {
         const before = this.ledger.get('liquidator0', 'wsxmr');
         if (externalNeed) {
           const cost = this.externalMarket.executableCollateralCostForWsXmr(externalNeed);
@@ -761,8 +821,8 @@ export class ProtocolModel {
           if (cost != null) this.swapInternal('liquidator0', 'collateral', cost, now);
         }
         let acquired = this.ledger.get('liquidator0', 'wsxmr') - before;
-        if (acquired < missing) {
-          const residual = missing - acquired;
+        const residual = need > acquired ? need - acquired : 0n;
+        if (residual) {
           const userFloat = this.ledger.get('users', 'wsxmr');
           const keeperFloat = this.ledger.get('keeper0', 'wsxmr');
           const arbFloat = this.ledger.get('external-arbitrageur', 'wsxmr');
@@ -783,27 +843,41 @@ export class ProtocolModel {
             }
           }
         }
-        if (acquired < missing) {
-          liquidator.skippedNoFunding++;
-          this.record('auction_bid_skipped', now, { vault: v.id, reason: 'executable sourcing filled less than required', missingWsXmr: wsxmrFloat(missing), acquiredWsXmr: wsxmrFloat(acquired) });
-          continue;
-        }
       }
-      if (this.ledger.get('liquidator0', 'wsxmr') < debtNeed) { liquidator.skippedNoFunding++; continue; }
-      this.ledger.burn('liquidator0', 'wsxmr', debtNeed);
-      this.wsxmrSupply -= debtNeed;
-      v.debt = 0n;
-      this.globalDebt -= debtNeed;
-      if (payout) {
-        this.ledger.transfer(`vault:${v.id}`, 'liquidator0', 'wsol', payout);
-        v.collateralAmount -= payout;
+      // Settle the tranche the liquidator can actually cover after sourcing;
+      // a shortfall shrinks the tranche rather than skipping the bid.
+      const settleTranche = auctionable < this.ledger.get('liquidator0', 'wsxmr')
+        ? auctionable
+        : this.ledger.get('liquidator0', 'wsxmr');
+      if (settleTranche === 0n) { liquidator.skippedNoFunding++; continue; }
+      const settleOffered = a.offeredCollateral * settleTranche / v.debt;
+      if (settleOffered === 0n) { liquidator.skippedNoFunding++; continue; }
+      const settlePayout = settleOffered * bps / 10_000n;
+      const settleSurplus = settleOffered > settlePayout ? settleOffered - settlePayout : 0n;
+      const settleChip = settleSurplus * BigInt(CHIP_BPS) / 10_000n;
+      const settleOut = settlePayout + settleChip;
+      const finalClear = settleTranche >= auctionable;
+      this.ledger.burn('liquidator0', 'wsxmr', settleTranche);
+      this.wsxmrSupply -= settleTranche;
+      a.offeredCollateral = a.offeredCollateral > settleOffered ? a.offeredCollateral - settleOffered : 0n;
+      v.debt -= settleTranche;
+      this.globalDebt -= settleTranche;
+      if (settleOut) {
+        this.ledger.transfer(`vault:${v.id}`, 'liquidator0', 'wsol', settleOut);
+        v.collateralAmount -= settleOut;
       }
-      // Kicker bond returns for correct objective kick; chip is ignored in v1 model.
-      this.ledger.transfer(`auction:${v.id}`, 'liquidator0', 'wsol', a.bond);
-      a.phase = 'settled'; a.active = false; a.settledAt = now; a.clearingBps = bps;
-      v.kickActive = false;
-      liquidator.bids++; liquidator.collateralAcquired += payout; liquidator.debtRetired += debtNeed;
-      this.record('auction_settled', now, { vault: v.id, debtWsXmr: wsxmrFloat(debtNeed), payoutSol: wsolFloat(payout), clearingBps: Number(bps), sourcingCostSol: wsolFloat(sourcingCost), profitBps: profitMargin });
+      if (finalClear) {
+        // The bond refunds only on the tranche that zeroes circulating debt.
+        this.ledger.transfer(`auction:${v.id}`, 'liquidator0', 'wsol', a.bond);
+        a.phase = 'settled'; a.active = false; a.settledAt = now; a.clearingBps = bps;
+        a.offeredCollateral = 0n;
+        v.kickActive = false;
+      }
+      liquidator.bids++; liquidator.collateralAcquired += settleOut; liquidator.debtRetired += settleTranche;
+      this.record(finalClear ? 'auction_settled' : 'auction_tranche_settled', now, {
+        vault: v.id, debtWsXmr: wsxmrFloat(settleTranche), remainingDebtWsXmr: wsxmrFloat(v.debt - v.abandonedBurnDebt > 0n ? v.debt - v.abandonedBurnDebt : 0n),
+        payoutSol: wsolFloat(settleOut), clearingBps: Number(bps), sourcingCostSol: wsolFloat(sourcingCost), profitBps: profitMargin, finalClear,
+      });
     }
   }
 

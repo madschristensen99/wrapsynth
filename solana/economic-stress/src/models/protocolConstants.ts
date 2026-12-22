@@ -2,6 +2,7 @@ export const KICK_GRACE_SECONDS = 3600;
 export const KICK_COOLDOWN_SECONDS = 21600;
 export const AUCTION_DURATION_SECONDS_PLACEHOLDER = 86400;
 export const AUCTION_OPEN_DELAY_SECONDS = 1800;
+export const CHIP_BPS = 50;
 export const MINT_READY_EXTENSION = 7200;
 export const BURN_COMMIT_TIMEOUT = 7200;
 export const GRACE_PERIOD = 900;

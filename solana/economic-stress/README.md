@@ -170,8 +170,10 @@ Implemented major components:
 - finite internal and external liquidity;
 - finite LP, keeper and liquidator inventories;
 - LP availability/outage and finite collateral top-up budget;
-- whole-debt liquidation auction approximation with finite bidder funding and
-  external wsXMR sourcing cost;
+- tranche liquidation auction approximation matching on-chain `bid(wsxmr_amount)`:
+  each tick clears as much debt as the liquidator can fund, offered collateral
+  shrinks pro-rata per tranche, and the kicker bond refunds only on the final
+  clearing tranche;
 - deterministic stress catalog, Monte Carlo, parameter sweeps, historical replay,
   acceptance evaluation and reproducible artifacts;
 - read-only devnet genesis-validated snapshot and gated preflight surface.
